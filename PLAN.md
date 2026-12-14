@@ -1,7 +1,7 @@
 # Motion MCP — Plan
 
 Current stage: **Stage 19 — Standalone panel for Windows and Mac** (owner
-asked 2026-12-14). Then Stage 20 (motion checks and control, from the
+asked 2026-12-14). Then Stage 21 (user skills), Stage 20 (motion checks and control, from the
 2026-12-14 survey of other AE MCP servers), Stage 13 Templates v2 after the
 owner's go, and the Stage 15 decision (Stage 18 shipped 2026-12-14; Stage 16
 was tried, dropped by the owner on 2026-12-08 and reverted; D19). Target: Windows 11 +
@@ -459,6 +459,11 @@ Node is the approach Surehand (ConformLabs, MIT) ships.
       `/comp`, `/frame`, `/layers`, `/new`) that opens the same pages or
       actions. A standalone install with no key shows the key form on the
       start screen and disables sending.
+- [ ] User instructions (owner 2026-12-14): a fourth settings row,
+      "Instructions", and `/instructions` open a text box whose text is
+      added to every chat after the built-in prompt; stored per user in the
+      user data folder (never shipped, never the owner's). Built-in safety
+      rules win over user text. Mock-up first.
 - [ ] Per-model thinking levels: the Thinking page and `/thinking` show only
       the levels the current model takes (provider model metadata where it
       exists, a built-in table of known model families, else try once and
@@ -483,7 +488,23 @@ Mistral key in the panel, build a small animation; during the whole chat no
 one install on a PC that never had the project (owner or a friend). Mac:
 macOS CI green; real-AE Mac check stays open, marked beta.
 
-### Stage 20 — Motion checks and control (M, after Stage 19)
+### Stage 21 — User skills (S, right after Stage 19)
+
+Owner 2026-12-14: users add their own know-how without editing the product.
+
+- [ ] Skill files: Markdown with a name and a short description in a
+      `skills` folder of the user data folder. The panel and MCP server list
+      their names and descriptions to the model; the model opens one only
+      when a request matches (one tool or resource read). Text only, never
+      scripts (Stage 16's user scripts stay dropped, D19); built-in safety
+      rules win over skill text. Size and count limits.
+- [ ] Managing them in the panel (list, open the folder, turn one off):
+      mock-up first.
+
+**Checkpoint 21:** a user skill changes the result of a matching request in
+real AE and stays unused on an unrelated one.
+
+### Stage 20 — Motion checks and control (M, after Stage 21)
 
 Ideas from other AE MCP servers (survey 2026-12-14), adapted to typed plans;
 their licensed code may be reused with notices.
