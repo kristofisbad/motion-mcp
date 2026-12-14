@@ -3,6 +3,7 @@ import { existsSync, mkdtempSync, readFileSync, utimesSync, writeFileSync } from
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { createAnthropicApi, type MessagesApi } from "../../apps/ae-panel/src/agent/api-anthropic";
 import {
   DEFAULT_API_MODEL,
   MAX_ROUNDS,
@@ -12,7 +13,7 @@ import {
   NOT_RUN,
   repairHistory,
   toResultContent,
-  type MessagesApi,
+  type ModelApi,
   type ToolHost
 } from "../../apps/ae-panel/src/agent/api-session";
 import { PANEL_PROMPT } from "../../apps/ae-panel/src/agent/runner";
@@ -22,9 +23,9 @@ type Reply = { content: any[]; stop_reason: string } | Error;
 
 const FAKE_KEY = "sk-ant-FAKEKEY-do-not-leak";
 
-function fakeApi(replies: Reply[]) {
+function fakeApi(replies: Reply[], defaultModel: string | null = null) {
   const seen: any[] = [];
-  const api = {
+  const client = {
     stream(params: any) {
       // Snapshot: the session mutates its history array after the call.
       seen.push(JSON.parse(JSON.stringify(params)));
@@ -42,7 +43,7 @@ function fakeApi(replies: Reply[]) {
       };
     }
   } as unknown as MessagesApi;
-  return { api, seen };
+  return { api: createAnthropicApi(client, { defaultModel }), seen };
 }
 function fakeHost(handler?: ToolHost["call"]) {
   const calls: { name: string; input: Record<string, unknown> }[] = [];
@@ -90,10 +91,16 @@ function setup(
 }
 const result = (lines: Line[]) => lines.filter((l) => l.type === "result").at(-1)!;
 
-test("init line carries the session id and the model, defaulting to opus", () => {
+test("init line carries the session id, provider and model, defaulting to opus", () => {
   const a = setup([]);
   assert.deepEqual(a.lines, [
-    { type: "system", subtype: "init", session_id: a.session.id, model: DEFAULT_API_MODEL }
+    {
+      type: "system",
+      subtype: "init",
+      session_id: a.session.id,
+      model: DEFAULT_API_MODEL,
+      provider: "anthropic"
+    }
   ]);
   assert.equal(DEFAULT_API_MODEL, "claude-opus-5-5");
   const b = setup([], { model: "claude-haiku-5-5" });
@@ -225,18 +232,24 @@ test("an API 401 explains the key fix and never contains the key", async () => {
 });
 
 test("describeError maps statuses and network failures", () => {
-  assert.match(describeError({ status: 403 }), /panel:api-key/);
-  assert.match(describeError({ status: 429 }), /rate limit/);
-  assert.match(describeError({ status: 529 }), /overloaded/);
-  assert.match(describeError({ status: 500 }), /overloaded/);
   assert.match(
-    describeError(Object.assign(new Error("bad"), { status: 400 })),
+    describeError({ status: 403 }, "Anthropic"),
+    /Anthropic refused the key.*panel:api-key/
+  );
+  assert.match(describeError({ status: 402 }, "OpenRouter"), /OpenRouter needs credit/);
+  assert.match(describeError({ status: 404 }, "Mistral"), /Mistral does not offer/);
+  assert.match(describeError({ status: 429 }, "Anthropic"), /rate limit/);
+  assert.match(describeError({ status: 529 }, "Anthropic"), /overloaded/);
+  assert.match(describeError({ status: 500 }, "Anthropic"), /overloaded/);
+  assert.match(
+    describeError(Object.assign(new Error("bad"), { status: 400 }), "Anthropic"),
     /returned 400: bad/
   );
   assert.equal(
-    describeError(new Error("getaddrinfo ENOTFOUND x")),
-    "Could not reach the Anthropic API."
+    describeError(new Error("getaddrinfo ENOTFOUND x"), "Anthropic"),
+    "Could not reach Anthropic."
   );
+  assert.equal(describeError(new Error("fetch failed"), "Mistral"), "Could not reach Mistral.");
   assert.equal(describeError("weird"), "The request failed.");
   assert.equal(describeError(new Error("x".repeat(500))).length, 300);
 });
@@ -419,4 +432,111 @@ test("a failing save ends the turn with an error instead of rejecting", async ()
   rmSync(s.dir, { recursive: true, force: true });
   await s.session.send("x");
   assert.equal(result(s.lines).is_error, true);
+});
+
+test("Anthropic adapter strips provider_data from stored tool_use blocks before sending", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "api-session-"));
+  const id = "22222222-2222-3333-4444-555555555555";
+  writeFileSync(
+    join(dir, id + ".json"),
+    JSON.stringify({
+      schemaVersion: 1,
+      messages: [
+        { role: "user", content: [{ type: "text", text: "hi" }] },
+        {
+          role: "assistant",
+          content: [
+            {
+              type: "tool_use",
+              id: "call_1",
+              name: "ae_status",
+              input: { a: 1 },
+              provider_data: { extra_content: { google: { thought_signature: "sig-xyz" } } }
+            }
+          ]
+        },
+        {
+          role: "user",
+          content: [
+            {
+              type: "tool_result",
+              tool_use_id: "call_1",
+              is_error: false,
+              content: [{ type: "text", text: "ok" }]
+            }
+          ]
+        }
+      ]
+    })
+  );
+  const { api, seen } = fakeApi([text("done")]);
+  const lines: Line[] = [];
+  const session = createApiSession({
+    api,
+    host: fakeHost().host,
+    sessionsDir: dir,
+    model: null,
+    effort: null,
+    resume: id,
+    emit: (l) => lines.push(l)
+  });
+  await session.send("next");
+  const sentToolUse = seen[0].messages[1].content[0];
+  assert.equal(sentToolUse.type, "tool_use");
+  assert.equal("provider_data" in sentToolUse, false);
+  // Stored history keeps provider_data intact for any future resume by the original provider.
+  const stored = JSON.parse(readFileSync(join(dir, id + ".json"), "utf8"));
+  assert.deepEqual(stored.messages[1].content[0].provider_data, {
+    extra_content: { google: { thought_signature: "sig-xyz" } }
+  });
+});
+
+test("non-Anthropic providers accept any validModelId and require a model", () => {
+  const dir = mkdtempSync(join(tmpdir(), "api-session-"));
+  const makeApi = (defaultModel: string | null): ModelApi => ({
+    provider: "mistral",
+    label: "Mistral",
+    defaultModel,
+    async turn() {
+      return { content: [{ type: "text", text: "ok" }], stopReason: "end_turn" };
+    }
+  });
+  assert.throws(
+    () =>
+      createApiSession({
+        api: makeApi(null),
+        host: fakeHost().host,
+        sessionsDir: dir,
+        model: null,
+        effort: null,
+        resume: null,
+        emit: () => undefined
+      }),
+    /Choose a model: run npm run panel:api-key\./
+  );
+  const lines: Line[] = [];
+  const session = createApiSession({
+    api: makeApi("mistral-large-latest"),
+    host: fakeHost().host,
+    sessionsDir: dir,
+    model: null,
+    effort: null,
+    resume: null,
+    emit: (l) => lines.push(l)
+  });
+  assert.equal(session.model, "mistral-large-latest");
+  assert.equal(lines[0]!.provider, "mistral");
+  assert.throws(
+    () =>
+      createApiSession({
+        api: makeApi("mistral-large-latest"),
+        host: fakeHost().host,
+        sessionsDir: dir,
+        model: "bad model with spaces",
+        effort: null,
+        resume: null,
+        emit: () => undefined
+      }),
+    /Unknown model/
+  );
 });

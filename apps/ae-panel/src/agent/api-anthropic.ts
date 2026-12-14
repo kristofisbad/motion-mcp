@@ -1,0 +1,80 @@
+// Anthropic Messages adapter (Stage 18, D37): wraps the Anthropic beta
+// Messages stream behind ModelApi with the same wire format shipped in Stage 11.
+import type Anthropic from "@anthropic-ai/sdk";
+import { MAX_TOKENS, type ContentBlock, type MessageParam, type ModelApi } from "./api-session";
+
+type Params = Anthropic.Beta.Messages.MessageCreateParamsNonStreaming;
+
+// Server-side refusal fallback where the model supports it (not Haiku).
+const FALLBACK_MODELS = ["claude-opus-5-5", "claude-sonnet-5-5", "claude-fable-5-1"];
+const FALLBACK_BETA = "server-side-fallback-2026-07-01";
+
+/** The slice of the SDK the adapter uses; tests pass a fake. */
+export interface MessagesApi {
+  stream(params: Params): AsyncIterable<unknown> & {
+    finalMessage(): Promise<Anthropic.Beta.Messages.BetaMessage>;
+  };
+}
+
+// Other providers (e.g. Gemini thought signatures) attach provider_data to
+// stored tool_use blocks; Anthropic rejects unknown fields on tool_use.
+export function stripProviderData(messages: MessageParam[]): MessageParam[] {
+  return messages.map((message) => {
+    if (message.role !== "assistant" || !Array.isArray(message.content)) return message;
+    let changed = false;
+    const content = message.content.map((block) => {
+      if (block.type === "tool_use" && "provider_data" in block) {
+        changed = true;
+        const { provider_data: _ignored, ...rest } = block as unknown as Record<string, unknown>;
+        return rest as unknown as ContentBlock;
+      }
+      return block;
+    });
+    return changed ? { ...message, content } : message;
+  });
+}
+
+export function createAnthropicApi(
+  client: MessagesApi,
+  options?: { defaultModel?: string | null }
+): ModelApi {
+  return {
+    provider: "anthropic",
+    label: "Anthropic",
+    defaultModel: options?.defaultModel ?? null,
+    async turn(request, emit) {
+      const fallback = FALLBACK_MODELS.includes(request.model);
+      // Stable prefix (tools, then system) with a cache breakpoint at its end;
+      // the top-level breakpoint caches the conversation so far.
+      const tools: Anthropic.Beta.Messages.BetaTool[] = request.tools.map((tool) => ({
+        name: tool.name,
+        description: tool.description,
+        input_schema: tool.inputSchema as Anthropic.Beta.Messages.BetaTool.InputSchema
+      }));
+      const system: Anthropic.Beta.Messages.BetaTextBlockParam[] = [
+        {
+          type: "text",
+          text: request.system,
+          cache_control: { type: "ephemeral" }
+        }
+      ];
+      const params: Params = {
+        model: request.model,
+        max_tokens: MAX_TOKENS,
+        system,
+        tools,
+        messages: stripProviderData(request.messages),
+        cache_control: { type: "ephemeral" },
+        ...(request.effort ? { output_config: { effort: request.effort as "low" } } : {}),
+        ...(fallback ? { betas: [FALLBACK_BETA], fallbacks: "default" as const } : {})
+      };
+      const stream = client.stream(params);
+      for await (const event of stream) emit(event as Record<string, unknown>);
+      const message = await stream.finalMessage();
+      return {
+        content: message.content as unknown as ContentBlock[],
+        stopReason: message.stop_reason ?? "end_turn"
+      };
+    }
+  };
+}

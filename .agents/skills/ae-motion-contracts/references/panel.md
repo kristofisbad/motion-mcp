@@ -35,39 +35,59 @@
   calls (the activity line shows them); text it still writes right before a
   tool call becomes that step's note in the expanded list, never the reply. Replies are plain text: the prompt forbids Markdown and the
   panel drops `**bold**` markers and leading list markers (`plain`). Cancel stops the process and the next message resumes its session id.
-- API-key backend (Stage 11-1, D10): the same runner starts
+- API-key backend (Stage 11-1 D10, Stage 18 D37): the same runner starts
   `wsl.exe --cd <workdir> -e <node> scripts/api-agent.mjs [--model] [--effort]
-[--resume]` instead of Claude Code (`apiArgs`; agent.json carries the WSL
-  `node` and `apiAgent` paths, older files offer only the subscription). The
-  launcher runs `dist/api-agent.cjs` in Windows Node 22 with only file paths:
-  the key file `~/.config/ae-motion-agent/anthropic-api-key` (0600, written by
-  `npm run panel:api-key`, never in the repo, never printed, logged, bundled or
-  passed as a value), the pairing token and the sessions folder
-  `~/.cache/ae-motion-agent/agent/api-sessions`. The process hosts
-  `createAeMcpServer` over an in-memory MCP transport (same tools, server
-  instructions appended to `PANEL_PROMPT`, audit log beside the token) and
-  speaks Claude Code's stream-json subset (`system/init`, `stream_event`,
-  `assistant`, `user` tool results, `result`), so chat events are identical.
-  Request: beta Messages stream, default model `claude-opus-5-5`, adaptive
-  thinking (no `thinking` field), `output_config.effort` only when chosen,
-  `max_tokens` 32000, a cache breakpoint on the system block plus top-level
-  automatic caching, `fallbacks: "default"` (beta
-  `server-side-fallback-2026-07-01`) except on Haiku. Tool calls run one by one;
-  a request stops after 40 tool rounds. The conversation is saved after every
-  consistent step (first at start, before `init` names the id) and resumed by
-  id; a missing file resumes empty. A dangling `tool_use` is answered with an
-  `is_error` result and never run: after a stop or error the text tells the
-  model to inspect again, after `max_tokens` it says the call was cut off and
-  not run. Stop reasons other than `end_turn`, `stop_sequence` and `tool_use`
-  end the turn with an error; an empty assistant turn is not stored. Stop
-  kills `wsl.exe`; the launcher then closes the process's stdin and the
-  process exits at once, so no further request or tool call runs (a plan
-  already sent still completes in AE). The SDK client gets a fixed base URL
-  and no auth token, so Windows environment variables cannot redirect the
-  key. Sessions older than 14 days are deleted on start. Errors are
-  status-based text (401/403 names `panel:api-key`, 429, 5xx/529,
-  connection); no request headers reach the panel. Switching backend
-  starts a new conversation (`setBackend`).
+[--resume]` (or `--list-models`) instead of Claude Code (`apiArgs`;
+  agent.json carries the WSL `node` and `apiAgent` paths, older files offer
+  only the subscription). The launcher runs `dist/api-agent.cjs` in Windows
+  Node 22 with only file paths: the key file
+  `~/.config/ae-motion-agent/api-key.json` (0600, `{schemaVersion: 1, provider,
+baseUrl, key, model, images?}`, written by `npm run panel:api-key`, never in
+  the repo, never printed, logged, bundled or passed as a value; legacy
+  `anthropic-api-key` still parses), the pairing token and the sessions folder
+  `~/.cache/ae-motion-agent/agent/api-sessions`. `--list-models` needs no MCP
+  server, bridge or token and prints one `models` JSON line (`PANEL_MODELS` for
+  Anthropic; `/models` filtered by `api-providers.mjs` for others, with the
+  key-file model first and key-free fallback on error) then exits 0. In chat
+  mode the process hosts `createAeMcpServer` over an in-memory MCP transport
+  (same tools, server instructions appended to `PANEL_PROMPT`, audit log beside
+  the token) and speaks Claude Code's stream-json subset (`system/init` with
+  `provider`, `stream_event`, `assistant`, `user` tool results, `result`). The
+  session loop (`api-session.ts`) talks to one `ModelApi` adapter:
+  - Anthropic Messages (`api-anthropic.ts`): beta Messages stream, fixed base
+    URL and `authToken: null` (env vars cannot redirect the key), `PANEL_MODELS`
+    (default key-file model or `claude-opus-5-5`), `output_config.effort` when
+    chosen, `max_tokens` 32000, system + top-level cache breakpoints,
+    `fallbacks: "default"` (`server-side-fallback-2026-07-01`) except on Haiku;
+    strips `provider_data` from stored `tool_use` blocks before sending.
+  - OpenAI-compatible Chat Completions (`api-openai.ts`): covers OpenAI,
+    Mistral, Gemini, DeepSeek, xAI, Groq, OpenRouter, Ollama, LM Studio and
+    custom https/loopback servers via Node 22 `fetch` + SSE. Accepts any
+    `validModelId` (default from the key file; refuses if neither is set).
+    Converts stored Anthropic-shaped schema-1 history per request: drops
+    thinking blocks, maps tool call IDs deterministically to 9 alphanumerics
+    while storing original IDs, moves tool-result images into one trailing user
+    message when `images` is true (or appends a text note when false), spreads
+    and stores extra streamed tool-call fields (e.g. Gemini `extra_content`) as
+    `provider_data`, removes top-level `$schema` from tool schemas, and sends
+    `stream_options`, `reasoning_effort` (`low`/`medium`/`high`) and
+    `maxTokensField` per preset. Emits Anthropic-shaped stream events
+    (`message_start`, `content_block_start`, `text_delta`, `message_delta`
+    usage). Retries 429/5xx/network errors up to twice before data streams
+    (1 s / 3 s or `retry-after` ≤ 20 s), aborts on 120 s stream silence, and
+    redacts the key from all errors.
+    Tool calls run one by one; invalid-JSON tool arguments are stored with
+    `input: {}` and answered with an `is_error` result without running; a request
+    stops after 40 tool rounds. The conversation is saved after every consistent
+    step (first before `init`) and resumed by id; a missing file resumes empty. A
+    dangling `tool_use` is answered with an `is_error` result and never run. Stop
+    reasons other than `end_turn`, `stop_sequence` and `tool_use` end the turn
+    with an error; an empty assistant turn is not stored. Stop kills `wsl.exe`;
+    closing stdin exits the agent at once. Sessions older than 14 days are pruned
+    on start. Errors name the provider label (`describeError`: 401/403 names
+    `panel:api-key`, 402, 404, 429, 5xx/529, connection); no request headers or
+    key reach the panel. Switching backend starts a new conversation
+    (`setBackend`).
 - Models: Opus 5.5, Sonnet 5.5 and Haiku 5.5 run at every thinking level
   (low–max, verified 2026-10-28). Fable 5.1 needs usage credits on the owner's
   subscription; Claude Code then ends the turn with an error the panel shows.

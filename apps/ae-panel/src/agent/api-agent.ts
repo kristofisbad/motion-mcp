@@ -1,9 +1,9 @@
-// API-key backend entry (Stage 11-1), run by Windows Node 22 through
-// scripts/api-agent.mjs: stream-json user messages on stdin, Claude Code style
-// stream-json events on stdout. The MCP server runs in this process over an
-// in-memory transport and reaches AE through the paired loopback bridge, like
-// dist/mcp-server.cjs. The key is read from its file into the SDK client only;
-// it is never printed, logged or written anywhere else.
+// API-key backend entry (Stage 11-1, Stage 18 D37), run by Windows Node 22
+// through scripts/api-agent.mjs: stream-json user messages on stdin, Claude
+// Code style stream-json events on stdout. The MCP server runs in this process
+// over an in-memory transport and reaches AE through the paired loopback
+// bridge, like dist/mcp-server.cjs. The key is read from its file into the
+// adapter only; it is never printed, logged or written anywhere else.
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -13,9 +13,17 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { AeBridgeClient, applyExpressionsArg, createAuditLog } from "@motion-mcp/core";
 import { createAeMcpServer } from "../../../mcp-server/src/server";
-import { createApiSession, describeError, SESSION_ID, type ToolHost } from "./api-session";
-
-const KEY = /^sk-ant-[A-Za-z0-9_-]{20,300}$/;
+import { createAnthropicApi } from "./api-anthropic";
+import { createOpenAiApi } from "./api-openai";
+import {
+  createApiSession,
+  describeError,
+  listModelsForKeyFile,
+  readKeyConfig,
+  SESSION_ID,
+  type ModelApi,
+  type ToolHost
+} from "./api-session";
 
 function flag(args: string[], name: string): string | null {
   const index = args.indexOf(name);
@@ -24,38 +32,43 @@ function flag(args: string[], name: string): string | null {
 function emit(line: Record<string, unknown>): void {
   process.stdout.write(JSON.stringify(line) + "\n");
 }
-export function readKey(path: string): string {
-  let key: string;
-  try {
-    key = readFileSync(path, "utf8").trim();
-  } catch {
-    throw new Error("No API key. In WSL run npm run panel:api-key in the motion-mcp repository.");
-  }
-  if (!KEY.test(key))
-    throw new Error(
-      "The API key file does not hold an Anthropic key. Run npm run panel:api-key again."
-    );
-  return key;
-}
+
+let providerLabel = "The provider";
 
 async function main(): Promise<void> {
   const args = process.argv.slice(2);
+  const keyFile = flag(args, "--key-file");
+  if (args.includes("--list-models")) {
+    const result = await listModelsForKeyFile(keyFile);
+    emit(result as unknown as Record<string, unknown>);
+    return;
+  }
   // The WSL launcher read the owner's settings file and passes the result (D15).
   applyExpressionsArg(args);
-  const keyFile = flag(args, "--key-file");
   const tokenFile = flag(args, "--token-file");
   const sessionsDir = flag(args, "--sessions");
   if (!keyFile || !tokenFile || !sessionsDir)
     throw new Error(
       "Usage: api-agent --key-file F --token-file F --sessions DIR [--model M] [--effort E] [--resume ID]"
     );
-  // Fixed endpoint and key: ANTHROPIC_BASE_URL or ANTHROPIC_AUTH_TOKEN in the
-  // Windows environment must not redirect or replace the key.
-  const api = new Anthropic({
-    apiKey: readKey(keyFile),
-    authToken: null,
-    baseURL: "https://api.anthropic.com"
-  });
+  const config = readKeyConfig(keyFile);
+  providerLabel = config.label;
+  let api: ModelApi;
+  if (config.api === "anthropic") {
+    // Fixed endpoint and key: ANTHROPIC_BASE_URL or ANTHROPIC_AUTH_TOKEN in the
+    // Windows environment must not redirect or replace the key.
+    const client = new Anthropic({
+      apiKey: config.key,
+      authToken: null,
+      baseURL: "https://api.anthropic.com"
+    });
+    api = createAnthropicApi(
+      { stream: (params) => client.beta.messages.stream(params) },
+      { defaultModel: config.model }
+    );
+  } else {
+    api = createOpenAiApi(config);
+  }
   const bridge = new AeBridgeClient({ token: () => readFileSync(tokenFile, "utf8").trim() });
   const resume = flag(args, "--resume");
   if (resume !== null && !SESSION_ID.test(resume)) throw new Error("Invalid session id.");
@@ -86,7 +99,7 @@ async function main(): Promise<void> {
     }
   };
   const session = createApiSession({
-    api: { stream: (params) => api.beta.messages.stream(params) },
+    api,
     host,
     sessionsDir,
     model: flag(args, "--model"),
@@ -121,12 +134,13 @@ async function main(): Promise<void> {
 }
 void main().catch((error: unknown) => {
   // Startup failures end the turn with a readable reason for the panel.
+  const message = describeError(error, providerLabel);
   emit({
     type: "result",
     subtype: "error_during_execution",
     is_error: true,
-    result: describeError(error)
+    result: message
   });
-  process.stderr.write(describeError(error) + "\n");
+  process.stderr.write(message + "\n");
   process.exitCode = 1;
 });
