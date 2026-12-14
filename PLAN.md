@@ -441,6 +441,39 @@ a measurement tool that reads every reference frame, which does not exist yet.
 The only open item is the owner's decision: continue (with a new stage plan
 that includes the measurement tool), park, or drop.
 
+### Stage 18 — Any-provider API key for the panel (M, owner asked 2026-12-14)
+
+Goal: the panel's API-key backend works with any provider's key, not only
+Anthropic. The MCP server already works from any MCP client (Claude Code,
+Gemini through agy, Mistral Vibe: `ae_status` and `ae_capabilities` answered
+on 2026-12-14).
+
+- Two adapters behind the one session loop (`api-session.ts`): Anthropic
+  Messages (today's) and OpenAI-compatible Chat Completions with tool calls
+  and streaming. Chat Completions covers OpenAI, Mistral, Gemini (OpenAI
+  endpoint), DeepSeek, xAI, Groq, OpenRouter and local servers (Ollama, LM
+  Studio). History is stored provider-neutrally, so a resumed session still
+  loads.
+- `npm run panel:api-key` asks for the provider (or a custom base URL) and
+  the key with hidden input. The key file becomes
+  `{provider, baseUrl, key}`, mode 0600. An existing Anthropic key keeps
+  working. Base URLs are https, or loopback for local servers.
+- The model menu lists the provider's models (its `/models` endpoint,
+  filtered to tool-capable ones where the provider says so), with a manual
+  model id as fallback. Thinking and effort apply only where the provider
+  supports them. A UI change beyond the menu's contents needs an owner
+  mock-up first.
+- Tool results: images go only to providers that accept image input; others
+  get the text part and a note to describe the frame from `Check:` warnings.
+- Tests: adapter unit tests with recorded fake replies (tool call, parallel
+  calls, streaming deltas, refusal, rate limit, bad key); real runs with the
+  owner's Mistral key (plan → apply → render on a scratch comp) and, if the
+  owner adds them, a Gemini or OpenAI key.
+
+**Checkpoint 18:** the owner chats in the panel with a Mistral key and builds
+a small animation in a new comp; switching back to the Anthropic key or Claude
+Code still works.
+
 ### Backlog (fix when a stage touches the area)
 
 - Scene text estimates run about 25% large; `createText` positions the
