@@ -1,8 +1,10 @@
 # Motion MCP — Plan
 
-Current stage: **Stage 13 — Templates v2**, waiting for the owner's go
-(Stage 18 shipped 2026-12-14; Stage 16 was tried, dropped by the owner on
-2026-12-08 and reverted; D19). Then the Stage 15 decision. Target: Windows 11 +
+Current stage: **Stage 19 — Standalone panel for Windows and Mac** (owner
+asked 2026-12-14). Then Stage 20 (motion checks and control, from the
+2026-12-14 survey of other AE MCP servers), Stage 13 Templates v2 after the
+owner's go, and the Stage 15 decision (Stage 18 shipped 2026-12-14; Stage 16
+was tried, dropped by the owner on 2026-12-08 and reverted; D19). Target: Windows 11 +
 **Adobe After Effects 2026**, the primary tested version (AE 2027 is supported
 by the code but not the primary target; the panel loads in AE 2024 or newer,
 untested below 2026), developed from WSL. Quality target: editable,
@@ -52,7 +54,7 @@ These are not reopened without a concrete reason recorded in this file.
 | Quality source       | A template library tuned by the owner's motion-design taste                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | Templates            | Bundled in the repo plus a personal library in `%APPDATA%\ae-motion-agent\templates`; import/export of template JSON through the panel only (Stage 13)                                                                                                                                                                                                                                                                                                                                                                |
 | Video recreation     | Research experiment, not a promised feature                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
-| Platform             | Windows. AE 2026 is primary and tested; AE 2027 is supported by the code but not the primary target. The panel loads in AE 2024 or newer, untested below 2026                                                                                                                                                                                                                                                                                                                                                         |
+| Platform             | Windows. AE 2026 is primary and tested; AE 2027 is supported by the code but not the primary target. The panel loads in AE 2024 or newer, untested below 2026. macOS from Stage 19 as **beta**: built and covered by macOS CI, marked untested until a real-AE run on a Mac (owner, 2026-12-14: no Mac available)                                                                                                                                                                                                     |
 | Desktop test consent | One owner "ready" authorizes the current AE session. No repeated prompt or empty/clean/unsaved-project gate; tests isolate marked scratch comps and preserve existing artwork                                                                                                                                                                                                                                                                                                                                         |
 | Owner scripts        | **Bundled owner actions only** (§4.3, Stage 12): reviewed code bundled at build, called with typed parameters. User-installed packs and Scripts-folder scripts were tried in Stage 16 and dropped by the owner on 2026-12-08: most installed scripts are dialogs or ScriptUI panels the AI cannot drive, every tool needs a hand-written manifest, and built-in operations plus templates reach the same goal for everyone. New rigs that need pseudo-effects or real script logic are added as bundled owner actions |
 | Effects              | Every built-in AE effect, through a catalog captured from real AE; third-party plugins stay out                                                                                                                                                                                                                                                                                                                                                                                                                       |
@@ -400,7 +402,7 @@ Sizes: S (an evening), M (a few sessions), L (a week+ of spare time).
 Rules for all shipped stages are in `ae-motion-contracts`. Stage 6 was never
 used.
 
-### Stage 13 — Templates v2 (L, current)
+### Stage 13 — Templates v2 (L, after Stage 20, owner's go)
 
 Goal: good-looking motion from the owner's taste, plus layouts and rigs (§4.1).
 
@@ -431,6 +433,65 @@ text, long text, a shape, and at 24/30/60 fps in real AE 2026.
 
 **Checkpoint 13:** the owner approves every bundled template's motion, saves
 one personal template, exports and re-imports it; then tag `stage-13`.
+
+### Stage 19 — Standalone panel for Windows and Mac (M–L, current)
+
+Goal: a user downloads one installer, installs, pastes an API key in the
+panel and chats. No WSL, no Node, no repository clone, no registry switch.
+WSL stays the development setup. Code from licensed open-source projects may
+be reused (AGENTS.md "Code reuse rules"); the signed installer that bundles
+Node is the approach Surehand (ConformLabs, MIT) ships.
+
+- [ ] Probe in real AE 2026 first: what CEP Node 17 lacks for the API agent
+      (fetch, web streams, the MCP SDK, the Anthropic SDK) and whether the
+      agent runs in CEP Node or in a bundled Node. Record the result as D38
+      before building.
+- [ ] Chat without WSL: the runner starts the agent in-panel or with the
+      bundled Node (no `wsl.exe`); Claude Code stays an option where it is
+      installed natively; the API-key path works without it.
+- [ ] API key in the panel: provider, key and model chosen in the settings
+      menu, stored per user with owner-only permissions. New UI: PNG mock-ups
+      to the owner first.
+- [ ] MCP for other apps without Node: the panel serves the MCP tools on
+      loopback HTTP with the pairing token, so Claude Code, Claude Desktop,
+      Cursor and others connect by URL. Never beyond loopback.
+- [ ] Packaging: a signed extension (no `PlayerDebugMode`) inside a Windows
+      installer and a macOS `.pkg`, built by a script and published as a
+      GitHub release. Where the release lives (this repo or a public
+      release-only repo) is open question 4.
+- [ ] macOS: Mac paths accepted wherever a Windows path is today (reference
+      images, imports, `.ffx` presets, preset and render folders), the Mac CEP
+      folder, and a macOS CI job for build and unit tests. Effect catalog:
+      Windows capture used until a Mac capture exists.
+- [ ] README install section for users; the development setup moves below it.
+
+**Checkpoint 19:** on this PC, with the development panel removed and
+`PlayerDebugMode` off: install the signed release like a user, enter a
+Mistral key in the panel, build a small animation; during the whole chat no
+`wsl.exe`, `node.exe` from the repository or repository path is used. Then
+one install on a PC that never had the project (owner or a friend). Mac:
+macOS CI green; real-AE Mac check stays open, marked beta.
+
+### Stage 20 — Motion checks and control (M, after Stage 19)
+
+Ideas from other AE MCP servers (survey 2026-12-14), adapted to typed plans;
+their licensed code may be reused with notices.
+
+- [ ] Motion checks over time in `Check:` warnings: jitter, pops (one-frame
+      jumps), unintended overlaps, text on screen too briefly to read, using
+      sampled frames or keyframe analysis (idea: solomondivyananth
+      `ae_proof`).
+- [ ] Contact-sheet review: one image of several frames of a range, so the
+      model checks motion with one render call.
+- [ ] Open-dialog detection: a modal AE dialog makes plans fail fast with a
+      clear error instead of a timeout (idea: kumoproductions).
+- [ ] "Ask before applying" mode in the panel: the plan is shown and applied
+      only after the user confirms. New UI: mock-ups first (idea: Surehand).
+- [ ] Optional change proof: render before/after and report whether the
+      pixels changed, with a difference image (idea: Surehand).
+
+**Checkpoint 20:** each check fires on a planted defect in a scratch comp in
+real AE and stays quiet on a clean one; the owner approves the Ask mode.
 
 ### Stage 15 — Video recreation decision (research)
 
@@ -528,7 +589,10 @@ that includes the measurement tool), park, or drop.
 2. Which owner scripts become owner actions after the first three (Stage 12
    proposes Path+, Bounds+)?
 3. Which 10–20 SaaS moves should be captured as the first templates? (Stage 13)
-4. Should the project become public and free to install? (Later)
+4. Distribution (Stage 19): keep `motion-mcp` public, or make it private and
+   publish releases from a public release-only repository? The repository
+   has no LICENSE file yet (all rights reserved): choose one (for example
+   MIT) or stay closed. Other AE MCP servers are MIT and free.
 5. Wording of a stopped plan chip in the panel ("outcome unknown" or keep
    "Stopped.")?
 6. The effect catalog was captured in AE 2027 (`scripts/capture-effects.mjs`
@@ -541,4 +605,4 @@ that includes the measurement tool), park, or drop.
 ## 12. Next action
 
 Stage 18 shipped (Checkpoint 18 passed with a Mistral key on AE 2026,
-2026-12-14). Next: Stage 13, Templates v2, after the owner's go.
+2026-12-14). Next: Stage 19, starting with the CEP Node probe in AE 2026.
