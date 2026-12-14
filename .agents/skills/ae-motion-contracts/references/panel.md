@@ -48,7 +48,16 @@ baseUrl, key, model, images?}`, written by `npm run panel:api-key`, never in
   `~/.cache/ae-motion-agent/agent/api-sessions`. `--list-models` needs no MCP
   server, bridge or token and prints one `models` JSON line (`PANEL_MODELS` for
   Anthropic; `/models` filtered by `api-providers.mjs` for others, with the
-  key-file model first and key-free fallback on error) then exits 0. In chat
+  key-file model first and key-free fallback on error) then exits 0. The
+  runner's `listModels(config)` runs that with fixed argv (no shell), resolves
+  the first `models` line (fields validated, ids by `validModelId`, capped at
+  200, process killed after 20 s with an error) for the settings menu. Models
+  are per backend: `AgentConfig.apiModel` (any `validModelId`; never read from
+  agent.json) is passed as `--model` only on the API backend, `model` only to
+  Claude Code, and switching backends keeps each choice. Usage also comes from
+  a `message_delta` stream event (OpenAI-compatible providers report it only
+  at the end): the larger of the two events is emitted, never a sum.
+  `system/init`'s `provider` passes through on the `started` event. In chat
   mode the process hosts `createAeMcpServer` over an in-memory MCP transport
   (same tools, server instructions appended to `PANEL_PROMPT`, audit log beside
   the token) and speaks Claude Code's stream-json subset (`system/init` with
@@ -139,17 +148,28 @@ owner's Dribbble reference (shot 26918673).
   ID and name), and below a hairline inserts a starter phrase (Animate in,
   Add an effect, Build a scene, Recreate an image, Render a frame).
 - **Settings pill and menu.** The pill reads "<Model> · <Level>" (model short
-  name, else the model Claude Code reports, else "Default"; no level when
-  none is chosen) with a key icon while the API-key backend is on. Its menu,
-  without headings: a "Subscription | API key" segmented control (API key
-  disabled without `hasApiBackend`; a switch calls `setBackend`, is stored as
+  name, else the model the assistant reports, else "Default"; no level when
+  none is chosen) with a key icon while the API-key backend is on. On the
+  API-key backend of a non-Anthropic provider the model name is the id's part
+  after the last "/", cut to 24 characters with "…", and the level shows only
+  when the provider takes an effort setting. Its menu, without headings: a
+  "Subscription | API key" segmented control (API key disabled without
+  `hasApiBackend`; a switch calls `setBackend`, is stored as
   `ae-motion-agent.backend`, restored only when available, and clears a
-  non-empty thread like New chat); the four models Haiku, Sonnet, Opus,
-  Fable (dimmed, still selectable); a Low/Med/High/XHigh/Max segment row for
+  non-empty thread like New chat); the model items — the four models Haiku,
+  Sonnet, Opus, Fable (dimmed, still selectable) on the subscription and for an
+  Anthropic key, else one item per model from `listModels` (label = id, the
+  key-file default first, chosen one `on`; while loading one disabled
+  "Loading models…"; on a list error the returned models plus one disabled
+  "Could not list models: <error>"; on an empty list one disabled "No model:
+  run npm run panel:api-key"); a Low/Med/High/XHigh/Max segment row for
   Claude Code `--effort` / API `effort` (choosing the active level returns to
-  the default). Model and level apply from the next message and resume the
-  same session. Every control is disabled while busy; choices close the
-  menu; menus float above the card, Escape and outside clicks close them.
+  the default; disabled while the provider has no effort setting — the stored
+  level is kept). Model and level apply from the next message and resume the
+  same session; the API model is stored as `ae-motion-agent.apiModel.<provider>`
+  and restored only when that provider still lists it (else its default).
+  Every control is disabled while busy; choices close the menu; menus float
+  above the card, Escape and outside clicks close them.
 - **Conversation.** User messages as right-aligned bubbles. Per AI turn one
   grey activity line: live status while working; at the end a collapsed
   summary from the tool results ("Inspected, applied 1 plan, checked 1

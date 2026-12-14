@@ -9,11 +9,13 @@ import {
   apiArgs,
   claudeArgs,
   createAgent,
+  listModels,
   readAgentConfig,
   PANEL_PROMPT,
   TOOL_PREFIX,
   type AgentConfig,
   type AgentEvent,
+  type ModelList,
   type Spawn
 } from "../../apps/ae-panel/src/agent/runner";
 import { listCoveredOwnerActions } from "@motion-mcp/contracts";
@@ -387,7 +389,7 @@ test("only a plan that changed AE counts as an undo step", async () => {
   assert.deepEqual(steps, [0, 1]);
 });
 
-test("api arguments are fixed and carry model, effort and resume", () => {
+test("api arguments are fixed and carry the api model, effort and resume", () => {
   assert.deepEqual(apiArgs(apiConfig, null), [
     "--cd",
     apiConfig.workdir,
@@ -396,14 +398,58 @@ test("api arguments are fixed and carry model, effort and resume", () => {
     apiConfig.apiAgent!
   ]);
   assert.deepEqual(
-    apiArgs({ ...apiConfig, model: "claude-opus-5-5", effort: "high" }, "abc").slice(5),
-    ["--model", "claude-opus-5-5", "--effort", "high", "--resume", "abc"]
+    apiArgs(
+      { ...apiConfig, model: "claude-opus-5-5", apiModel: "mistral-large-latest", effort: "high" },
+      "abc"
+    ).slice(5),
+    ["--model", "mistral-large-latest", "--effort", "high", "--resume", "abc"]
   );
+  // The subscription model never reaches the api agent.
+  assert.deepEqual(apiArgs({ ...apiConfig, model: "claude-opus-5-5" }, null).slice(5), []);
   const { node: _node, ...withoutNode } = apiConfig;
   const { apiAgent: _apiAgent, ...withoutApiAgent } = apiConfig;
   assert.throws(() => apiArgs(config, null), /Reinstall the panel/);
   assert.throws(() => apiArgs(withoutNode, null), /Reinstall the panel/);
   assert.throws(() => apiArgs(withoutApiAgent, null), /Reinstall the panel/);
+});
+
+test("each backend keeps its own model and setModel follows the backend's rules", async () => {
+  const calls: { command: string; args: string[] }[] = [];
+  const children: FakeChild[] = [];
+  const spawn = ((command: string, args: string[]) => {
+    calls.push({ command, args });
+    const child = new FakeChild();
+    children.push(child);
+    return child;
+  }) as unknown as Spawn;
+  const agent = createAgent({ ...apiConfig, backend: "api" }, () => undefined, spawn);
+  assert.equal(agent.backend, "api");
+  assert.equal(agent.model, null);
+  // Any id the provider accepts, not only the four Claude models.
+  agent.setModel("mistral-large-latest");
+  assert.equal(agent.model, "mistral-large-latest");
+  assert.throws(() => agent.setModel("bad id!"), /Unknown model/);
+  assert.throws(() => agent.setModel(""), /Unknown model/);
+  agent.send("go");
+  assert.deepEqual(calls[0]!.args.slice(5, 7), ["--model", "mistral-large-latest"]);
+  children[0]!.emitLines([{ type: "result", subtype: "success", is_error: false }]);
+  await tick();
+  // The subscription keeps its own model across backend switches.
+  agent.setBackend("subscription");
+  assert.equal(agent.model, null);
+  agent.setModel("claude-sonnet-5-5");
+  assert.equal(agent.model, "claude-sonnet-5-5");
+  assert.throws(() => agent.setModel("mistral-large-latest"), /Unknown model/);
+  agent.setBackend("api");
+  assert.equal(agent.model, "mistral-large-latest");
+  agent.send("again");
+  assert.deepEqual(calls[1]!.args.slice(5, 7), ["--model", "mistral-large-latest"]);
+  // Back on the subscription the Claude model is passed to Claude Code.
+  children[1]!.emitLines([{ type: "result", subtype: "success", is_error: false }]);
+  await tick();
+  agent.setBackend("subscription");
+  agent.send("third");
+  assert.deepEqual(calls[2]!.args.slice(-2), ["--model", "claude-sonnet-5-5"]);
 });
 
 test("switching to the api backend restarts the process and starts a new session", async () => {
@@ -467,6 +513,8 @@ test("agent config accepts node and apiAgent paths and rejects a stored backend"
   for (const bad of [
     { ...apiConfig, backend: "api" },
     { ...apiConfig, backend: "subscription" },
+    { ...apiConfig, apiModel: "mistral-large-latest" },
+    { ...apiConfig, apiModel: null },
     { ...apiConfig, node: "node" },
     { ...apiConfig, apiAgent: "scripts/api-agent.mjs" },
     { ...apiConfig, node: "/usr/bin/node\nx".replace("\\n", "\n") }
@@ -488,4 +536,193 @@ test("the panel prompt lists every covered owner action, so no capabilities look
       );
   }
   assert.ok(PANEL_PROMPT.includes("do not dry-run"));
+});
+
+test("system/init passes through a short provider name on the started event", async () => {
+  const { agent, children, events } = harness();
+  agent.send("go");
+  children[0]!.emitLines([
+    {
+      type: "system",
+      subtype: "init",
+      session_id: "s1",
+      model: "mistral-large-latest",
+      provider: "mistral"
+    },
+    { type: "result", subtype: "success", is_error: false }
+  ]);
+  await tick();
+  assert.deepEqual(events[0], {
+    type: "started",
+    sessionId: "s1",
+    model: "mistral-large-latest",
+    provider: "mistral"
+  });
+  const plain = harness();
+  plain.agent.send("go");
+  plain.children[0]!.emitLines([
+    { type: "system", subtype: "init", session_id: "s2" },
+    { type: "result", subtype: "success", is_error: false }
+  ]);
+  await tick();
+  assert.deepEqual(plain.events[0], {
+    type: "started",
+    sessionId: "s2",
+    model: null,
+    provider: null
+  });
+});
+
+test("message_delta usage counts too, without double-counting message_start", async () => {
+  const { agent, children, events } = harness();
+  agent.send("go");
+  children[0]!.emitLines([
+    {
+      type: "stream_event",
+      event: {
+        type: "message_start",
+        message: { usage: { input_tokens: 1000, cache_read_input_tokens: 200 } }
+      }
+    },
+    // Anthropic's message_delta carries output only: no new context, no sum.
+    { type: "stream_event", event: { type: "message_delta", usage: { output_tokens: 50 } } },
+    // A later, larger value wins.
+    {
+      type: "stream_event",
+      event: { type: "message_delta", usage: { input_tokens: 1500 } }
+    },
+    { type: "result", subtype: "success", is_error: false }
+  ]);
+  await tick();
+  assert.deepEqual(
+    events.filter((event) => event.type === "usage"),
+    [
+      { type: "usage", context: 1200 },
+      { type: "usage", context: 1500 }
+    ]
+  );
+  // OpenAI-compatible providers report usage only in message_delta.
+  const open = harness();
+  open.agent.send("go");
+  open.children[0]!.emitLines([
+    { type: "stream_event", event: { type: "message_start", message: {} } },
+    {
+      type: "stream_event",
+      event: { type: "message_delta", usage: { input_tokens: 800, output_tokens: 12 } }
+    },
+    { type: "result", subtype: "success", is_error: false }
+  ]);
+  await tick();
+  assert.deepEqual(
+    open.events.filter((event) => event.type === "usage"),
+    [{ type: "usage", context: 800 }]
+  );
+});
+
+function listHarness(lines: string[] | null, opts: { close?: boolean } = {}) {
+  const children: FakeChild[] = [];
+  const calls: { command: string; args: string[] }[] = [];
+  const spawn = ((command: string, args: string[]) => {
+    calls.push({ command, args });
+    const child = new FakeChild();
+    children.push(child);
+    setImmediate(() => {
+      if (lines !== null) for (const line of lines) child.stdout.write(line + "\n");
+      if (opts.close) child.emit("close", 1);
+    });
+    return child;
+  }) as unknown as Spawn;
+  return { children, calls, spawn };
+}
+const MODELS_LINE = JSON.stringify({
+  type: "models",
+  provider: "mistral",
+  label: "Mistral",
+  models: ["ministral-8b-latest", "mistral-large-latest", "bad id!", "mistral-small-latest"],
+  defaultModel: "mistral-large-latest",
+  effort: false,
+  images: true
+});
+
+test("listModels runs --list-models with fixed argv and parses the first models line", async () => {
+  const { children, calls, spawn } = listHarness(["noise", '{"type":"other"}', MODELS_LINE]);
+  const list = await listModels(apiConfig, spawn);
+  assert.deepEqual(calls[0], {
+    command: "wsl.exe",
+    args: ["--cd", apiConfig.workdir, "-e", apiConfig.node!, apiConfig.apiAgent!, "--list-models"]
+  });
+  assert.equal(children[0]!.killed, true, "the process is killed after the line");
+  assert.deepEqual(list, {
+    provider: "mistral",
+    label: "Mistral",
+    models: ["ministral-8b-latest", "mistral-large-latest", "mistral-small-latest"],
+    defaultModel: "mistral-large-latest",
+    effort: false,
+    images: true
+  });
+});
+
+test("listModels keeps an error line's models and error, caps the list and needs the api backend", async () => {
+  const errorLine = JSON.stringify({
+    type: "models",
+    provider: "openrouter",
+    label: "OpenRouter",
+    models: ["openrouter/auto"],
+    defaultModel: "openrouter/auto",
+    effort: false,
+    images: true,
+    error: "OpenRouter refused the model list (HTTP 401: check the key)."
+  });
+  const { spawn } = listHarness([errorLine]);
+  const list = await listModels(apiConfig, spawn);
+  assert.deepEqual(list, {
+    provider: "openrouter",
+    label: "OpenRouter",
+    models: ["openrouter/auto"],
+    defaultModel: "openrouter/auto",
+    effort: false,
+    images: true,
+    error: "OpenRouter refused the model list (HTTP 401: check the key)."
+  });
+  const many = JSON.stringify({
+    type: "models",
+    provider: "groq",
+    label: "Groq",
+    models: Array.from({ length: 250 }, (_, i) => "model-" + i),
+    defaultModel: "model-0",
+    effort: false,
+    images: false
+  });
+  const capped = await listModels(apiConfig, listHarness([many]).spawn);
+  assert.equal(capped.models.length, 200);
+  await assert.rejects(listModels(config, listHarness([MODELS_LINE]).spawn), /Reinstall the panel/);
+});
+
+test("listModels rejects unreadable lines, ends on close and times out with an error", async () => {
+  const bad = await listModels(
+    apiConfig,
+    listHarness([
+      JSON.stringify({
+        type: "models",
+        provider: 7,
+        label: null,
+        models: [],
+        defaultModel: null,
+        effort: true,
+        images: true
+      })
+    ]).spawn
+  );
+  assert.equal(bad.error, "The model list was unreadable.");
+  assert.deepEqual(bad.models, []);
+  // No models line at all: the process exit ends as an error list.
+  const closed = await listModels(apiConfig, listHarness(null, { close: true }).spawn);
+  assert.match(closed.error ?? "", /did not list any models/);
+  // Timeout: the process is killed and the result carries an error.
+  const { children, spawn } = listHarness(null);
+  const slow = await listModels(apiConfig, spawn, 20);
+  assert.equal(children[0]!.killed, true);
+  assert.match(slow.error ?? "", /too long/);
+  const typed: ModelList = slow;
+  assert.equal(typed.provider, null);
 });

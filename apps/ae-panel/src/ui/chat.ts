@@ -126,6 +126,8 @@ const LONG_LABEL = "New chat (long chat: each message costs more)";
 const MODEL_KEY = "ae-motion-agent.model";
 const EFFORT_KEY = "ae-motion-agent.effort";
 const BACKEND_KEY = "ae-motion-agent.backend";
+// The API-key model is remembered per provider (Stage 18).
+const API_MODEL_KEY = "ae-motion-agent.apiModel.";
 
 type Attachment = { key: string; label: string; context: string; thumb?: string | undefined };
 type Item = HTMLElement;
@@ -289,6 +291,52 @@ export function startChat(
     closeMenu();
     newConversation();
   });
+  // The four Claude models, for the subscription and for an Anthropic key.
+  function appendClaudeModels(panel: Item, locked: boolean): void {
+    for (const [id, label] of MODELS) {
+      const node = item("model", label);
+      if (agent?.model === id) node.classList.add("on");
+      if (id === "claude-fable-5-1") node.classList.add("dim");
+      (node as HTMLButtonElement).disabled = locked;
+      choose(panel, node, () => setModel(id));
+    }
+  }
+  // One item per model the provider listed, the key-file model first; the
+  // chosen one is on. Loading, error and empty states are one disabled item.
+  function appendApiModels(panel: Item, locked: boolean): void {
+    if (modelList === null) {
+      if (!modelsLoading) return;
+      const loading = item(null, "Loading models…") as HTMLButtonElement;
+      loading.disabled = true;
+      panel.appendChild(loading);
+      return;
+    }
+    if (modelList.provider === "anthropic") {
+      appendClaudeModels(panel, locked);
+      return;
+    }
+    const list = modelList;
+    const ordered =
+      list.defaultModel !== null && list.models.includes(list.defaultModel)
+        ? [list.defaultModel, ...list.models.filter((id) => id !== list.defaultModel)]
+        : list.models;
+    for (const id of ordered) {
+      const node = item("model", id);
+      if (agent?.model === id) node.classList.add("on");
+      (node as HTMLButtonElement).disabled = locked;
+      choose(panel, node, () => setModel(id));
+    }
+    const note = list.error
+      ? "Could not list models: " + list.error
+      : ordered.length === 0
+        ? "No model: run npm run panel:api-key"
+        : null;
+    if (note !== null) {
+      const info = item(null, note) as HTMLButtonElement;
+      info.disabled = true;
+      panel.appendChild(info);
+    }
+  }
   el["settings-button"].addEventListener("click", () =>
     openMenu(
       el["settings-button"],
@@ -310,21 +358,19 @@ export function startChat(
           )
         );
         panel.appendChild(rule());
-        for (const [id, label] of MODELS) {
-          const node = item("model", label);
-          if (agent?.model === id) node.classList.add("on");
-          if (id === "claude-fable-5-1") node.classList.add("dim");
-          (node as HTMLButtonElement).disabled = locked;
-          choose(panel, node, () => setModel(id));
-        }
+        if (backend === "api") appendApiModels(panel, locked);
+        else appendClaudeModels(panel, locked);
         panel.appendChild(rule());
+        // No effort setting on this provider: the stored level is kept, the
+        // row is just disabled (the agent ignores --effort there).
+        const effortOff = backend === "api" && modelList !== null && !modelList.effort;
         panel.appendChild(
           segments(
             EFFORTS.map(([id, name, short]) => ({
               label: short,
               name,
               on: agent?.effort === id,
-              disabled: locked,
+              disabled: locked || effortOff,
               action: () => setEffort(agent?.effort === id ? null : id)
             })),
             "Thinking level",
@@ -894,6 +940,13 @@ export function startChat(
       return null;
     }
   }
+  function storedAny(key: string): string | null {
+    try {
+      return options.storage?.getItem(key) ?? null;
+    } catch {
+      return null;
+    }
+  }
   function remember(key: string, value: string | null): void {
     try {
       options.storage?.setItem(key, value ?? "");
@@ -901,14 +954,78 @@ export function startChat(
       // Not remembered for the next panel session.
     }
   }
+  // The provider's model list for this panel session (Stage 18): fetched once
+  // per session and again after a switch to the API key backend.
+  let modelList: RunnerModule.ModelList | null = null;
+  let modelsLoading = false;
+  function ensureModels(): void {
+    if (modelList !== null || modelsLoading) return;
+    if (!runner || agentConfig === null || !runner.hasApiBackend(agentConfig)) return;
+    if ((agent?.backend ?? "subscription") !== "api") return;
+    modelsLoading = true;
+    runner
+      .listModels(agentConfig)
+      .then((list) => {
+        modelsLoading = false;
+        modelList = list;
+        applyStoredApiModel();
+        showModel();
+      })
+      .catch(() => {
+        modelsLoading = false;
+        modelList = {
+          provider: null,
+          label: null,
+          models: [],
+          defaultModel: null,
+          effort: false,
+          images: false,
+          error: "Could not list the models."
+        };
+        showModel();
+      });
+  }
+  // The remembered API model for a provider, only when it still lists it.
+  function storedApiModel(provider: string): string | null {
+    const saved = storedAny(API_MODEL_KEY + provider);
+    return modelList !== null && saved !== null && modelList.models.includes(saved) ? saved : null;
+  }
+  // The API model is remembered per provider and restored only when the
+  // provider still lists it; otherwise its key-file default applies.
+  function applyStoredApiModel(): void {
+    if (modelList === null || modelList.provider === null) return;
+    if ((agent?.backend ?? "subscription") !== "api") return;
+    const choice = storedApiModel(modelList.provider) ?? modelList.defaultModel;
+    if (choice !== null) {
+      try {
+        agent?.setModel(choice);
+      } catch {
+        // Busy: the choice applies from the next message anyway.
+      }
+    }
+  }
+  // Other providers' ids on the pill: the part after the last "/", cut short.
+  function shortModelId(id: string): string {
+    const base = id.split("/").pop() ?? id;
+    return base.length > 24 ? base.slice(0, 24) + "…" : base;
+  }
   // "Model · Level": the chosen model, else the one the assistant reported.
   function showModel(): void {
+    const backend = agent?.backend ?? "subscription";
     const model = agent?.model ?? reported;
     const known = MODELS.find(([id]) => model !== null && model.startsWith(id));
-    const name = known ? known[1].split(" ")[0]! : (model ?? "Default");
+    const name = known
+      ? known[1].split(" ")[0]!
+      : model === null
+        ? "Default"
+        : backend === "api"
+          ? shortModelId(model)
+          : model;
     const level = EFFORTS.find(([id]) => id === agent?.effort);
-    el["settings-label"].textContent = level ? name + " · " + level[1] : name;
-    el["settings-key"].hidden = agent?.backend !== "api";
+    // The level shows only where the provider takes an effort setting.
+    const takesEffort = backend !== "api" || modelList === null || modelList.effort;
+    el["settings-label"].textContent = level && takesEffort ? name + " · " + level[1] : name;
+    el["settings-key"].hidden = backend !== "api";
   }
   let agentConfig: ReturnType<typeof RunnerModule.readAgentConfig> | null = null;
   function createAgent(): void {
@@ -918,12 +1035,20 @@ export function startChat(
     const model = stored(MODEL_KEY, MODELS),
       effort = stored(EFFORT_KEY, EFFORTS),
       backend = stored(BACKEND_KEY, BACKENDS);
+    const api = backend === "api" && runner!.hasApiBackend(config);
+    // With the list already loaded, the API backend starts on the remembered
+    // (or default) model of the current provider.
+    const apiModel =
+      api && modelList !== null && modelList.provider !== null
+        ? (storedApiModel(modelList.provider) ?? modelList.defaultModel ?? undefined)
+        : undefined;
     agent = runner!.createAgent(
       {
         ...config,
         ...(model === null ? {} : { model }),
         ...(effort === null ? {} : { effort }),
-        ...(backend === "api" && runner!.hasApiBackend(config) ? { backend: "api" as const } : {})
+        ...(api ? { backend: "api" as const } : {}),
+        ...(apiModel == null ? {} : { apiModel })
       },
       (event) => {
         if (mine !== generation) return;
@@ -934,11 +1059,15 @@ export function startChat(
       }
     );
     showModel();
+    ensureModels();
   }
   function setModel(model: string): void {
     try {
       agent?.setModel(model);
-      remember(MODEL_KEY, model);
+      if ((agent?.backend ?? "subscription") === "api") {
+        const provider = modelList?.provider;
+        if (provider !== null && provider !== undefined) remember(API_MODEL_KEY + provider, model);
+      } else remember(MODEL_KEY, model);
     } catch (error) {
       flash(error instanceof Error ? error.message : "Could not change the model.");
     }
@@ -965,7 +1094,11 @@ export function startChat(
     }
     reported = null;
     if (el.thread.children.length > 0) resetThread();
+    // A fresh list on every switch to API key: the key file may have changed
+    // (npm run panel:api-key) or the last attempt failed.
+    if (backend === "api" && !modelsLoading) modelList = null;
     showModel();
+    if (backend === "api") ensureModels();
   }
   function setBusy(busy: boolean): void {
     el.send.hidden = busy;

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import type { AgentEvent } from "../../apps/ae-panel/src/agent/runner";
+import type { AgentEvent, ModelList } from "../../apps/ae-panel/src/agent/runner";
 import type { ChatHost, CompEntry, PanelContext } from "../../apps/ae-panel/src/ui/chat";
 
 // Minimal DOM: enough for chat.ts (elements, text, classes, attributes, events).
@@ -127,14 +127,28 @@ function setup() {
   });
   return { elements, body, unload, documentListeners };
 }
-function fakeRunner(api = true) {
+const DEFAULT_LIST: ModelList = {
+  provider: "mistral",
+  label: "Mistral",
+  models: ["mistral-large-latest"],
+  defaultModel: "mistral-large-latest",
+  effort: false,
+  images: true
+};
+function fakeRunner(api = true, models?: ModelList | (() => Promise<ModelList>)) {
   const state = {
     backends: [] as string[],
     api,
     sent: [] as string[],
-    configs: [] as { model: string | null; effort?: string | null; backend?: string }[],
+    configs: [] as {
+      model: string | null;
+      effort?: string | null;
+      backend?: string;
+      apiModel?: string | null;
+    }[],
     models: [] as (string | null)[],
     efforts: [] as (string | null)[],
+    listModelsCalls: 0,
     cancelled: 0,
     disposed: 0,
     busy: false,
@@ -143,13 +157,23 @@ function fakeRunner(api = true) {
   const module = {
     readAgentConfig: () => ({ schemaVersion: 1, model: null }),
     hasApiBackend: () => state.api,
+    listModels: () => {
+      state.listModelsCalls++;
+      return typeof models === "function" ? models() : Promise.resolve(models ?? DEFAULT_LIST);
+    },
     createAgent: (
-      config: { model: string | null; effort?: string | null; backend?: string },
+      config: {
+        model: string | null;
+        effort?: string | null;
+        backend?: string;
+        apiModel?: string | null;
+      },
       onEvent: (event: AgentEvent) => void
     ) => {
       state.configs.push(config);
       state.emit = onEvent;
       let model = config.model,
+        apiModel = config.apiModel ?? null,
         effort = config.effort ?? null,
         backend = config.backend ?? "subscription";
       return {
@@ -164,7 +188,7 @@ function fakeRunner(api = true) {
           return state.busy;
         },
         get model() {
-          return model;
+          return backend === "api" ? apiModel : model;
         },
         get effort() {
           return effort;
@@ -177,8 +201,9 @@ function fakeRunner(api = true) {
           state.sent.push(text);
           state.busy = true;
         },
-        setModel(next: string) {
-          model = next;
+        setModel(next: string | null) {
+          if (backend === "api") apiModel = next;
+          else model = next;
           state.models.push(next);
         },
         cancel() {
@@ -605,9 +630,9 @@ test("without a chosen model the pill names the model Claude Code reports", asyn
   const { startChat } = await import("../../apps/ae-panel/src/ui/chat");
   startChat(() => module, "C:/ext", { host: fakeHost().host });
   assert.equal(elements["settings-label"]!.textContent, "Default");
-  state.emit({ type: "started", sessionId: "s1", model: "claude-opus-5-5[1m]" });
+  state.emit({ type: "started", sessionId: "s1", model: "claude-opus-5-5[1m]", provider: null });
   assert.equal(elements["settings-label"]!.textContent, "Opus");
-  state.emit({ type: "started", sessionId: "s1", model: "some-new-model" });
+  state.emit({ type: "started", sessionId: "s1", model: "some-new-model", provider: null });
   assert.equal(elements["settings-label"]!.textContent, "some-new-model");
 });
 
@@ -1033,4 +1058,213 @@ test("replies drop Markdown bold and list markers", async () => {
     plain("Done.\n\n- **Fade in:** 0 to 100.\n* item\nKeep 2 * 3 and a-b."),
     "Done.\n\nFade in: 0 to 100.\nitem\nKeep 2 * 3 and a-b."
   );
+});
+
+const ANTHROPIC_LIST: ModelList = {
+  provider: "anthropic",
+  label: "Anthropic",
+  models: ["claude-fable-5-1", "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"],
+  defaultModel: "claude-opus-5-5",
+  effort: true,
+  images: true
+};
+const MISTRAL_LIST: ModelList = {
+  provider: "mistral",
+  label: "Mistral",
+  models: ["mistral-large-latest", "ministral-8b-latest"],
+  defaultModel: "ministral-8b-latest",
+  effort: false,
+  images: true
+};
+function menuItems(popup: Node) {
+  return popup.children.filter((child) => child.className.startsWith("item"));
+}
+
+test("an Anthropic key keeps the four Claude models and the level row enabled", async () => {
+  const { module, state } = fakeRunner(true, ANTHROPIC_LIST);
+  const { elements } = setup();
+  const { startChat } = await import("../../apps/ae-panel/src/ui/chat");
+  const { storage } = storageOf([["ae-motion-agent.backend", "api"]]);
+  startChat(() => module, "C:/ext", { host: fakeHost().host, storage });
+  await tick();
+  assert.equal(state.listModelsCalls, 1, "the list is fetched once per session");
+  // The key-file default applies to the agent.
+  assert.deepEqual(state.models, ["claude-opus-5-5"]);
+  elements["settings-button"]!.click();
+  const popup = elements.popup!;
+  assert.deepEqual(
+    popup.children.map((item) => item.className),
+    ["seg", "hr", "item", "item", "item on", "item dim", "hr", "lv"]
+  );
+  assert.deepEqual(
+    menuItems(popup).map((item) => item.textContent),
+    ["Haiku 5.5", "Sonnet 5.5", "Opus 5.5", "Fable 5.1"]
+  );
+  assert.ok(popup.children[7]!.children.every((button) => !button.disabled));
+  assert.equal(elements["settings-label"]!.textContent, "Opus");
+});
+
+test("a Mistral list shows its models with the default first, restores the stored choice and disables the level row", async () => {
+  const { module, state } = fakeRunner(true, MISTRAL_LIST);
+  const { elements } = setup();
+  const { startChat } = await import("../../apps/ae-panel/src/ui/chat");
+  const { map, storage } = storageOf([
+    ["ae-motion-agent.backend", "api"],
+    ["ae-motion-agent.apiModel.mistral", "mistral-large-latest"]
+  ]);
+  startChat(() => module, "C:/ext", { host: fakeHost().host, storage });
+  await tick();
+  // The stored choice is in the list, so it is restored.
+  assert.deepEqual(state.models, ["mistral-large-latest"]);
+  elements["settings-button"]!.click();
+  const popup = elements.popup!;
+  const items = menuItems(popup);
+  assert.deepEqual(
+    items.map((item) => item.textContent),
+    ["ministral-8b-latest", "mistral-large-latest"]
+  );
+  assert.equal(items[0]!.className, "item");
+  assert.equal(items[1]!.className, "item on");
+  assert.equal(items[0]!.disabled, false);
+  // No effort setting on Mistral: the row is disabled, the pill has no level.
+  const levels = popup.children[popup.children.length - 1]!;
+  assert.equal(levels.className, "lv");
+  assert.ok(levels.children.every((button) => button.disabled));
+  assert.equal(elements["settings-label"]!.textContent, "mistral-large-latest");
+  // Choosing another model stores it under the provider's key.
+  items[0]!.click();
+  assert.equal(map.get("ae-motion-agent.apiModel.mistral"), "ministral-8b-latest");
+  assert.equal(elements["settings-label"]!.textContent, "ministral-8b-latest");
+  // A stored choice the provider no longer lists falls back to its default.
+  const gone = fakeRunner(true, MISTRAL_LIST);
+  setup();
+  const { map: map2, storage: storage2 } = storageOf([
+    ["ae-motion-agent.backend", "api"],
+    ["ae-motion-agent.apiModel.mistral", "gone-model"]
+  ]);
+  startChat(() => gone.module, "C:/ext", { host: fakeHost().host, storage: storage2 });
+  await tick();
+  assert.deepEqual(gone.state.models, ["ministral-8b-latest"]);
+  assert.equal(map2.get("ae-motion-agent.apiModel.mistral"), "gone-model", "kept for later");
+});
+
+test("a list error adds one disabled item after the models it returned", async () => {
+  const { module } = fakeRunner(true, {
+    provider: "openrouter",
+    label: "OpenRouter",
+    models: ["openrouter/auto"],
+    defaultModel: "openrouter/auto",
+    effort: false,
+    images: true,
+    error: "OpenRouter refused the model list (HTTP 401: check the key)."
+  });
+  const { elements } = setup();
+  const { startChat } = await import("../../apps/ae-panel/src/ui/chat");
+  const { storage } = storageOf([["ae-motion-agent.backend", "api"]]);
+  startChat(() => module, "C:/ext", { host: fakeHost().host, storage });
+  await tick();
+  elements["settings-button"]!.click();
+  const items = menuItems(elements.popup!);
+  assert.deepEqual(
+    items.map((item) => item.textContent + ":" + item.disabled),
+    [
+      "openrouter/auto:false",
+      "Could not list models: OpenRouter refused the model list (HTTP 401: check the key).:true"
+    ]
+  );
+  assert.equal(items[0]!.className, "item on");
+});
+
+test("an empty model list shows one disabled item naming panel:api-key", async () => {
+  const { module } = fakeRunner(true, {
+    provider: "groq",
+    label: "Groq",
+    models: [],
+    defaultModel: null,
+    effort: false,
+    images: false
+  });
+  const { elements } = setup();
+  const { startChat } = await import("../../apps/ae-panel/src/ui/chat");
+  const { storage } = storageOf([["ae-motion-agent.backend", "api"]]);
+  startChat(() => module, "C:/ext", { host: fakeHost().host, storage });
+  await tick();
+  elements["settings-button"]!.click();
+  const items = menuItems(elements.popup!);
+  assert.deepEqual(
+    items.map((item) => item.textContent + ":" + item.disabled),
+    ["No model: run npm run panel:api-key:true"]
+  );
+});
+
+test("while the list loads the menu shows one disabled Loading models item", async () => {
+  const { module, state } = fakeRunner(true, () => new Promise<ModelList>(() => {}));
+  const { elements } = setup();
+  const { startChat } = await import("../../apps/ae-panel/src/ui/chat");
+  const { storage } = storageOf([["ae-motion-agent.backend", "api"]]);
+  startChat(() => module, "C:/ext", { host: fakeHost().host, storage });
+  await tick();
+  assert.equal(state.listModelsCalls, 1);
+  elements["settings-button"]!.click();
+  const items = menuItems(elements.popup!);
+  assert.deepEqual(
+    items.map((item) => item.textContent + ":" + item.disabled),
+    ["Loading models…:true"]
+  );
+});
+
+test("the pill cuts a long provider model id after the last slash and adds the level only when the provider takes effort", async () => {
+  const longId = "openrouter/qwen/qwen3-235b-a22b-thinking-2507";
+  const { module } = fakeRunner(true, {
+    provider: "openrouter",
+    label: "OpenRouter",
+    models: [longId],
+    defaultModel: longId,
+    effort: true,
+    images: true
+  });
+  const { elements } = setup();
+  const { startChat } = await import("../../apps/ae-panel/src/ui/chat");
+  const { storage } = storageOf([
+    ["ae-motion-agent.backend", "api"],
+    ["ae-motion-agent.effort", "high"]
+  ]);
+  startChat(() => module, "C:/ext", { host: fakeHost().host, storage });
+  await tick();
+  assert.equal(elements["settings-label"]!.textContent, "qwen3-235b-a22b-thinking… · High");
+  // A provider without an effort setting never shows the level.
+  const noEffort = fakeRunner(true, MISTRAL_LIST);
+  const page2 = setup();
+  const { storage: storage2 } = storageOf([
+    ["ae-motion-agent.backend", "api"],
+    ["ae-motion-agent.effort", "high"]
+  ]);
+  startChat(() => noEffort.module, "C:/ext", { host: fakeHost().host, storage: storage2 });
+  await tick();
+  assert.equal(page2.elements["settings-label"]!.textContent, "ministral-8b-latest");
+});
+
+test("switching to the API key backend fetches the model list on each switch to it, then caches it", async () => {
+  const { module, state } = fakeRunner(true, MISTRAL_LIST);
+  const { elements } = setup();
+  const { startChat } = await import("../../apps/ae-panel/src/ui/chat");
+  startChat(() => module, "C:/ext", { host: fakeHost().host });
+  assert.equal(state.listModelsCalls, 0, "no fetch on the subscription backend");
+  elements["settings-button"]!.click();
+  elements.popup!.children[0]!.children[1]!.click();
+  await tick();
+  assert.equal(state.listModelsCalls, 1);
+  elements["settings-button"]!.click();
+  assert.equal(state.listModelsCalls, 1, "the cached list is reused");
+  assert.deepEqual(
+    menuItems(elements.popup!).map((item) => item.textContent),
+    ["ministral-8b-latest", "mistral-large-latest"]
+  );
+  // Back to the subscription and to API key again: the key file may have
+  // changed meanwhile, so the list is fetched afresh.
+  elements.popup!.children[0]!.children[0]!.click();
+  elements["settings-button"]!.click();
+  elements.popup!.children[0]!.children[1]!.click();
+  await tick();
+  assert.equal(state.listModelsCalls, 2);
 });

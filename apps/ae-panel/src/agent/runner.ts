@@ -5,6 +5,9 @@ import { spawn as nodeSpawn, type ChildProcessWithoutNullStreams } from "node:ch
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { listCoveredOwnerActions } from "@motion-mcp/contracts";
+// Pure data plus function bodies at load (no Node 17+ API runs at import), so
+// the CEP node16 bundle can share the model-id rule with the agent process.
+import { validModelId } from "../../../../scripts/api-providers.mjs";
 
 export interface AgentConfig {
   schemaVersion: 1;
@@ -13,6 +16,10 @@ export interface AgentConfig {
   mcpConfig: string;
   workdir: string;
   model: string | null;
+  // API-key backend's chosen model (Stage 18): any valid model id, kept apart
+  // from the subscription model so switching backends keeps each choice.
+  // Chosen in the panel, never stored in agent.json.
+  apiModel?: string | null;
   // Claude Code --effort (thinking); absent in older agent.json files.
   effort?: string | null;
   // API-key backend (Stage 11-1): WSL paths of Node and scripts/api-agent.mjs;
@@ -24,8 +31,14 @@ export interface AgentConfig {
 }
 export type Backend = "subscription" | "api";
 export type AgentEvent =
-  // model: the model Claude Code reports for the session, when it does.
-  | { type: "started"; sessionId: string; model: string | null }
+  // model: the model Claude Code reports for the session, when it does;
+  // provider: the key file's provider id (system/init), when it sends one.
+  | {
+      type: "started";
+      sessionId: string;
+      model: string | null;
+      provider: string | null;
+    }
   // What the model is doing right now, so the panel never looks stalled:
   // thinking (also while waiting for the model), writing a reply, or writing
   // a tool call (tool names the tool before its input finishes streaming).
@@ -118,7 +131,9 @@ export function readAgentConfig(extensionPath: string): AgentConfig {
     ) ||
     (raw.node !== undefined && !path(raw.node)) ||
     (raw.apiAgent !== undefined && !path(raw.apiAgent)) ||
-    raw.backend !== undefined
+    raw.backend !== undefined ||
+    // Like backend: chosen in the panel, never read from agent.json.
+    raw.apiModel !== undefined
   )
     throw new Error("The panel agent is not configured. Reinstall the panel from WSL.");
   return raw as unknown as AgentConfig;
@@ -135,7 +150,9 @@ export function apiArgs(config: AgentConfig, sessionId: string | null): string[]
     "-e",
     config.node!,
     config.apiAgent!,
-    ...(config.model === null ? [] : ["--model", config.model]),
+    // Only the API backend's own model reaches the agent (never the
+    // subscription model).
+    ...(config.apiModel == null ? [] : ["--model", config.apiModel]),
     ...(config.effort ? ["--effort", config.effort] : []),
     ...(sessionId === null ? [] : ["--resume", sessionId])
   ];
@@ -174,6 +191,136 @@ export function claudeArgs(config: AgentConfig, sessionId: string | null): strin
     ...(config.effort ? ["--effort", config.effort] : []),
     ...(sessionId === null ? [] : ["--resume", sessionId])
   ];
+}
+// What `api-agent --list-models` prints as its one `models` line (api-session
+// listModelsForKeyFile): the provider's tool-capable models, key-file model
+// first, plus what the provider takes (effort, images) or an error.
+export interface ModelList {
+  provider: string | null;
+  label: string | null;
+  models: string[];
+  defaultModel: string | null;
+  effort: boolean;
+  images: boolean;
+  error?: string | undefined;
+}
+export const LIST_MODELS_TIMEOUT_MS = 20000;
+const MAX_LISTED_MODELS = 200;
+function badModelList(error: string): ModelList {
+  return {
+    provider: null,
+    label: null,
+    models: [],
+    defaultModel: null,
+    effort: false,
+    images: false,
+    error
+  };
+}
+// The first stdout line that parses as a `models` event; other lines are noise.
+function parseModelsLine(line: string): ModelList | null {
+  let event: Record<string, unknown>;
+  try {
+    event = JSON.parse(line) as Record<string, unknown>;
+  } catch {
+    return null;
+  }
+  if (event === null || typeof event !== "object" || event.type !== "models") return null;
+  // null or a short string; anything else makes the line unreadable.
+  const name = (value: unknown): string | null | undefined =>
+    typeof value === "string" ? value.slice(0, 64) : value === null ? null : undefined;
+  const provider = name(event.provider);
+  const label = name(event.label);
+  if (provider === undefined || label === undefined)
+    return badModelList("The model list was unreadable.");
+  if (!Array.isArray(event.models)) return badModelList("The model list was unreadable.");
+  if (typeof event.effort !== "boolean" || typeof event.images !== "boolean")
+    return badModelList("The model list was unreadable.");
+  const models = event.models
+    .filter((id): id is string => validModelId(id))
+    .slice(0, MAX_LISTED_MODELS);
+  const defaultModel =
+    typeof event.defaultModel === "string" && validModelId(event.defaultModel)
+      ? event.defaultModel
+      : null;
+  return {
+    provider,
+    label,
+    models,
+    defaultModel,
+    effort: event.effort,
+    images: event.images,
+    ...(typeof event.error === "string" ? { error: event.error.slice(0, 300) } : {})
+  };
+}
+// Runs the agent's --list-models once (fixed argv, no shell) and resolves the
+// first models line. The process is killed on the first line and after the
+// timeout; a missing line ends as an error list, never a hang.
+export function listModels(
+  config: AgentConfig,
+  spawn: Spawn = nodeSpawn as unknown as Spawn,
+  timeoutMs: number = LIST_MODELS_TIMEOUT_MS
+): Promise<ModelList> {
+  if (!hasApiBackend(config))
+    return Promise.reject(new Error("Reinstall the panel to use an API key."));
+  return new Promise((resolve) => {
+    const child = spawn(
+      "wsl.exe",
+      ["--cd", config.workdir, "-e", config.node!, config.apiAgent!, "--list-models"],
+      { windowsHide: true }
+    );
+    let done = false;
+    let buffer = "";
+    let stderr = "";
+    const finish = (list: ModelList): void => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      resolve(list);
+    };
+    const timer = setTimeout(() => {
+      child.kill();
+      finish(badModelList("Listing the models took too long."));
+    }, timeoutMs);
+    // A stub child in tests keeps the process alive otherwise.
+    (timer as unknown as { unref?: () => void }).unref?.();
+    child.stdout.setEncoding("utf8");
+    child.stderr.setEncoding("utf8");
+    child.stdout.on("data", (chunk: string) => {
+      buffer += chunk;
+      let newline = buffer.indexOf("\n");
+      while (newline >= 0) {
+        const line = buffer.slice(0, newline).trim();
+        buffer = buffer.slice(newline + 1);
+        if (line) {
+          const list = parseModelsLine(line);
+          if (list !== null) {
+            child.kill();
+            finish(list);
+            return;
+          }
+        }
+        newline = buffer.indexOf("\n");
+      }
+    });
+    child.stderr.on("data", (chunk: string) => {
+      stderr = (stderr + chunk).slice(-500);
+    });
+    child.on("error", (error) => {
+      child.kill();
+      finish(badModelList("Could not list the models: " + error.message));
+    });
+    child.on("close", () => {
+      const detail = stderr.trim();
+      finish(
+        badModelList(
+          detail
+            ? "The agent exited before listing models: " + detail.slice(-200)
+            : "The agent did not list any models."
+        )
+      );
+    });
+  });
 }
 interface ToolResultBlock {
   type: "tool_result";
@@ -275,6 +422,20 @@ export function createAgent(
   // exit must not touch the current turn.
   const retired = new WeakSet<object>();
   const tools = new Map<string, string>();
+  // Context size already reported: message_delta repeats (part of) the
+  // message_start usage on some providers, so emit the larger value, never a
+  // sum of both events. Reset when a new conversation starts.
+  let usageContext = 0;
+  function reportUsage(usage: Record<string, unknown>): void {
+    const count = (key: string) => (typeof usage[key] === "number" ? (usage[key] as number) : 0);
+    const total =
+      count("input_tokens") +
+      count("cache_read_input_tokens") +
+      count("cache_creation_input_tokens");
+    if (total <= 0) return;
+    usageContext = Math.max(usageContext, total);
+    onEvent({ type: "usage", context: usageContext });
+  }
   function handle(line: string): void {
     let event: Record<string, unknown>;
     try {
@@ -291,7 +452,8 @@ export function createAgent(
       onEvent({
         type: "started",
         sessionId,
-        model: typeof event.model === "string" ? event.model.slice(0, 64) : null
+        model: typeof event.model === "string" ? event.model.slice(0, 64) : null,
+        provider: typeof event.provider === "string" ? event.provider.slice(0, 32) : null
       });
       return;
     }
@@ -306,17 +468,11 @@ export function createAgent(
       else if (inner?.type === "message_start") {
         onEvent({ type: "activity", kind: "thinking", tool: null });
         const usage = (inner as { message?: { usage?: Record<string, unknown> } }).message?.usage;
-        if (usage) {
-          const count = (key: string) =>
-            typeof usage[key] === "number" ? (usage[key] as number) : 0;
-          onEvent({
-            type: "usage",
-            context:
-              count("input_tokens") +
-              count("cache_read_input_tokens") +
-              count("cache_creation_input_tokens")
-          });
-        }
+        if (usage) reportUsage(usage);
+      } else if (inner?.type === "message_delta") {
+        // OpenAI-compatible providers report usage only here, at the end.
+        const usage = (inner as { usage?: Record<string, unknown> }).usage;
+        if (usage) reportUsage(usage);
       } else if (inner?.type === "content_block_start") {
         const block = inner.content_block?.type;
         if (block === "thinking" || block === "redacted_thinking")
@@ -430,7 +586,9 @@ export function createAgent(
       return sessionId;
     },
     get model() {
-      return config.model;
+      return (config.backend ?? "subscription") === "api"
+        ? (config.apiModel ?? null)
+        : config.model;
     },
     get effort() {
       return config.effort ?? null;
@@ -452,9 +610,18 @@ export function createAgent(
       );
     },
     setModel(model: string | null) {
-      if (model === config.model) return;
-      if (model !== null && !PANEL_MODELS.includes(model)) throw new Error("Unknown model.");
-      restartWith({ ...config, model });
+      const backend = config.backend ?? "subscription";
+      const current = backend === "api" ? (config.apiModel ?? null) : config.model;
+      if (model === current) return;
+      if (backend === "api") {
+        // Any model id the provider accepts (the model-id rule of
+        // scripts/api-providers.mjs), not only the four Claude models.
+        if (model !== null && !validModelId(model)) throw new Error("Unknown model.");
+        restartWith({ ...config, apiModel: model });
+      } else {
+        if (model !== null && !PANEL_MODELS.includes(model)) throw new Error("Unknown model.");
+        restartWith({ ...config, model });
+      }
     },
     setEffort(effort: string | null) {
       if (effort === (config.effort ?? null)) return;
@@ -467,6 +634,7 @@ export function createAgent(
         throw new Error("Reinstall the panel to use an API key.");
       restartWith({ ...config, backend });
       sessionId = null;
+      usageContext = 0;
     },
     // Stops the current turn; a plan already sent to AE still completes there.
     cancel() {
