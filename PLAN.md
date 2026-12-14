@@ -442,10 +442,10 @@ WSL stays the development setup. Code from licensed open-source projects may
 be reused (AGENTS.md "Code reuse rules"); the signed installer that bundles
 Node is the approach Surehand (ConformLabs, MIT) ships.
 
-- [ ] Probe in real AE 2026 first: what CEP Node 17 lacks for the API agent
-      (fetch, web streams, the MCP SDK, the Anthropic SDK) and whether the
-      agent runs in CEP Node or in a bundled Node. Record the result as D38
-      before building.
+- [x] Probe in real AE 2026: the agent runs in the panel's CEP context, no
+      bundled Node (D38). To carry into the build: no `AbortSignal.timeout`
+      (`scripts/api-providers.mjs` uses it), Anthropic SDK needs
+      `dangerouslyAllowBrowser`, spawn only by absolute path.
 - [ ] Chat without WSL: the runner starts the agent in-panel or with the
       bundled Node (no `wsl.exe`); Claude Code stays an option where it is
       installed natively; the API-key path works without it.
@@ -604,5 +604,5 @@ that includes the measurement tool), park, or drop.
 
 ## 12. Next action
 
-Stage 18 shipped (Checkpoint 18 passed with a Mistral key on AE 2026,
-2026-12-14). Next: Stage 19, starting with the CEP Node probe in AE 2026.
+Stage 19 current: the CEP probe passed (D38, in-panel agent). Next: chat
+without WSL (in-panel API agent), then the API-key settings mock-ups.
