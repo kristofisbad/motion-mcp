@@ -14,10 +14,13 @@ import {
   agentError,
   batchProblem,
   errorResult,
+  footageKindChangeRefused,
+  importFileExtension,
   propertySpec,
   validateHostRequest,
   wildcardMatches,
   type AgentError,
+  type FootageKind,
   expressionTextProblem,
   type BatchKey,
   type BatchOperation,
@@ -1213,7 +1216,15 @@ export type FakeProjectItem =
       size: Pair;
       fill: number[] | null;
       pixelAspect: number;
-      durationSeconds: 0;
+      durationSeconds: number;
+      // Stage 17 item 12 (D34): optional footage metadata for listItems/replaceFootage.
+      footageKind?: FootageKind;
+      durationFrames?: number;
+      frameRate?: number;
+      hasVideo?: boolean;
+      hasAudio?: boolean;
+      filePath?: string;
+      placeholder?: boolean;
     };
 export interface FakeComp {
   id: number;
@@ -2555,10 +2566,18 @@ export class FakeAe implements PlanHost {
         }
         if (op.op === "createComp")
           reject("VALIDATION_FAILED", "Comp batches cannot create comps.");
-        if (op.op === "createFolder" || op.op === "moveItems" || op.op === "renameItem")
+        if (
+          op.op === "createFolder" ||
+          op.op === "moveItems" ||
+          op.op === "renameItem" ||
+          op.op === "importFile" ||
+          op.op === "replaceFootage"
+        )
           reject(
             "VALIDATION_FAILED",
-            "Project housekeeping operations require a project-targeted plan ({project: true, expectRevision})."
+            op.op === "importFile" || op.op === "replaceFootage"
+              ? op.op + " requires a project-targeted plan ({project: true, expectRevision})."
+              : "Project housekeeping operations require a project-targeted plan ({project: true, expectRevision})."
           );
         if (op.op === "ownerAction") {
           if (!this.ownerActionHandlers.has(op.action))
@@ -2641,12 +2660,54 @@ export class FakeAe implements PlanHost {
             reject("FONT_MISSING", "Exact font missing.");
           const center: Pair = [comp.width / 2, comp.height / 2];
           const placedSource = op.op === "placeComp" ? this.comps.get(op.comp)! : undefined;
+          let placedItemSource: FakeProjectItem | FakeComp | undefined;
+          if (op.op === "placeItem") {
+            if ("ref" in op.item)
+              reject("VALIDATION_FAILED", "Item reference must be created before use.");
+            const foundComp = this.comps.get(op.item.id);
+            const foundItem = this.items.get(op.item.id);
+            if (!foundComp && !foundItem)
+              reject("COMP_NOT_FOUND", "The requested project item does not exist.");
+            if (foundItem && foundItem.kind === "folder")
+              reject(
+                "INVALID_VALUE",
+                "placeItem item must be footage or a composition, not a folder."
+              );
+            if (foundComp) {
+              if (foundComp.id === comp.id)
+                reject("UNSUPPORTED", "Cannot place a composition inside itself.");
+              if (this.compContainsComp(foundComp, comp.id))
+                reject(
+                  "UNSUPPORTED",
+                  "Cannot place a composition that contains the target composition."
+                );
+            }
+            if (
+              foundItem &&
+              foundItem.kind === "footage" &&
+              foundItem.hasVideo === false &&
+              foundItem.hasAudio === true &&
+              op.position !== null
+            )
+              reject("INVALID_VALUE", "Audio-only items do not have a visual position.");
+            if (op.startFrame * comp.frameDuration >= comp.durationSeconds - 1e-7)
+              reject("INVALID_VALUE", "placeItem startFrame must be inside the comp duration.");
+            if (op.above !== null) {
+              const aboveModel = models.get(identity(op.above));
+              if (!aboveModel?.alive)
+                reject("LAYER_NOT_FOUND", "The above layer is missing or was deleted earlier.");
+            }
+            placedItemSource = foundComp ?? foundItem;
+          }
           const layer = newLayer(
             0,
-            BATCH_CONTRACT.layerTypes[op.op],
+            op.op === "placeItem" && placedItemSource && !("kind" in placedItemSource)
+              ? "precomp"
+              : BATCH_CONTRACT.layerTypes[op.op],
             op.op === "createAdjustment"
               ? center
-              : (op.op === "createImage" || op.op === "placeComp") && op.position === null
+              : (op.op === "createImage" || op.op === "placeComp" || op.op === "placeItem") &&
+                  op.position === null
                 ? center
                 : op.position!,
             placedSource ? placedSource.durationSeconds : comp.durationSeconds
@@ -2939,6 +3000,41 @@ export class FakeAe implements PlanHost {
         }
         if (op.op === "setAutoOrient") {
           model.layer.autoOrient = op.mode;
+          continue;
+        }
+        if (op.op === "replaceSource") {
+          const isSolid =
+            model.layer.sourceId !== undefined &&
+            this.items.get(model.layer.sourceId)?.kind === "footage" &&
+            (this.items.get(model.layer.sourceId) as Extract<FakeProjectItem, { kind: "footage" }>)
+              .fill !== null;
+          if (
+            (model.layer.type !== "footage" && model.layer.type !== "precomp") ||
+            model.layer.adjustment ||
+            isSolid
+          )
+            reject(
+              "UNSUPPORTED",
+              "replaceSource requires a footage or precomp layer (not text, shape, null, solid, adjustment, camera or light)."
+            );
+          const srcComp = this.comps.get(op.item.id);
+          const srcItem = this.items.get(op.item.id);
+          if (!srcComp && !srcItem)
+            reject("COMP_NOT_FOUND", "Project item " + op.item.id + " does not exist.");
+          if (srcItem && srcItem.kind === "folder")
+            reject(
+              "INVALID_VALUE",
+              "replaceSource item must be footage or a composition, not a folder."
+            );
+          if (srcComp) {
+            if (srcComp.id === comp.id)
+              reject("UNSUPPORTED", "Cannot replace a layer's source with its own composition.");
+            if (this.compContainsComp(srcComp, comp.id))
+              reject(
+                "UNSUPPORTED",
+                "Cannot replace a layer's source with a composition that contains this composition."
+              );
+          }
           continue;
         }
         if (isTextAnimatorOp(op)) {
@@ -4339,6 +4435,81 @@ export class FakeAe implements PlanHost {
             if (!this.items.has(op.item.id) && !this.comps.has(op.item.id))
               reject("COMP_NOT_FOUND", "Project item " + op.item.id + " does not exist.");
           }
+        } else if (op.op === "importFile") {
+          if (/missing\.[a-z0-9]+$/i.test(op.file))
+            reject("INVALID_VALUE", "The import file does not exist.");
+          if (/unsupported\.[a-z0-9]+$/i.test(op.file))
+            reject("UNSUPPORTED", "After Effects cannot import this file as " + op.as + ".");
+          if (op.folder !== null) resolveSimFolder(op.folder);
+          simParent.set("ref:" + op.ref, "root");
+        } else if (op.op === "placeItem") {
+          if (op.comp === null)
+            reject(
+              "VALIDATION_FAILED",
+              "Project-targeted placeItem requires comp as {id} or {ref}."
+            );
+          let targetComp: FakeComp | undefined;
+          if ("id" in op.comp) {
+            targetComp = this.comps.get(op.comp.id);
+            if (!targetComp) {
+              if (this.items.has(op.comp.id))
+                reject("INVALID_VALUE", "placeItem comp must be a composition.");
+              reject("COMP_NOT_FOUND", "Comp " + op.comp.id + " does not exist.");
+            }
+            if (op.startFrame * targetComp.frameDuration >= targetComp.durationSeconds - 1e-7)
+              reject("INVALID_VALUE", "placeItem startFrame must be inside the comp duration.");
+          }
+          if ("id" in op.item) {
+            const srcComp = this.comps.get(op.item.id);
+            const srcItem = this.items.get(op.item.id);
+            if (!srcComp && !srcItem)
+              reject("COMP_NOT_FOUND", "Project item " + op.item.id + " does not exist.");
+            if (srcItem && srcItem.kind === "folder")
+              reject(
+                "INVALID_VALUE",
+                "placeItem item must be footage or a composition, not a folder."
+              );
+            if (srcComp && targetComp) {
+              if (srcComp.id === targetComp.id)
+                reject("UNSUPPORTED", "Cannot place a composition inside itself.");
+              if (this.compContainsComp(srcComp, targetComp.id))
+                reject(
+                  "UNSUPPORTED",
+                  "Cannot place a composition that contains the target composition."
+                );
+            }
+            if (
+              srcItem &&
+              srcItem.kind === "footage" &&
+              srcItem.hasVideo === false &&
+              srcItem.hasAudio === true &&
+              op.position !== null
+            )
+              reject("INVALID_VALUE", "Audio-only items do not have a visual position.");
+          }
+        } else if (op.op === "replaceFootage") {
+          if (/missing\.[a-z0-9]+$/i.test(op.file))
+            reject("INVALID_VALUE", "The replacement file does not exist.");
+          if ("id" in op.item) {
+            const existing = this.items.get(op.item.id);
+            if (!existing) {
+              if (this.comps.has(op.item.id))
+                reject(
+                  "UNSUPPORTED",
+                  "replaceFootage requires a file-based footage item, not a comp or folder."
+                );
+              reject("COMP_NOT_FOUND", "Project item " + op.item.id + " does not exist.");
+            }
+            if (existing.kind !== "footage")
+              reject(
+                "UNSUPPORTED",
+                "replaceFootage requires a file-based footage item, not a comp or folder."
+              );
+            if (existing.fill !== null)
+              reject("UNSUPPORTED", "replaceFootage refuses solid footage items.");
+            if (existing.placeholder)
+              reject("UNSUPPORTED", "replaceFootage refuses placeholder footage items.");
+          }
         } else if (op.op === "copyAnimation" || op.op === "copyEffects") {
           this.runFakeCopy(op, null, null, null, preflightKeyBudgets, preflightEffectOps, false);
         } else if (op.op === "recolor") {
@@ -4387,7 +4558,9 @@ export class FakeAe implements PlanHost {
         targets: { compId: number; layerId: number; [k: string]: JsonValue }[];
       }[] = [],
       recolored: Record<string, JsonValue>[] = [],
-      createdImages: Record<string, JsonValue>[] = [];
+      createdImages: Record<string, JsonValue>[] = [],
+      importedItems: Record<string, JsonValue>[] = [],
+      replacedFootage: Record<string, JsonValue>[] = [];
     let completed = 0,
       error: AgentError | undefined;
     this.undoGroups++;
@@ -4464,6 +4637,235 @@ export class FakeAe implements PlanHost {
             const targetComp = this.comps.get(targetId);
             if (targetComp) targetComp.name = op.name;
           }
+        } else if (op.op === "importFile") {
+          let destFolderId: number;
+          if (op.folder !== null) {
+            destFolderId =
+              "root" in op.folder
+                ? this.rootFolderId
+                : "ref" in op.folder
+                  ? projectRefIds.get(op.folder.ref)!
+                  : op.folder.id;
+          } else {
+            let assets = [...this.items.values()].find(
+              (entry) =>
+                entry.kind === "folder" &&
+                entry.name === "Motion MCP Assets" &&
+                entry.parentId === this.rootFolderId &&
+                entry.comment.includes("AEMotionAgent:v1")
+            );
+            if (!assets) {
+              const fid = this.nextItemId++;
+              assets = {
+                kind: "folder",
+                id: fid,
+                name: "Motion MCP Assets",
+                parentId: this.rootFolderId,
+                comment: "AEMotionAgent:v1 task=" + batch.taskId
+              };
+              this.items.set(fid, assets);
+              itemIds.push(fid);
+              folderIds.push(fid);
+            }
+            destFolderId = assets.id;
+          }
+          const baseName = op.file.split("\\").pop() || op.ref;
+          const ext = importFileExtension(op.file);
+          if (op.as === "footage") {
+            const id = this.nextItemId++;
+            const isAudio = (
+              BATCH_CONTRACT.importFile.extensions.audio as readonly string[]
+            ).includes(ext);
+            const isVideo = (
+              BATCH_CONTRACT.importFile.extensions.video as readonly string[]
+            ).includes(ext);
+            const isVector = (
+              BATCH_CONTRACT.importFile.extensions.vector as readonly string[]
+            ).includes(ext);
+            const footageKind: FootageKind = isAudio
+              ? "audio"
+              : op.sequence
+                ? "sequence"
+                : isVideo
+                  ? "video"
+                  : isVector
+                    ? "vector"
+                    : "still";
+            const fps = isAudio ? 0 : op.sequence ? (op.frameRate ?? 30) : isVideo ? 30 : 0;
+            const durFrames = isAudio ? 0 : op.sequence ? 3 : isVideo ? 90 : 0;
+            this.items.set(id, {
+              kind: "footage",
+              id,
+              name: baseName,
+              comment: "AEMotionAgent:v1 task=" + batch.taskId,
+              parentId: destFolderId,
+              size: isAudio ? [0, 0] : [1920, 1080],
+              fill: null,
+              pixelAspect: 1,
+              durationSeconds: isAudio ? 2 : fps > 0 ? durFrames / fps : 0,
+              footageKind,
+              durationFrames: durFrames,
+              frameRate: fps,
+              hasVideo: !isAudio,
+              hasAudio: isAudio || isVideo,
+              filePath: op.file
+            });
+            sourceRefs[op.ref] = id;
+            itemIds.push(id);
+            projectRefIds.set(op.ref, id);
+            importedItems.push({
+              operationIndex: index,
+              ref: op.ref,
+              itemId: id,
+              kind: "footage",
+              layerCount: null,
+              layersFolderId: null,
+              folderId: destFolderId
+            });
+          } else {
+            const compId = this.nextItemId++;
+            const layersFolderId = this.nextItemId++;
+            const auxFootageId = this.nextItemId++;
+            const newComp: FakeComp = {
+              id: compId,
+              name: baseName.replace(/\.[^.]+$/, ""),
+              comment: "AEMotionAgent:v1 task=" + batch.taskId,
+              parentId: destFolderId,
+              width: 1920,
+              height: 1080,
+              pixelAspect: 1,
+              frameRate: 30,
+              frameDuration: 1 / 30,
+              durationSeconds: 10,
+              layers: [newLayer(this.nextId++, "footage", [960, 540], 10)]
+            };
+            this.comps.set(compId, newComp);
+            this.items.set(layersFolderId, {
+              kind: "folder",
+              id: layersFolderId,
+              name: newComp.name + " Layers",
+              comment: "AEMotionAgent:v1 task=" + batch.taskId,
+              parentId: destFolderId
+            });
+            this.items.set(auxFootageId, {
+              kind: "footage",
+              id: auxFootageId,
+              name: "Layer 1",
+              comment: "AEMotionAgent:v1 task=" + batch.taskId,
+              parentId: layersFolderId,
+              size: [1920, 1080],
+              fill: null,
+              pixelAspect: 1,
+              durationSeconds: 0,
+              footageKind: ext === "ai" ? "vector" : "still",
+              durationFrames: 0,
+              frameRate: 0,
+              hasVideo: true,
+              hasAudio: false,
+              filePath: op.file
+            });
+            compRefs[op.ref] = compId;
+            itemIds.push(compId, layersFolderId, auxFootageId);
+            folderIds.push(layersFolderId);
+            projectRefIds.set(op.ref, compId);
+            importedItems.push({
+              operationIndex: index,
+              ref: op.ref,
+              itemId: compId,
+              kind: "comp",
+              layerCount: newComp.layers.length,
+              layersFolderId,
+              folderId: destFolderId
+            });
+          }
+        } else if (op.op === "placeItem") {
+          const targetCompId = "ref" in op.comp! ? projectRefIds.get(op.comp!.ref)! : op.comp!.id;
+          const targetComp = this.comps.get(targetCompId)!;
+          const srcId = "ref" in op.item ? projectRefIds.get(op.item.ref)! : op.item.id;
+          const srcComp = this.comps.get(srcId);
+          const srcItem = this.items.get(srcId);
+          if (op.startFrame * targetComp.frameDuration >= targetComp.durationSeconds - 1e-7)
+            reject("INVALID_VALUE", "placeItem startFrame must be inside the comp duration.");
+          const isAudioOnly =
+            srcItem !== undefined &&
+            srcItem.kind === "footage" &&
+            srcItem.hasVideo === false &&
+            srcItem.hasAudio === true;
+          if (isAudioOnly && op.position !== null)
+            reject("INVALID_VALUE", "Audio-only items do not have a visual position.");
+          const startSeconds = op.startFrame * targetComp.frameDuration;
+          const dur = srcComp
+            ? srcComp.durationSeconds
+            : srcItem && srcItem.kind === "footage" && srcItem.durationSeconds > 0
+              ? srcItem.durationSeconds
+              : targetComp.durationSeconds;
+          const createdLayer = newLayer(
+            this.nextId++,
+            srcComp ? "precomp" : "footage",
+            op.position !== null
+              ? structuredClone(op.position)
+              : [targetComp.width / 2, targetComp.height / 2],
+            dur
+          );
+          createdLayer.name = op.name ?? srcComp?.name ?? srcItem?.name ?? op.ref;
+          createdLayer.comment = "AEMotionAgent:v1 task=" + batch.taskId;
+          createdLayer.sourceId = srcId;
+          createdLayer.timing = {
+            startTime: startSeconds,
+            inPoint: startSeconds,
+            outPoint: startSeconds + dur
+          };
+          created.push(createdLayer.id);
+          changed.push(createdLayer.id);
+          refs[op.ref] = createdLayer.id;
+          targetComp.layers.unshift(createdLayer);
+        } else if (op.op === "replaceFootage") {
+          const targetId = "ref" in op.item ? projectRefIds.get(op.item.ref)! : op.item.id;
+          const existing = this.items.get(targetId);
+          if (existing && existing.kind === "footage") {
+            const baseName = op.file.split("\\").pop() || existing.name;
+            const ext = importFileExtension(op.file);
+            // D34 review: refuse a kind change (video <-> audio, still -> video).
+            if (
+              existing.filePath !== undefined &&
+              footageKindChangeRefused(importFileExtension(existing.filePath), ext)
+            )
+              reject(
+                "INVALID_VALUE",
+                "replaceFootage cannot change the footage kind (video, audio or still) of the item."
+              );
+            existing.name = baseName;
+            existing.filePath = op.file;
+            const isAudio = (
+              BATCH_CONTRACT.importFile.extensions.audio as readonly string[]
+            ).includes(ext);
+            const isVideo = (
+              BATCH_CONTRACT.importFile.extensions.video as readonly string[]
+            ).includes(ext);
+            const isVector = (
+              BATCH_CONTRACT.importFile.extensions.vector as readonly string[]
+            ).includes(ext);
+            existing.footageKind = isAudio
+              ? "audio"
+              : op.sequence
+                ? "sequence"
+                : isVideo
+                  ? "video"
+                  : isVector
+                    ? "vector"
+                    : "still";
+            existing.hasVideo = !isAudio;
+            existing.hasAudio = isAudio || isVideo;
+            // D34 review: report the comps using the item (bounded usedIn).
+            const usedIn: number[] = [];
+            for (const comp of this.comps.values())
+              if (comp.layers.some((layer) => layer.sourceId === targetId)) usedIn.push(comp.id);
+            replacedFootage.push({
+              operationIndex: index,
+              itemId: targetId,
+              usedIn: usedIn.slice(0, 100)
+            });
+          }
         } else if (op.op === "copyAnimation" || op.op === "copyEffects") {
           const targets = this.runFakeCopy(op, null, null, null, new Map(), { count: 0 }, true);
           for (const t of targets) if (!changed.includes(t.layerId)) changed.push(t.layerId);
@@ -4525,7 +4927,9 @@ export class FakeAe implements PlanHost {
           movedLayerIds: {},
           ...(copied.length > 0 ? { copied } : {}),
           ...(recolored.length > 0 ? { recolored } : {}),
-          ...(createdImages.length > 0 ? { createdImages } : {})
+          ...(createdImages.length > 0 ? { createdImages } : {}),
+          ...(importedItems.length > 0 ? { importedItems } : {}),
+          ...(replacedFootage.length > 0 ? { replacedFootage } : {})
         },
         createdLayerIds: created,
         changedLayerIds: changed,
@@ -4841,10 +5245,18 @@ export class FakeAe implements PlanHost {
           this.applyFakeCompSettings(comp, op);
         } else if (op.op === "createComp") {
           reject("VALIDATION_FAILED", "Comp batches cannot create comps.");
-        } else if (op.op === "createFolder" || op.op === "moveItems" || op.op === "renameItem") {
+        } else if (
+          op.op === "createFolder" ||
+          op.op === "moveItems" ||
+          op.op === "renameItem" ||
+          op.op === "importFile" ||
+          op.op === "replaceFootage"
+        ) {
           reject(
             "VALIDATION_FAILED",
-            "Project housekeeping operations require a project-targeted plan ({project: true, expectRevision})."
+            op.op === "importFile" || op.op === "replaceFootage"
+              ? op.op + " requires a project-targeted plan ({project: true, expectRevision})."
+              : "Project housekeeping operations require a project-targeted plan ({project: true, expectRevision})."
           );
         } else if (op.op === "ownerAction") {
           const handler = this.ownerActionHandlers.get(op.action);
@@ -4975,6 +5387,41 @@ export class FakeAe implements PlanHost {
             changed
           );
           if (report) createdImages.push(report);
+        } else if (op.op === "placeItem") {
+          const srcId = (op.item as { id: number }).id;
+          const srcComp = this.comps.get(srcId);
+          const srcItem = this.items.get(srcId);
+          const startSeconds = op.startFrame * comp.frameDuration;
+          const dur = srcComp
+            ? srcComp.durationSeconds
+            : srcItem && srcItem.kind === "footage" && srcItem.durationSeconds > 0
+              ? srcItem.durationSeconds
+              : comp.durationSeconds;
+          const createdLayer = newLayer(
+            this.nextId++,
+            srcComp ? "precomp" : "footage",
+            op.position !== null ? structuredClone(op.position) : [comp.width / 2, comp.height / 2],
+            dur
+          );
+          createdLayer.name = op.name ?? srcComp?.name ?? srcItem?.name ?? op.ref;
+          createdLayer.comment = "AEMotionAgent:v1 task=" + batch.taskId;
+          createdLayer.sourceId = srcId;
+          createdLayer.timing = {
+            startTime: startSeconds,
+            inPoint: startSeconds,
+            outPoint: startSeconds + dur
+          };
+          created.push(createdLayer.id);
+          changed.push(createdLayer.id);
+          refs[op.ref] = createdLayer.id;
+          if (op.above !== null) {
+            const aboveLayer = layer(op.above);
+            const aboveIdx = comp.layers.findIndex((entry) => entry.id === aboveLayer.id);
+            if (aboveIdx >= 0) comp.layers.splice(aboveIdx, 0, createdLayer);
+            else comp.layers.unshift(createdLayer);
+          } else {
+            comp.layers.unshift(createdLayer);
+          }
         } else if ("ref" in op && op.op !== "addMask" && op.op !== "addTextAnimator") {
           const createdLayer = newLayer(
             this.nextId++,
@@ -5476,7 +5923,11 @@ export class FakeAe implements PlanHost {
               }
             }
           } else if (op.op === "setAutoOrient") target.autoOrient = op.mode;
-          else {
+          else if (op.op === "replaceSource") {
+            const srcComp = this.comps.get(op.item.id);
+            target.sourceId = op.item.id;
+            target.type = srcComp ? "precomp" : "footage";
+          } else {
             const property = target.properties.find((property) => property.path[1] === op.path[1])!;
             if (op.op === "setProperty") property.value = structuredClone(op.value);
             if (op.op === "setKeyframes") {
@@ -5779,19 +6230,33 @@ export class FakeAe implements PlanHost {
           if (!item || item.kind !== "folder")
             reject("INVALID_VALUE", "Item " + filterFolder + " is not a folder.");
         }
-        const all: { id: number; name: string; type: string; folderId: number }[] = [
+        const all: Record<string, JsonValue>[] = [
           ...[...this.comps.values()].map((comp) => ({
             id: comp.id,
             name: comp.name ?? "Comp " + comp.id,
             type: "comp",
             folderId: comp.parentId ?? this.rootFolderId
           })),
-          ...[...this.items.values()].map((item) => ({
-            id: item.id,
-            name: item.name,
-            type: item.kind === "folder" ? "folder" : item.fill !== null ? "solid" : "footage",
-            folderId: item.parentId
-          }))
+          ...[...this.items.values()].map((item) => {
+            const itemType =
+              item.kind === "folder" ? "folder" : item.fill !== null ? "solid" : "footage";
+            const base: Record<string, JsonValue> = {
+              id: item.id,
+              name: item.name,
+              type: itemType,
+              folderId: item.parentId
+            };
+            if (item.kind === "footage" && itemType === "footage") {
+              base.footageKind = item.footageKind ?? "still";
+              base.durationFrames = item.durationFrames ?? 0;
+              base.frameRate = item.frameRate ?? 0;
+              base.hasVideo = item.hasVideo ?? true;
+              base.hasAudio = item.hasAudio ?? false;
+              base.width = item.size[0];
+              base.height = item.size[1];
+            }
+            return base;
+          })
         ].filter(
           (entry) =>
             (filterType === undefined || entry.type === filterType) &&

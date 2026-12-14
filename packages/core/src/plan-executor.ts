@@ -594,6 +594,7 @@ export async function applyPlan(
             "ref" in op &&
             op.op !== "createComp" &&
             op.op !== "createFolder" &&
+            op.op !== "importFile" &&
             op.op !== "addMask" &&
             op.op !== "addTextAnimator" &&
             (op.op !== "precompose" || op.moveAttributes !== false) &&
@@ -682,9 +683,10 @@ export async function applyPlan(
             op.op === "createNull" ||
             op.op === "createSolid" ||
             op.op === "createAdjustment" ||
-            op.op === "createImage"
+            op.op === "createImage" ||
+            (op.op === "importFile" && op.as === "footage")
         )
-        .map((op) => op.ref);
+        .map((op) => (op as { ref: string }).ref);
       if (
         !isRecord(data.createdSourceRefs) ||
         !isRecord(data.createdCompRefs) ||
@@ -694,10 +696,26 @@ export async function applyPlan(
         !Array.isArray(data.createdFolderIds)
       )
         fail("PROTOCOL_MISMATCH", "Host omitted created project-item identities.", true);
-      // New comps (createComp and each precompose), folders (createFolder) and the moved-layer ID map.
+      // New comps (createComp, precompose, layered importFile), folders (createFolder) and the moved-layer ID map.
       const compRefs = compiled.batch.operations
-        .filter((op) => op.op === "createComp" || op.op === "precompose")
+        .filter(
+          (op) =>
+            op.op === "createComp" ||
+            op.op === "precompose" ||
+            (op.op === "importFile" && op.as !== "footage")
+        )
         .map((op) => (op as { ref: string }).ref);
+      const importFileOps = compiled.batch.operations
+        .map((op, index) => ({ op, index }))
+        .filter(
+          (
+            entry
+          ): entry is {
+            op: Extract<BatchOperation, { op: "importFile" }>;
+            index: number;
+          } => entry.op.op === "importFile"
+        );
+      const compImportCount = importFileOps.filter((entry) => entry.op.as !== "footage").length;
       const compIds = Object.values(data.createdCompRefs);
       const createdFolderRefNames = compiled.batch.operations
         .filter((op) => op.op === "createFolder")
@@ -746,6 +764,10 @@ export async function applyPlan(
       ];
       const itemIds = data.createdItemIds;
       const folderIds = data.createdFolderIds;
+      // Layered imports (as comp) add AE-made layer sources whose count AE
+      // decides (PSD groups become nested comps), so only a superset is
+      // required there; the host attributes them by a snapshot taken right
+      // before importFile, never by the plan's earlier items (D34).
       if (
         Object.keys(data.createdSourceRefs).length !== sourceRefs.length ||
         sourceRefs.some(
@@ -757,12 +779,14 @@ export async function applyPlan(
         new Set(sourceIds).size !==
           sourceRefs.length + compRefs.length + createdFolderRefNames.length ||
         new Set([...sourceIds, ...folderIds]).size !== sourceIds.length + folderIds.length ||
-        folderIds.length > sourceRefs.length ||
+        folderIds.length > sourceRefs.length + compImportCount * 2 ||
         !compIds.every((id) => typeof id === "number" && Number.isSafeInteger(id) && id > 0) ||
         !explicitFolderIds.every(
           (id) => typeof id === "number" && Number.isSafeInteger(id) && id > 0
         ) ||
-        itemIds.length !== sourceIds.length + folderIds.length ||
+        (compImportCount === 0
+          ? itemIds.length !== sourceIds.length + folderIds.length
+          : itemIds.length < sourceIds.length + folderIds.length) ||
         new Set(itemIds).size !== itemIds.length ||
         [...sourceIds, ...folderIds].some((id) => !itemIds.includes(id))
       )
@@ -965,6 +989,76 @@ export async function applyPlan(
             )
               fail("PROTOCOL_MISMATCH", "fitFont layer result was invalid.", true);
           }
+        }
+      }
+      if (importFileOps.length > 0) {
+        if (
+          !Array.isArray(data.importedItems) ||
+          data.importedItems.length !== importFileOps.length
+        )
+          fail("PROTOCOL_MISMATCH", "Host omitted importFile results.", true);
+        for (const [idx, entry] of data.importedItems.entries()) {
+          const expected = importFileOps[idx]!;
+          const expectKind = expected.op.as === "footage" ? "footage" : "comp";
+          const expectId =
+            expectKind === "footage"
+              ? data.createdSourceRefs[expected.op.ref]
+              : data.createdCompRefs[expected.op.ref];
+          if (
+            !isRecord(entry) ||
+            entry.operationIndex !== expected.index ||
+            entry.ref !== expected.op.ref ||
+            entry.kind !== expectKind ||
+            entry.itemId !== expectId ||
+            (expectKind === "comp"
+              ? typeof entry.layerCount !== "number" ||
+                !Number.isSafeInteger(entry.layerCount) ||
+                entry.layerCount < 0
+              : entry.layerCount !== null) ||
+            (entry.layersFolderId !== null &&
+              (typeof entry.layersFolderId !== "number" ||
+                !Number.isSafeInteger(entry.layersFolderId) ||
+                entry.layersFolderId < 1)) ||
+            typeof entry.folderId !== "number" ||
+            !Number.isSafeInteger(entry.folderId) ||
+            entry.folderId < 0
+          )
+            fail("PROTOCOL_MISMATCH", "importFile result did not match the plan.", true);
+        }
+      }
+      const replaceFootageOps = compiled.batch.operations
+        .map((op, index) => ({ op, index }))
+        .filter(
+          (
+            entry
+          ): entry is {
+            op: Extract<BatchOperation, { op: "replaceFootage" }>;
+            index: number;
+          } => entry.op.op === "replaceFootage"
+        );
+      if (replaceFootageOps.length > 0) {
+        if (
+          !Array.isArray(data.replacedFootage) ||
+          data.replacedFootage.length !== replaceFootageOps.length
+        )
+          fail("PROTOCOL_MISMATCH", "Host omitted replaceFootage results.", true);
+        for (const [idx, entry] of data.replacedFootage.entries()) {
+          const expected = replaceFootageOps[idx]!;
+          const expectedId =
+            "ref" in expected.op.item
+              ? data.createdSourceRefs[expected.op.item.ref]
+              : expected.op.item.id;
+          if (
+            !isRecord(entry) ||
+            entry.operationIndex !== expected.index ||
+            entry.itemId !== expectedId ||
+            !Array.isArray(entry.usedIn) ||
+            entry.usedIn.length > 100 ||
+            !entry.usedIn.every(
+              (id) => typeof id === "number" && Number.isSafeInteger(id) && id > 0
+            )
+          )
+            fail("PROTOCOL_MISMATCH", "replaceFootage result did not match the plan.", true);
         }
       }
       const imageLikeOps = compiled.batch.operations

@@ -15,6 +15,8 @@ const VISUAL = new Set<string>([
   "createImage",
   "createAdjustment",
   "placeComp",
+  "placeItem",
+  "replaceSource",
   "setProperty",
   "setKeyframes",
   "removeKeyframes",
@@ -105,6 +107,7 @@ export function checkTargets(
       "ref" in op &&
       op.op !== "createComp" &&
       op.op !== "createFolder" &&
+      op.op !== "importFile" &&
       op.op !== "addMask" &&
       op.op !== "addTextAnimator"
         ? createdRefs[op.ref]
@@ -151,7 +154,7 @@ export function checkFrames(
       for (const frame of [op.timing.startFrame, op.timing.inFrame])
         if (frame !== undefined) frames.push(frame);
     if (op.op === "fitFont" || op.op === "align" || op.op === "distribute") frames.push(op.frame);
-    if (op.op === "placeComp") frames.push(op.startFrame);
+    if (op.op === "placeComp" || op.op === "placeItem") frames.push(op.startFrame);
     if (op.op === "setMaskKeys") for (const key of op.keys) frames.push(key.frame);
   }
   const inside = frames.filter((frame) => frame >= 0 && frame < durationFrames);

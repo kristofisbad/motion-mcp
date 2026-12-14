@@ -1445,6 +1445,91 @@ solids}, byComp: [{compId, writes, counts, changedLayerIds}], skipped:
   - `data.fitFonts[i]` reports `{operationIndex, font, keep, respace, frame,
 layers: [{layerId, oldSize, newSize, oldWidth, newWidth}]}`.
 
+### Import and assets (D34)
+
+- `importFile {ref, file, as?, sequence?, frameRate?, folder?}` (project-targeted
+  plans only; comp plans refuse `VALIDATION_FAILED`): imports a local Windows
+  file into the project via `ImportOptions`.
+  - `file` must be an absolute local drive path (`C:\...`, no UNC, no `.`/`..`
+    traversal, max 260 chars, max 4 GB) whose extension is in the whitelist
+    (matched case-insensitively, so camera files like `.MP4`/`.MOV` pass):
+    video (`mp4`, `mov`, `m4v`, `avi`, `webm`, `mxf`), audio (`wav`, `mp3`,
+    `aac`, `m4a`, `aif`, `aiff`), still/sequence image (`png`, `jpg`, `jpeg`,
+    `tif`, `tiff`, `exr`, `psd`, `tga`, `bmp`, `gif`), vector (`ai`, `eps`,
+    `pdf`, `svg`).
+  - `as`: `"footage"` (default), `"comp"`, or `"compCroppedLayers"`. Layered
+    comp modes accept only `psd` or `ai` (`INVALID_VALUE` otherwise) and are
+    mutually exclusive with `sequence: true`.
+  - `sequence: true` imports the numbered image sequence starting at `file`
+    (`io.sequence = true`, `io.forceAlphabetical = false`); allowed only for
+    image extensions (`INVALID_VALUE` otherwise). `frameRate` (1–120) sets
+    `FootageItem.mainSource.conformFrameRate` and requires `sequence: true`.
+  - Imported items land in the owned `"Motion MCP Assets"` root folder (shared
+    with `createImage`) unless `folder` names an inspected folder `{id}`, a
+    same-plan `createFolder` `{ref}`, or `{root: true}`. For layered PSD/AI comp
+    imports, AE's auxiliary `<name> Layers` folder is also moved into the same
+    destination folder, marked owned and reported in `layersFolderId` and
+    `createdFolderIds`. Only items created by that one import (diffed against a
+    snapshot of the project item ids taken immediately before the native
+    `importFile` call) are moved, re-marked or reported; items created earlier
+    in the same plan (earlier imports, `createComp`, `createFolder`) and the
+    destination folder itself are never touched.
+  - Preflight verifies `file.exists`, `0 < file.length <= maxBytes`, and
+    `io.canImportAs(asEnum)` before any mutation; an AE build without SVG import
+    refuses `UNSUPPORTED` cleanly without dialogs.
+  - At most 50 `importFile` operations per plan (`LIMIT_EXCEEDED`). Result
+    reports `data.importedItems[]` with `{operationIndex, ref, itemId, kind,
+layerCount, layersFolderId, folderId}` plus `createdSourceRefs` /
+    `createdCompRefs` / `createdFolderIds`.
+- `placeItem {ref, item: {id}|{ref}, comp?, name?, position?, startFrame?,
+above?}` adds an existing footage or comp item (or a same-plan `importFile`/
+  `createComp` `{ref}` in a project-targeted plan) as an owned layer.
+  - In comp-targeted plans, `comp` must be omitted or match the target comp,
+    `item` must be `{id}` (never a comp-plan ref), and `above` works like
+    `placeComp`. In project-targeted plans, `comp: {id}|{ref}` is required and
+    `above` is refused (`VALIDATION_FAILED`).
+  - Folders are refused (`INVALID_VALUE`); placing a comp inside itself or a
+    descendant cycle is refused (`UNSUPPORTED`). `startFrame` defaults to 0 and
+    must be inside the target comp duration (`INVALID_VALUE`).
+  - Audio-only footage (`!hasVideo && hasAudio`) creates an audio layer; passing
+    `position` for an audio-only item refuses `INVALID_VALUE`. Visual items
+    default `position` to the comp centre. The Node validator models a placed
+    item layer as footage-kind; transform writes on an audio-only layer are
+    refused by the host's native failure late in the batch (by design).
+  - Placing a comp into a comp that the same plan already placed into it
+    (directly or through same-plan refs, including via `replaceSource`) is
+    refused `INVALID_VALUE` with the offending operation index, before any
+    mutation.
+- `replaceSource {layer, item: {id}}` (comp-targeted plans only) runs
+  `AVLayer.replaceSource(item, false)` on an existing footage or precomp layer
+  (or same-plan `createImage`/`placeComp`/`placeItem` ref). Refuses locked
+  layers (3D layers are allowed: replacing a source does not touch 3D state),
+  text, shape, camera, light, null, solid and adjustment layers
+  (`UNSUPPORTED`), folders (`INVALID_VALUE`), and any comp that is the target
+  comp or contains it (`UNSUPPORTED`, including cycles created inside the same
+  plan, refused `INVALID_VALUE` with the operation index).
+- `replaceFootage {item: {id}|{ref}, file, sequence?}` (project-targeted plans
+  only) runs `FootageItem.replace(file)` or `replaceWithSequence(file, false)`
+  on a file-based `FootageItem` the plan explicitly targets (by id or same-plan
+  ref). Refuses comps, folders, solids (`SolidSource`) and placeholders
+  (`PlaceholderSource`) with `UNSUPPORTED`; enforces the same file path,
+  whitelist, existence, size and `canImportAs(FOOTAGE)` preflight as
+  `importFile` (`sequence: true` requires an image extension). The replacement
+  may not change the footage kind: a video item refuses an audio-only extension
+  and vice versa, and a still/sequence image refuses a video extension
+  (`INVALID_VALUE`, comparing the extension class with the item's current file
+  extension). Result reports `data.replacedFootage[]` with `{operationIndex,
+itemId, usedIn}` where `usedIn` lists up to 100 comp ids using the item, so
+  the caller can tell the user exactly what changed.
+- Inspection (`ae_list_items`): footage entries (`type: "footage"`) include
+  `footageKind` (`video` | `audio` | `still` | `sequence` | `vector` |
+  `missing` | `placeholder`; a missing file or `PlaceholderSource` reports
+  `missing`/`placeholder`, an animated GIF reports `video`), `durationFrames`,
+  `frameRate`, `hasVideo`, `hasAudio`, `width` and `height`. Audio-only items
+  report `durationFrames` from `item.duration` at the comp-independent rate
+  `1/frameDuration` only when `frameDuration > 0`; otherwise `durationFrames`
+  is null, `durationSeconds` carries `item.duration` and `frameRate` is null.
+
 ### Macro operations
 
 - Macros exist only in submitted plans. `expandPlan` in core rewrites them from

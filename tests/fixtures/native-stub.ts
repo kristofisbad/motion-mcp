@@ -58,12 +58,26 @@ var renders = [];
 // stubFolders[path] a folder. Like AE, File and Folder both report either as
 // existing, and a File for a folder has length -1.
 var stubFiles = {}, stubFolders = {};
-var File = typeof File === "function" ? File : function (path) { var known = stubFiles[path]; this.fsName = path; this.exists = !!known || !!stubFolders[path]; this.length = known ? known.length : -1; this.remove = function () { return true; }; };
+var File = typeof File === "function" ? File : function (path) { var known = stubFiles[path]; this.fsName = path; this.name = String(path).split("\\\\").pop(); this.exists = !!known || !!stubFolders[path]; this.length = known ? known.length : -1; this.remove = function () { return true; }; };
 function Folder(path) { this.fsName = path; this.exists = !!stubFolders[path] || !!stubFiles[path]; this.create = function () { return true; }; }
 Folder.temp = new Folder("/stub/temp");
-var ImportAsType = { FOOTAGE: "footage" };
-function ImportOptions(file) { this.file = file; this.canImportAs = function () { var known = stubFiles[file.fsName]; return !!known && known.importable !== false; }; }
+var ImportAsType = { FOOTAGE: "footage", COMP: "comp", COMP_CROPPED_LAYERS: "compCroppedLayers" };
+function ImportOptions(file) {
+  this.file = file;
+  this.importAs = ImportAsType.FOOTAGE;
+  this.sequence = false;
+  this.forceAlphabetical = false;
+  this.canImportAs = function (asType) {
+    var known = stubFiles[file.fsName];
+    if (!known || known.importable === false) return false;
+    if (asType === ImportAsType.COMP || asType === ImportAsType.COMP_CROPPED_LAYERS)
+      return known.canImportAsComp !== false;
+    return true;
+  };
+}
 function SolidSource() {}
+function FileSource() {}
+function PlaceholderSource() {}
 function CameraLayer() {}
 function LightLayer() {}
 var KeyframeInterpolationType = { LINEAR: "linear", HOLD: "hold", BEZIER: "bezier" };
@@ -799,6 +813,22 @@ function nativeComp(name, width, height, pixelAspect, duration, frameRate) {
   created.pixelAspect = pixelAspect; created.frameRate = frameRate; created.frameDuration = 1 / frameRate; created.duration = duration;
   created.bgColor = [0, 0, 0]; created.parentFolder = rootFolder; created.nativeLayers = layers; created.usedIn = [];
   created.layer = function (i) { return layers[i - 1]; };
+  created.layers = {
+    add: function (item) {
+      write("create:footage");
+      var layer = makeLayer(item instanceof CompItem ? "precomp" : "footage");
+      layer.source = item;
+      layer.containingComp = created;
+      if (item instanceof CompItem || item.hasVideo !== false)
+        layer.transforms["ADBE Anchor Point"].value = [(item.width || 0) / 2, (item.height || 0) / 2, 0];
+      // D34: item.usedIn tracks the comps using the item, like AE.
+      if (item.usedIn && item.usedIn.indexOf(created) < 0) item.usedIn.push(created);
+      layers.unshift(layer);
+      otherLayers.push(layer);
+      return layer;
+    }
+  };
+  Object.defineProperty(created, "selectedLayers", { configurable: true, get: function () { return layers.filter(function (l) { return l.selected; }); } });
   Object.defineProperty(created, "numLayers", {get: function () { return layers.length; }});
   nativeItems.push(created); app.project.numItems = nativeItems.length; return created;
 }
@@ -823,6 +853,13 @@ function makeLayer(type) {
   Object.defineProperty(layer, "shy", {get: function () { return shyVal; }, set: function (value) { assertUnlocked(); if (groupDepth > 0) write("switch:shy"); shyVal = !!value; }});
   Object.defineProperty(layer, "label", {get: function () { return labelVal; }, set: function (value) { assertUnlocked(); if (groupDepth > 0) write("switch:label"); labelVal = value; }});
   layer.enabled = true; layer.threeDLayer = isCamOrLight;
+  if (layer instanceof AVLayer && !layer.nullLayer) {
+    layer.replaceSource = function (newSource) {
+      write("replaceSource");
+      layer.source = newSource;
+      layer.fixtureType = newSource instanceof CompItem ? "precomp" : "footage";
+    };
+  }
   // Fixture-only type tag: the stub cannot ask AE's classes for a source kind.
   layer.fixtureType = type;
   // Stage 17 item 10 (D30): the stub rescales the bar around the layer's start
@@ -1048,11 +1085,104 @@ comp.layer = function (i) {return allLayers[i-1];};
 app.project.items = {addComp: function (name, width, height, pixelAspect, duration, frameRate) { write("addComp"); return nativeComp(name, width, height, pixelAspect, duration, frameRate); },
   addFolder: function (name) { write("addFolder"); var folder = new FolderItem(); folder.id = nextItemId++; folder.name = name; folder.comment = ""; folder.parentFolder = rootFolder; nativeItems.push(folder); app.project.numItems = nativeItems.length; return folder; }};
 app.project.importFile = function (options) {
-  write("import"); var known = stubFiles[options.file.fsName]; var item = new FootageItem();
-  item.id = nextItemId++; item.name = options.file.fsName.split("\\\\").pop(); item.width = known.width; item.height = known.height;
-  item.comment = ""; item.parentFolder = rootFolder; item.mainSource = {}; nativeItems.push(item); app.project.numItems = nativeItems.length; return item;
+  write("import");
+  var known = stubFiles[options.file.fsName] || {};
+  var baseName = options.file.fsName.split("\\\\").pop();
+  if (
+    options.importAs === ImportAsType.COMP ||
+    options.importAs === ImportAsType.COMP_CROPPED_LAYERS
+  ) {
+    var impComp = nativeComp(
+      baseName.replace(/\\.[^.]+$/, ""),
+      known.width || 1920,
+      known.height || 1080,
+      1,
+      known.duration || 10,
+      known.frameRate || 30
+    );
+    var auxFolder = new FolderItem();
+    auxFolder.id = nextItemId++;
+    auxFolder.name = impComp.name + " Layers";
+    auxFolder.comment = "";
+    auxFolder.parentFolder = rootFolder;
+    nativeItems.push(auxFolder);
+    var auxItem = new FootageItem();
+    auxItem.id = nextItemId++;
+    auxItem.name = "Layer 1";
+    auxItem.width = known.width || 1920;
+    auxItem.height = known.height || 1080;
+    auxItem.hasVideo = true;
+    auxItem.hasAudio = false;
+    auxItem.frameRate = 0;
+    auxItem.frameDuration = 0;
+    auxItem.duration = 0;
+    auxItem.comment = "";
+    auxItem.parentFolder = auxFolder;
+    auxItem.mainSource = new FileSource();
+    auxItem.mainSource.file = options.file;
+    auxItem.mainSource.isStill = true;
+    nativeItems.push(auxItem);
+    var lyr = makeLayer("footage");
+    lyr.source = auxItem;
+    lyr.containingComp = impComp;
+    impComp.nativeLayers.push(lyr);
+    otherLayers.push(lyr);
+    app.project.numItems = nativeItems.length;
+    return impComp;
+  }
+  var item = new FootageItem();
+  item.id = nextItemId++;
+  item.name = baseName;
+  item.width = known.width !== undefined ? known.width : 1920;
+  item.height = known.height !== undefined ? known.height : 1080;
+  item.hasVideo = known.hasVideo !== undefined ? known.hasVideo : true;
+  item.hasAudio = known.hasAudio !== undefined ? known.hasAudio : false;
+  item.frameRate = options.sequence ? (known.frameRate || 30) : (known.frameRate || 0);
+  item.frameDuration = item.frameRate > 0 ? 1 / item.frameRate : 0;
+  item.duration = options.sequence ? (known.duration || 3 / (item.frameRate || 30)) : (known.duration || 0);
+  item.comment = "";
+  item.usedIn = [];
+  item.footageMissing = false;
+  item.parentFolder = rootFolder;
+  var src = new FileSource();
+  src.file = options.file;
+  src.isStill = options.sequence ? false : (known.isStill !== undefined ? known.isStill : item.duration === 0);
+  src.conformFrameRate = item.frameRate;
+  item.mainSource = src;
+  item.replace = function (newFile) {
+    write("replaceFootage");
+    var repl = stubFiles[newFile.fsName] || {};
+    item.name = newFile.fsName.split("\\\\").pop();
+    item.mainSource.file = newFile;
+    if (repl.width !== undefined) item.width = repl.width;
+    if (repl.height !== undefined) item.height = repl.height;
+    if (repl.hasVideo !== undefined) item.hasVideo = repl.hasVideo;
+    if (repl.hasAudio !== undefined) item.hasAudio = repl.hasAudio;
+    item.mainSource.isStill = repl.isStill !== undefined ? repl.isStill : true;
+  };
+  item.replaceWithSequence = function (newFile) {
+    write("replaceFootageSequence");
+    item.name = newFile.fsName.split("\\\\").pop();
+    item.mainSource.file = newFile;
+    item.mainSource.isStill = false;
+  };
+  nativeItems.push(item);
+  app.project.numItems = nativeItems.length;
+  return item;
 };
-comp.layers.add = function (item) { write("create:footage"); var layer = makeLayer(item instanceof CompItem ? "precomp" : "footage"); layer.source = item; if (!(item instanceof CompItem) && item.duration > 0) layer.canSetTimeRemapEnabled = true; layer.transforms["ADBE Anchor Point"].value = [item.width / 2, item.height / 2, 0]; allLayers.forEach(function(l) {l.selected=false;}); allLayers.unshift(layer); return layer; };
+comp.layers.add = function (item) {
+  write("create:footage");
+  var layer = makeLayer(item instanceof CompItem ? "precomp" : "footage");
+  layer.source = item;
+  if (!(item instanceof CompItem) && item.duration > 0) layer.canSetTimeRemapEnabled = true;
+  if (item instanceof CompItem || item.hasVideo !== false)
+    layer.transforms["ADBE Anchor Point"].value = [(item.width || 0) / 2, (item.height || 0) / 2, 0];
+  // D34: item.usedIn tracks the comps using the item, like AE.
+  if (item.usedIn && item.usedIn.indexOf(comp) < 0) item.usedIn.push(comp);
+  allLayers.forEach(function (l) { l.selected = false; });
+  allLayers.unshift(layer);
+  return layer;
+};
 // Moves all attributes: same objects, new native IDs, stack order kept.
 comp.layers.precompose = function (indices, name, moveAll) {
   write("precompose");

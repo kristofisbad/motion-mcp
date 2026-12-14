@@ -82,6 +82,9 @@ interface Model {
   // A layer created in this plan whose native source is a single frame (a solid,
   // a still image or an adjustment layer): AE cannot time-remap it.
   stillSource?: boolean | undefined;
+  // A layer created in this plan (or inspected) backed by a SolidSource:
+  // replaceSource refuses solids and adjustment layers.
+  solidSource?: boolean | undefined;
 }
 // token: "i:<n>" for the n-th inspected mask, "r:<ref>" for addMask refs.
 interface MaskSlot {
@@ -507,7 +510,7 @@ export function validatePlan(
   function reject(code: AgentError["code"], message: string): never {
     throw new MotionAgentError(agentError(code, message));
   }
-  function resolve(target: LayerTarget): Model {
+  function resolveTarget(target: LayerTarget, allowThreeD = false): Model {
     const model = models.get(layerIdentity(target));
     if (!model?.alive)
       reject(
@@ -515,10 +518,38 @@ export function validatePlan(
         "The inspected layer is missing or was deleted earlier in the plan."
       );
     if (model.state.locked) reject("LAYER_LOCKED", "The inspected target is locked.");
-    if (model.state.threeD || model.state.type === "camera" || model.state.type === "light")
+    if (
+      !allowThreeD &&
+      (model.state.threeD || model.state.type === "camera" || model.state.type === "light")
+    )
       reject("UNSUPPORTED", "Only 2D layers are writable.");
     return model;
   }
+  function resolve(target: LayerTarget): Model {
+    return resolveTarget(target);
+  }
+  // D34 review: simulated contains-edges (contained comp key -> container comp
+  // key) for comp placements made inside this plan, so a cycle the plan itself
+  // creates is refused with its index instead of failing mid-execution in AE.
+  const compContains = new Map<string, string>();
+  const wouldCreateCycle = (containerKey: string, containedKey: string): boolean => {
+    let cursor: string | undefined = containerKey;
+    let depth = 0;
+    while (cursor !== undefined && depth < 256) {
+      if (cursor === containedKey) return true;
+      cursor = compContains.get(cursor);
+      depth += 1;
+    }
+    return false;
+  };
+  const addContainsEdge = (containerKey: string, containedKey: string): void => {
+    if (wouldCreateCycle(containerKey, containedKey))
+      reject(
+        "INVALID_VALUE",
+        "Placing this item would create a composition cycle within this plan."
+      );
+    compContains.set(containedKey, containerKey);
+  };
   function contents(model: Model, path: number[]): VectorNode[] {
     if (model.state.type !== "shape" || model.vectors === null)
       reject("UNSUPPORTED", "Fill and stroke edits require a shape layer.");
@@ -695,6 +726,25 @@ export function validatePlan(
           "VALIDATION_FAILED",
           "Project housekeeping operations run only in project-targeted plans."
         );
+      if (op.op === "importFile" || op.op === "replaceFootage")
+        reject("VALIDATION_FAILED", op.op + " runs only in project-targeted plans.");
+      if (op.op === "replaceSource") {
+        // D34 review: 3D layers are allowed — replacing a source does not
+        // touch 3D state; locked layers still refuse.
+        const model = resolveTarget(op.layer, true);
+        if (
+          (model.state.type !== "footage" && model.state.type !== "precomp") ||
+          model.solidSource === true
+        )
+          reject(
+            "UNSUPPORTED",
+            "replaceSource requires a footage or precomp layer (not text, shape, null, solid, adjustment, camera or light)."
+          );
+        if (op.item.id === context.comp.id)
+          reject("UNSUPPORTED", "Cannot replace a layer's source with its own composition.");
+        addContainsEdge("id:" + context.comp.id, "id:" + op.item.id);
+        continue;
+      }
       if (op.op === "ownerAction") {
         const action = findOwnerAction(op.action, ownerActions);
         if (!action || !action.covered)
@@ -750,6 +800,7 @@ export function validatePlan(
         if (op.op === "placeComp") {
           if (op.comp === context.comp.id)
             reject("UNSUPPORTED", "Cannot place a composition inside itself.");
+          addContainsEdge("id:" + context.comp.id, "id:" + op.comp);
           const startFrame = op.startFrame ?? 0;
           if (startFrame * context.comp.frameDuration >= context.comp.durationSeconds - 1e-7)
             reject("INVALID_VALUE", "placeComp startFrame must be inside the comp duration.");
@@ -779,6 +830,63 @@ export function validatePlan(
               threeD: false,
               owned: true,
               canSetCollapseTransformation: true,
+              timing: {
+                startSeconds,
+                inSeconds: startSeconds,
+                outSeconds: Math.max(
+                  startSeconds + context.comp.frameDuration,
+                  context.comp.durationSeconds
+                )
+              },
+              properties: defaultProperties(op.position ?? center, [0, 0], 100),
+              vectors: null,
+              effects: { complete: true, items: [] },
+              maskItems: { complete: true, items: [] },
+              textAnimators: null
+            }
+          });
+          continue;
+        }
+        if (op.op === "placeItem") {
+          if (op.comp !== undefined && ("ref" in op.comp || op.comp.id !== context.comp.id))
+            reject(
+              "VALIDATION_FAILED",
+              "Cross-comp placeItem requires a project-targeted plan ({project: true, expectRevision})."
+            );
+          if ("ref" in op.item)
+            reject("VALIDATION_FAILED", "Item reference must be created before use.");
+          if (op.item.id === context.comp.id)
+            reject("UNSUPPORTED", "Cannot place a composition inside itself.");
+          addContainsEdge("id:" + context.comp.id, "id:" + op.item.id);
+          const startFrame = op.startFrame ?? 0;
+          if (startFrame * context.comp.frameDuration >= context.comp.durationSeconds - 1e-7)
+            reject("INVALID_VALUE", "placeItem startFrame must be inside the comp duration.");
+          if (op.above !== undefined) {
+            const aboveModel = models.get(layerIdentity(op.above));
+            if (!aboveModel?.alive)
+              reject(
+                "LAYER_NOT_FOUND",
+                "The above layer is missing or was deleted earlier in the plan."
+              );
+          }
+          const startSeconds = startFrame * context.comp.frameDuration;
+          models.set("ref:" + op.ref, {
+            alive: true,
+            parent: null,
+            matte: null,
+            effects: [],
+            masks: [],
+            animators: null,
+            vectors: null,
+            state: {
+              id: 0,
+              parentId: null,
+              trackMatte: null,
+              type: "footage",
+              locked: false,
+              threeD: false,
+              owned: true,
+              canSetCollapseTransformation: false,
               timing: {
                 startSeconds,
                 inSeconds: startSeconds,
@@ -872,6 +980,7 @@ export function validatePlan(
             op.op === "createSolid" || op.op === "createImage" || op.op === "createAdjustment"
               ? true
               : undefined,
+          solidSource: op.op === "createSolid" || op.op === "createAdjustment" ? true : undefined,
           // Created shapes: one root group holding geometry, then its solid fill.
           vectors:
             op.op === "createShape"

@@ -348,13 +348,31 @@ comp with a plan targeting that comp.
 
 ### Project housekeeping (folders, move, rename)
 
-Discover project item IDs and `projectRevision` with `ae_list_items` (filter by `query`, `type: comp|footage|folder|solid`, `folderId`, `offset`, `limit ≤ 200`). In a project-targeted plan (`target: {project: true, expectRevision}`), organize items with `createFolder`, `moveItems` (1–200 unique items, `to: Folder`), and `renameItem` (`Item = {id} | {ref}` from earlier `createComp`/`createFolder`; `Folder = Item | {root: true}`; names 1–255 printable; no delete). Moving a folder into itself/descendants or moving/renaming root refuses before mutating; moving an item already in the destination is a no-op.
+Discover project item IDs and `projectRevision` with `ae_list_items` (filter by `query`, `type: comp|footage|folder|solid`, `folderId`, `offset`, `limit ≤ 200`). Footage entries also report `footageKind` (`video|audio|still|sequence|vector|missing|placeholder`), `durationFrames`, `frameRate`, `hasVideo`, `hasAudio`, `width` and `height` (audio-only items without a frame duration report `durationSeconds` and `frameRate: null` instead). In a project-targeted plan (`target: {project: true, expectRevision}`), organize items with `createFolder`, `moveItems` (1–200 unique items, `to: Folder`), and `renameItem` (`Item = {id} | {ref}` from earlier `createComp`/`createFolder`/`importFile`; `Folder = Item | {root: true}`; names 1–255 printable; no delete). Moving a folder into itself/descendants or moving/renaming root refuses before mutating; moving an item already in the destination is a no-op.
 
 ```json
 {"op": "createFolder", "ref": "comps", "name": "01 Comps"}
 {"op": "moveItems", "items": [{"id": 12}], "to": {"ref": "comps"}}
 {"op": "renameItem", "item": {"id": 12}, "name": "Main Comp"}
 ```
+
+### Import and assets (video, audio, sequences, SVG, layered PSD/AI, source swaps)
+
+In a project-targeted plan, import local Windows files with `importFile` and place them into a comp in the same plan with `placeItem`:
+
+```json
+{"op": "importFile", "ref": "clip", "file": "C:\\assets\\hero.mp4"}
+{"op": "importFile", "ref": "vo", "file": "C:\\assets\\voice.wav"}
+{"op": "importFile", "ref": "seq", "file": "C:\\assets\\shot_0001.png", "sequence": true, "frameRate": 24}
+{"op": "importFile", "ref": "ui", "file": "C:\\assets\\screens.psd", "as": "compCroppedLayers"}
+{"op": "placeItem", "ref": "lClip", "comp": {"id": 12}, "item": {"ref": "clip"}, "position": [960, 540], "startFrame": 0}
+{"op": "placeItem", "ref": "lVo", "comp": {"id": 12}, "item": {"ref": "vo"}, "startFrame": 10}
+```
+
+- Whitelisted extensions: video (`mp4/mov/m4v/avi/webm/mxf`), audio (`wav/mp3/aac/m4a/aif/aiff`), image (`png/jpg/jpeg/tif/tiff/exr/psd/tga/bmp/gif`), vector (`ai/eps/pdf/svg`). `as: "comp" | "compCroppedLayers"` works on `psd`/`ai` only; `sequence: true` and `frameRate` (1–120) work on image extensions only. Imported items go into the owned `"Motion MCP Assets"` folder unless `folder` is given.
+- `placeItem` also works in a comp-targeted plan with existing item `{id}` (and optional `above`); omit `position` for audio-only items. Placing a comp into a comp the same plan already placed into it refuses `INVALID_VALUE` before mutating.
+- Swap an existing footage/precomp layer's source in a comp plan with `replaceSource {layer, item: {id}}` (refuses text/shape/null/solid/adjustment/camera/light and comp cycles; locked layers refuse, 3D layers are allowed).
+- Relink a file-based footage item in a project plan with `replaceFootage {item, file, sequence?}` (refuses solids, placeholders, comps and folders; the result reports the comps using the item as `usedIn`; the replacement may not change the footage kind — video to audio or still to video refuses `INVALID_VALUE`). Ask `ae_capabilities {ops: ["importFile", "placeItem", "replaceSource", "replaceFootage"]}` for exact signatures.
 
 ### Copy animation and effects across comps
 

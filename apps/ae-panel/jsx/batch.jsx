@@ -504,6 +504,22 @@ function batchField(value, type) {
     return typeof value === "string" && own(contract.batch.shapeModifiers.types, value);
   if (type === "shapeModifierParams") return validShapeModifierParams(value);
   if (type === "imageFile") return validImageFile(value);
+  if (type === "importFile") return validImportFile(value);
+  if (type === "importAs")
+    return typeof value === "string" && listed(contract.batch.importFile.asValues, value);
+  if (type === "importFrameRate")
+    return (
+      value === null ||
+      boundedNumber(
+        value,
+        contract.batch.importFile.frameRateMin,
+        contract.batch.importFile.frameRateMax
+      )
+    );
+  if (type === "optionalFolderTarget") return value === null || batchField(value, "folderTarget");
+  if (type === "optionalProjectItem") return value === null || batchField(value, "projectItem");
+  if (type === "optionalPosition") return value === null || batchField(value, "pair");
+  if (type === "projectItemId") return exactFields(value, ["id"]) && integer(value.id, 1);
   if (type === "fitSize")
     return vectorMatches(value, 2, 0, 32000) && (value[0] === 0) === (value[1] === 0);
   if (type === "frameOffset") return integer(value, -9007199254740991) && value !== 0;
@@ -2251,6 +2267,8 @@ function validateBatch(batch) {
     masksAdded = 0,
     animatorsAdded = 0,
     createdFolders = 0,
+    importsAdded = 0,
+    importExt,
     compSettingsSeen = false,
     budgets = {},
     created = 0,
@@ -2310,18 +2328,24 @@ function validateBatch(batch) {
     if (op.op === "createComp" && batch.compId !== null)
       batchFail("VALIDATION_FAILED", "Comp batches cannot create comps.", i);
     if (
-      (op.op === "createFolder" || op.op === "moveItems" || op.op === "renameItem") &&
+      (op.op === "createFolder" ||
+        op.op === "moveItems" ||
+        op.op === "renameItem" ||
+        op.op === "importFile" ||
+        op.op === "replaceFootage") &&
       batch.compId !== null
     )
       batchFail(
         "VALIDATION_FAILED",
-        "Project housekeeping operations require a project-targeted plan ({project: true, expectRevision}).",
+        op.op === "importFile" || op.op === "replaceFootage"
+          ? op.op + " requires a project-targeted plan ({project: true, expectRevision})."
+          : "Project housekeeping operations require a project-targeted plan ({project: true, expectRevision}).",
         i
       );
     if (batch.compId === null && !listed(contract.batch.projectOperations, op.op))
       batchFail(
         "VALIDATION_FAILED",
-        "Project-scoped batches contain only createComp, createFolder, moveItems, renameItem, copyAnimation, copyEffects, recolor or createImage (with like).",
+        "Project-scoped batches contain only createComp, createFolder, moveItems, renameItem, importFile, placeItem, replaceFootage, copyAnimation, copyEffects, recolor or createImage (with like).",
         i
       );
     names = ["op"];
@@ -2424,6 +2448,50 @@ function validateBatch(batch) {
         !own(refs, "$" + op.above.ref)
       )
         batchFail("VALIDATION_FAILED", "Layer reference must be created before use.", i);
+      if (op.op === "placeItem") {
+        if (batch.compId === null) {
+          if (op.comp === null)
+            batchFail(
+              "VALIDATION_FAILED",
+              "Project-targeted placeItem requires comp as {id} or {ref}.",
+              i
+            );
+          if (op.above !== null)
+            batchFail("VALIDATION_FAILED", "Project-targeted placeItem does not support above.", i);
+          if (own(op.comp, "ref")) {
+            if (!own(itemRefKinds, "$" + op.comp.ref))
+              batchFail("VALIDATION_FAILED", "Comp reference must be created before use.", i);
+            if (itemRefKinds["$" + op.comp.ref] !== "comp")
+              batchFail("INVALID_VALUE", "placeItem comp must be a composition.", i);
+          }
+          if (own(op.item, "ref")) {
+            if (!own(itemRefKinds, "$" + op.item.ref))
+              batchFail("VALIDATION_FAILED", "Item reference must be created before use.", i);
+            if (itemRefKinds["$" + op.item.ref] === "folder")
+              batchFail(
+                "INVALID_VALUE",
+                "placeItem item must be footage or a composition, not a folder.",
+                i
+              );
+          }
+          if (
+            (own(op.item, "id") && own(op.comp, "id") && op.item.id === op.comp.id) ||
+            (own(op.item, "ref") && own(op.comp, "ref") && op.item.ref === op.comp.ref)
+          )
+            batchFail("UNSUPPORTED", "Cannot place a composition inside itself.", i);
+        } else {
+          if (op.comp !== null && (own(op.comp, "ref") || op.comp.id !== batch.compId))
+            batchFail(
+              "VALIDATION_FAILED",
+              "Cross-comp placeItem requires a project-targeted plan ({project: true, expectRevision}).",
+              i
+            );
+          if (own(op.item, "ref"))
+            batchFail("VALIDATION_FAILED", "Item reference must be created before use.", i);
+          if (op.above !== null && own(op.above, "ref") && !own(refs, "$" + op.above.ref))
+            batchFail("VALIDATION_FAILED", "Layer reference must be created before use.", i);
+        }
+      }
       if (op.op === "createImage") {
         if (op.position === null && op.like === null)
           batchFail("VALIDATION_FAILED", "createImage requires position unless like is given.", i);
@@ -2515,6 +2583,80 @@ function validateBatch(batch) {
       if (op.op === "renameItem") {
         if (own(op.item, "ref") && !own(itemRefKinds, "$" + op.item.ref))
           batchFail("VALIDATION_FAILED", "Item reference must be created before use.", i);
+        continue;
+      }
+      if (op.op === "importFile") {
+        importExt = importFileExt(op.file);
+        if (op.as !== "footage" && !listed(contract.batch.importFile.layeredExtensions, importExt))
+          batchFail(
+            "INVALID_VALUE",
+            "importFile as '" + op.as + "' is only supported for PSD and AI files.",
+            i
+          );
+        if (op.sequence === true) {
+          if (op.as !== "footage")
+            batchFail(
+              "INVALID_VALUE",
+              "importFile sequence cannot be combined with as '" + op.as + "'.",
+              i
+            );
+          if (!listed(contract.batch.importFile.extensions.image, importExt))
+            batchFail(
+              "INVALID_VALUE",
+              "importFile sequence is only supported for image extensions.",
+              i
+            );
+        }
+        if (op.frameRate !== null && op.sequence !== true)
+          batchFail(
+            "INVALID_VALUE",
+            "importFile frameRate is only allowed when sequence is true.",
+            i
+          );
+        if (op.folder !== null && own(op.folder, "ref")) {
+          if (!own(itemRefKinds, "$" + op.folder.ref))
+            batchFail("VALIDATION_FAILED", "Folder reference must be created before use.", i);
+          if (itemRefKinds["$" + op.folder.ref] !== "folder")
+            batchFail("INVALID_VALUE", "importFile folder must be a folder.", i);
+        }
+        if (own(refs, "$" + op.ref))
+          batchFail("VALIDATION_FAILED", "Duplicate created-item reference.", i);
+        importsAdded += 1;
+        if (importsAdded > contract.batch.importFile.maxImportsPerPlan)
+          batchFail(
+            "LIMIT_EXCEEDED",
+            "At most " +
+              contract.batch.importFile.maxImportsPerPlan +
+              " files may be imported per plan.",
+            i
+          );
+        refs["$" + op.ref] = true;
+        itemRefKinds["$" + op.ref] = op.as === "footage" ? "footage" : "comp";
+        if (op.folder !== null) {
+          if (own(op.folder, "root")) folderParents["$ref:" + op.ref] = "$root";
+          else if (own(op.folder, "ref")) folderParents["$ref:" + op.ref] = "$ref:" + op.folder.ref;
+          else folderParents["$ref:" + op.ref] = "$id:" + op.folder.id;
+        }
+        continue;
+      }
+      if (op.op === "replaceFootage") {
+        importExt = importFileExt(op.file);
+        if (own(op.item, "ref")) {
+          if (!own(itemRefKinds, "$" + op.item.ref))
+            batchFail("VALIDATION_FAILED", "Item reference must be created before use.", i);
+          if (itemRefKinds["$" + op.item.ref] !== "footage")
+            batchFail(
+              "UNSUPPORTED",
+              "replaceFootage requires a footage item, not a comp or folder.",
+              i
+            );
+        }
+        if (op.sequence === true && !listed(contract.batch.importFile.extensions.image, importExt))
+          batchFail(
+            "INVALID_VALUE",
+            "replaceFootage sequence is only supported for image extensions.",
+            i
+          );
         continue;
       }
       if (op.op === "addMarkers" || op.op === "removeOwnedMarkers") {
@@ -5390,6 +5532,8 @@ function preflightBatch(batch) {
     originalLayers = {},
     fonts = {},
     placedComps = {},
+    placedItems = {},
+    replaceSourceItems = {},
     createdTypes = {},
     textLengths = {},
     models = {},
@@ -5416,6 +5560,7 @@ function preflightBatch(batch) {
     userContent = {},
     selections = [],
     originalItems = null,
+    simContains = {},
     layerCount = comp.numLayers,
     i,
     j,
@@ -5482,6 +5627,20 @@ function preflightBatch(batch) {
       fail("LAYER_LOCKED", "The target layer is locked.");
     return layer;
   }
+  // D34 review: simulated contains-edges (contained comp key -> container comp
+  // key) for comp placements made inside this batch, so a cycle the plan itself
+  // creates is refused here, before any mutation.
+  function addSimContains(containerKey, containedKey) {
+    var cursor = containerKey,
+      depth = 0;
+    while (cursor && depth < 256) {
+      if (cursor === containedKey)
+        fail("INVALID_VALUE", "This operation would create a composition cycle within this plan.");
+      cursor = own(simContains, cursor) ? simContains[cursor] : "";
+      depth += 1;
+    }
+    simContains[containedKey] = containerKey;
+  }
   for (i = 0; i < batch.operations.length; i += 1) {
     op = batch.operations[i];
     try {
@@ -5508,6 +5667,7 @@ function preflightBatch(batch) {
             fail("UNSUPPORTED", "Cannot place a composition inside itself.");
           if (compContainsComp(sourceItem, comp.id))
             fail("UNSUPPORTED", "Cannot place a composition that contains the target composition.");
+          addSimContains("$id:" + comp.id, "$id:" + sourceItem.id);
           if (op.startFrame * comp.frameDuration >= comp.duration - 0.0000001)
             fail("INVALID_VALUE", "placeComp startFrame must be inside the comp duration.");
           if (op.above !== null) {
@@ -5532,6 +5692,56 @@ function preflightBatch(batch) {
           }
           placedComps["$" + op.ref] = sourceItem;
           if (compHoldsUserLayers(sourceItem)) userContent["$ref:" + op.ref] = true;
+        }
+        if (op.op === "placeItem") {
+          if (typeof comp.layers.add !== "function")
+            fail("UNSUPPORTED", "Native item placement is unavailable.");
+          sourceItem = findProjectItemById(op.item.id);
+          if (!sourceItem) fail("COMP_NOT_FOUND", "The requested project item does not exist.");
+          if (sourceItem instanceof FolderItem)
+            fail("INVALID_VALUE", "placeItem item must be footage or a composition, not a folder.");
+          if (sourceItem instanceof CompItem) {
+            if (sourceItem.id === comp.id)
+              fail("UNSUPPORTED", "Cannot place a composition inside itself.");
+            if (compContainsComp(sourceItem, comp.id))
+              fail(
+                "UNSUPPORTED",
+                "Cannot place a composition that contains the target composition."
+              );
+            addSimContains("$id:" + comp.id, "$id:" + sourceItem.id);
+          } else if (
+            sourceItem instanceof FootageItem &&
+            !sourceItem.hasVideo &&
+            sourceItem.hasAudio &&
+            op.position !== null
+          ) {
+            fail("INVALID_VALUE", "Audio-only items do not have a visual position.");
+          }
+          if (op.startFrame * comp.frameDuration >= comp.duration - 0.0000001)
+            fail("INVALID_VALUE", "placeItem startFrame must be inside the comp duration.");
+          if (op.above !== null) {
+            aboveIdent = targetIdentity(op.above);
+            if (own(deleted, aboveIdent))
+              fail(
+                "LAYER_NOT_FOUND",
+                "The above layer was deleted or precomposed earlier in this batch."
+              );
+            if (own(op.above, "id")) {
+              aboveLayer = project().layerByID(op.above.id);
+              if (
+                !aboveLayer ||
+                !aboveLayer.containingComp ||
+                aboveLayer.containingComp.id !== comp.id
+              )
+                fail("LAYER_NOT_FOUND", "The above layer is not in the target comp.");
+              targets[aboveIdent] = aboveLayer;
+            } else if (!own(targets, aboveIdent)) {
+              fail("VALIDATION_FAILED", "Layer reference must be created before use.");
+            }
+          }
+          placedItems["$" + op.ref] = sourceItem;
+          if (sourceItem instanceof CompItem && compHoldsUserLayers(sourceItem))
+            userContent["$ref:" + op.ref] = true;
         }
         if (
           op.op === "createNull" ||
@@ -5770,6 +5980,19 @@ function preflightBatch(batch) {
       }
       if (op.op === "setCompSettings") {
         preflightCompSettings(comp, op);
+        continue;
+      }
+      if (op.op === "replaceSource") {
+        identity = targetIdentity(op.layer);
+        layer = resolve(op.layer, true);
+        replaceSourceItems["$" + i] = preflightReplaceSource(
+          layer,
+          op,
+          comp,
+          createdTypes[identity]
+        );
+        if (replaceSourceItems["$" + i] instanceof CompItem)
+          addSimContains("$id:" + comp.id, "$id:" + replaceSourceItems["$" + i].id);
         continue;
       }
       if (op.op === "addMarkers" || op.op === "removeOwnedMarkers") {
@@ -6401,6 +6624,8 @@ function preflightBatch(batch) {
     originalLayers: originalLayers,
     fonts: fonts,
     placedComps: placedComps,
+    placedItems: placedItems,
+    replaceSourceItems: replaceSourceItems,
     selections: selections,
     compSelections: compSelections,
     installed: installed,
@@ -6419,8 +6644,15 @@ function preflightProject(batch) {
     compLayerCounts = {},
     simParent = {},
     simFolderRefs = {},
+    simCompRefs = {},
+    simFootageRefs = {},
+    simFootageExt = {},
+    simContains = {},
+    simCompDurations = {},
     p = project(),
     likeInfo,
+    targetComp,
+    sourceItem,
     compKey,
     destKey,
     movedKeys,
@@ -6458,6 +6690,24 @@ function preflightProject(batch) {
     }
     return "$root";
   }
+  // D34 review: simulated contains-edges (contained comp key -> container comp
+  // key) for comp placements made inside this plan. addSimContains refuses a
+  // cycle the plan itself would create (placeItem A into B, then B into A).
+  function simContainsCycle(containerKey, containedKey) {
+    var cursor = containerKey,
+      depth = 0;
+    while (cursor && depth < 256) {
+      if (cursor === containedKey) return true;
+      cursor = own(simContains, cursor) ? simContains[cursor] : "";
+      depth += 1;
+    }
+    return false;
+  }
+  function addSimContains(containerKey, containedKey) {
+    if (simContainsCycle(containerKey, containedKey))
+      fail("INVALID_VALUE", "Placing this item would create a composition cycle within this plan.");
+    simContains[containedKey] = containerKey;
+  }
   if (projectRevision() !== batch.expectRevision)
     fail("STALE_STATE", "The project changed since inspection. Inspect again.");
   for (i = 0; i < batch.operations.length; i += 1) {
@@ -6467,6 +6717,8 @@ function preflightProject(batch) {
         if (typeof project().items.addComp !== "function")
           fail("UNSUPPORTED", "Native comp creation is unavailable.");
         simParent["$ref:" + op.ref] = "$root";
+        simCompRefs["$" + op.ref] = true;
+        simCompDurations["$" + op.ref] = op.durationFrames;
       } else if (op.op === "createFolder") {
         if (typeof p.items.addFolder !== "function")
           fail("UNSUPPORTED", "Native folder creation is unavailable.");
@@ -6512,6 +6764,89 @@ function preflightProject(batch) {
           if (!found) fail("COMP_NOT_FOUND", "Project item " + op.item.id + " does not exist.");
           if (found === p.rootFolder) fail("INVALID_VALUE", "Cannot rename the root folder.");
         }
+      } else if (op.op === "importFile") {
+        preflightImportFile(op);
+        if (op.folder !== null) destKey = resolveSimFolder(op.folder);
+        else destKey = "$root";
+        if (op.as === "footage") {
+          simFootageRefs["$" + op.ref] = true;
+          simFootageExt["$" + op.ref] = importFileExt(op.file);
+        } else simCompRefs["$" + op.ref] = true;
+        simParent["$ref:" + op.ref] = destKey;
+        if (!originalItems) {
+          if (p.numItems > contract.batch.limits.sourceInventory)
+            fail("LIMIT_EXCEEDED", "Project exceeds the safe source-creation inventory limit.");
+          originalItems = {};
+          originalItems["$" + p.rootFolder.id] = true;
+          for (j = 1; j <= p.numItems; j += 1) originalItems["$" + p.item(j).id] = true;
+        }
+      } else if (op.op === "placeItem") {
+        if (own(op.comp, "id")) {
+          targetComp = findProjectItem(op.comp.id);
+          if (!targetComp) fail("COMP_NOT_FOUND", "Comp " + op.comp.id + " does not exist.");
+          if (!(targetComp instanceof CompItem))
+            fail("INVALID_VALUE", "placeItem comp must be a composition.");
+          if (typeof targetComp.layers.add !== "function")
+            fail("UNSUPPORTED", "Native item placement is unavailable.");
+          if (op.startFrame * targetComp.frameDuration >= targetComp.duration - 0.0000001)
+            fail("INVALID_VALUE", "placeItem startFrame must be inside the comp duration.");
+          compKey = "$" + targetComp.id;
+          captureCompSelection(targetComp, compSelections);
+          if (!own(compLayerCounts, compKey)) compLayerCounts[compKey] = targetComp.numLayers;
+          compLayerCounts[compKey] += 1;
+          if (compLayerCounts[compKey] > contract.limits.inspectLayers)
+            fail("LIMIT_EXCEEDED", "Created layers would exceed the comp state-fencing limit.");
+        } else {
+          if (!own(simCompRefs, "$" + op.comp.ref))
+            fail("INVALID_VALUE", "placeItem comp must be a composition.");
+          if (
+            own(simCompDurations, "$" + op.comp.ref) &&
+            op.startFrame >= simCompDurations["$" + op.comp.ref]
+          )
+            fail("INVALID_VALUE", "placeItem startFrame must be inside the comp duration.");
+          targetComp = null;
+        }
+        if (own(op.item, "id")) {
+          sourceItem = findProjectItem(op.item.id);
+          if (!sourceItem)
+            fail("COMP_NOT_FOUND", "Project item " + op.item.id + " does not exist.");
+          if (sourceItem instanceof FolderItem)
+            fail("INVALID_VALUE", "placeItem item must be footage or a composition, not a folder.");
+          if (sourceItem instanceof CompItem && targetComp) {
+            if (sourceItem.id === targetComp.id)
+              fail("UNSUPPORTED", "Cannot place a composition inside itself.");
+            if (compContainsComp(sourceItem, targetComp.id))
+              fail(
+                "UNSUPPORTED",
+                "Cannot place a composition that contains the target composition."
+              );
+          }
+          if (
+            sourceItem instanceof FootageItem &&
+            !sourceItem.hasVideo &&
+            sourceItem.hasAudio &&
+            op.position !== null
+          )
+            fail("INVALID_VALUE", "Audio-only items do not have a visual position.");
+          // D34 review: simulated contains-edge for same-plan placements.
+          if (sourceItem instanceof CompItem)
+            addSimContains(
+              own(op.comp, "id") ? "$id:" + targetComp.id : "$ref:" + op.comp.ref,
+              "$id:" + sourceItem.id
+            );
+        } else if (
+          !own(simFootageRefs, "$" + op.item.ref) &&
+          !own(simCompRefs, "$" + op.item.ref)
+        ) {
+          fail("INVALID_VALUE", "placeItem item must be footage or a composition, not a folder.");
+        } else if (own(simCompRefs, "$" + op.item.ref)) {
+          addSimContains(
+            own(op.comp, "id") ? "$id:" + targetComp.id : "$ref:" + op.comp.ref,
+            "$ref:" + op.item.ref
+          );
+        }
+      } else if (op.op === "replaceFootage") {
+        preflightReplaceFootage(op, simFootageRefs, simFootageExt);
       } else if (op.op === "createImage") {
         preflightImage(op);
         likeInfo = preflightImageLike(op, null, targets, null, {}, compSelections);
@@ -10516,7 +10851,8 @@ function createdKindHasSource(kind) {
     kind === "createSolid" ||
     kind === "createAdjustment" ||
     kind === "createImage" ||
-    kind === "placeComp"
+    kind === "placeComp" ||
+    kind === "placeItem"
   );
 }
 function preflightTimeRemap(layer, op, comp, createdKind) {
@@ -10684,6 +11020,288 @@ function applyTimeStretch(layer, op, comp) {
         " frames."
     );
 }
+// ---- Stage 17 item 12 (D34): import and assets ----
+function validImportFile(value) {
+  var parts, i;
+  if (
+    typeof value !== "string" ||
+    value.length > contract.batch.importFile.maxLength ||
+    !new RegExp(contract.batch.importFile.pattern, "i").test(value)
+  )
+    return false;
+  parts = value.split("\\");
+  for (i = 0; i < parts.length; i += 1) if (parts[i] === ".." || parts[i] === ".") return false;
+  return true;
+}
+function importFileExt(filePath) {
+  var dot = filePath.lastIndexOf(".");
+  if (dot < 0) return "";
+  return filePath.substr(dot + 1).toLowerCase();
+}
+function importAsEnum(asMode) {
+  if (typeof ImportAsType === "undefined") return null;
+  if (asMode === "comp") return typeof ImportAsType.COMP !== "undefined" ? ImportAsType.COMP : null;
+  if (asMode === "compCroppedLayers")
+    return typeof ImportAsType.COMP_CROPPED_LAYERS !== "undefined"
+      ? ImportAsType.COMP_CROPPED_LAYERS
+      : null;
+  return typeof ImportAsType.FOOTAGE !== "undefined" ? ImportAsType.FOOTAGE : null;
+}
+function preflightImportFile(op) {
+  var file = new File(op.file),
+    io,
+    asEnum;
+  if (typeof ImportOptions !== "function" || typeof project().importFile !== "function")
+    fail("UNSUPPORTED", "Native file import is unavailable.");
+  if (!file.exists || file.length < 0) fail("INVALID_VALUE", "The import file does not exist.");
+  if (!(file.length > 0) || file.length > contract.batch.importFile.maxBytes)
+    fail("LIMIT_EXCEEDED", "The import file is empty or larger than the import limit.");
+  asEnum = importAsEnum(op.as);
+  if (asEnum === null)
+    fail("UNSUPPORTED", "This After Effects build lacks the requested import mode.");
+  io = new ImportOptions(file);
+  if (typeof io.canImportAs !== "function" || !io.canImportAs(asEnum))
+    fail("UNSUPPORTED", "After Effects cannot import this file as " + op.as + ".");
+}
+function findOrCreateAssetsFolder(p, taskId, itemIds, folderIds) {
+  var i,
+    candidate,
+    folder = null;
+  for (i = 1; i <= p.numItems; i += 1) {
+    candidate = p.item(i);
+    if (
+      candidate instanceof FolderItem &&
+      candidate.name === "Motion MCP Assets" &&
+      candidate.parentFolder === p.rootFolder &&
+      ownedItem(candidate)
+    ) {
+      folder = candidate;
+      break;
+    }
+  }
+  if (!folder) {
+    folder = p.items.addFolder("Motion MCP Assets");
+    uniqueId(itemIds, folder.id);
+    uniqueId(folderIds, folder.id);
+    markCreated(folder, taskId);
+  }
+  return folder;
+}
+function executeImportFile(
+  op,
+  opIndex,
+  taskId,
+  context,
+  sourceRefs,
+  compRefs,
+  itemIds,
+  folderIds,
+  projectItemRefs,
+  importedItems
+) {
+  var p = project(),
+    io = new ImportOptions(new File(op.file)),
+    asEnum = importAsEnum(op.as),
+    folder,
+    item,
+    beforeImport = null,
+    layersFolderId = null,
+    i,
+    candidate;
+  if (op.folder !== null) folder = resolveBatchFolder(op.folder, projectItemRefs);
+  else {
+    folder = findOrCreateAssetsFolder(p, taskId, itemIds, folderIds);
+    context.originalItems["$" + folder.id] = true;
+  }
+  io.importAs = asEnum;
+  if (op.sequence === true) {
+    io.sequence = true;
+    io.forceAlphabetical = false;
+  }
+  // Snapshot the project item ids immediately before the import: only items
+  // missing from this snapshot were created by THIS import. The preflight
+  // snapshot (context.originalItems) is older and also misses items created
+  // earlier in the same plan (createBatchComp, createBatchFolder, earlier
+  // imports), which must never be re-marked or moved here.
+  beforeImport = {};
+  for (i = 1; i <= p.numItems; i += 1) beforeImport["$" + p.item(i).id] = true;
+  item = p.importFile(io);
+  if (op.as === "footage") {
+    if (!(item instanceof FootageItem) || own(beforeImport, "$" + item.id))
+      fail("HOST_EXCEPTION", "Native import did not return new footage.");
+    sourceRefs[op.ref] = item.id;
+  } else {
+    if (!(item instanceof CompItem) || own(beforeImport, "$" + item.id))
+      fail("HOST_EXCEPTION", "Native import did not return a new composition.");
+    compRefs[op.ref] = item.id;
+  }
+  projectItemRefs["$" + op.ref] = item;
+  uniqueId(itemIds, item.id);
+  context.originalItems["$" + item.id] = true;
+  if (op.sequence === true && op.frameRate !== null && item.mainSource)
+    item.mainSource.conformFrameRate = op.frameRate;
+  if (folder && (!item.parentFolder || item.parentFolder.id !== folder.id))
+    item.parentFolder = folder;
+  markCreated(item, taskId);
+  if (op.as !== "footage") {
+    for (i = 1; i <= p.numItems; i += 1) {
+      candidate = p.item(i);
+      if (own(beforeImport, "$" + candidate.id)) continue;
+      if (own(context.originalItems, "$" + candidate.id)) continue;
+      if (folder && candidate.id === folder.id) continue;
+      context.originalItems["$" + candidate.id] = true;
+      uniqueId(itemIds, candidate.id);
+      if (candidate instanceof FolderItem) {
+        uniqueId(folderIds, candidate.id);
+        if (layersFolderId === null) layersFolderId = candidate.id;
+        if (folder && (!candidate.parentFolder || candidate.parentFolder.id !== folder.id))
+          candidate.parentFolder = folder;
+      }
+      markCreated(candidate, taskId);
+    }
+  }
+  importedItems[importedItems.length] = {
+    operationIndex: opIndex,
+    ref: op.ref,
+    itemId: item.id,
+    kind: op.as === "footage" ? "footage" : "comp",
+    layerCount: op.as === "footage" ? null : item.numLayers,
+    layersFolderId: layersFolderId,
+    folderId: item.parentFolder ? item.parentFolder.id : p.rootFolder.id
+  };
+}
+function preflightReplaceSource(layer, op, comp, createdKind) {
+  var sourceItem;
+  if (!layer) {
+    if (createdKind !== "createImage" && createdKind !== "placeComp" && createdKind !== "placeItem")
+      fail(
+        "UNSUPPORTED",
+        "replaceSource requires a footage or precomp layer (not text, shape, null, solid, adjustment, camera or light)."
+      );
+  } else {
+    if (
+      !(layer instanceof AVLayer) ||
+      (typeof TextLayer !== "undefined" && layer instanceof TextLayer) ||
+      (typeof ShapeLayer !== "undefined" && layer instanceof ShapeLayer) ||
+      (typeof CameraLayer !== "undefined" && layer instanceof CameraLayer) ||
+      (typeof LightLayer !== "undefined" && layer instanceof LightLayer) ||
+      layer.nullLayer ||
+      layer.adjustmentLayer
+    )
+      fail(
+        "UNSUPPORTED",
+        "replaceSource requires a footage or precomp layer (not text, shape, null, solid, adjustment, camera or light)."
+      );
+    if (
+      !layer.source ||
+      (!(layer.source instanceof CompItem) && !(layer.source instanceof FootageItem)) ||
+      (layer.source instanceof FootageItem &&
+        typeof SolidSource !== "undefined" &&
+        layer.source.mainSource instanceof SolidSource)
+    )
+      fail("UNSUPPORTED", "replaceSource refuses solid, null and non-footage layers.");
+    if (typeof layer.replaceSource !== "function")
+      fail("UNSUPPORTED", "Native AVLayer.replaceSource is unavailable.");
+  }
+  sourceItem = findProjectItemById(op.item.id);
+  if (!sourceItem) fail("COMP_NOT_FOUND", "Project item " + op.item.id + " does not exist.");
+  if (sourceItem instanceof FolderItem)
+    fail("INVALID_VALUE", "replaceSource item must be footage or a composition, not a folder.");
+  if (sourceItem instanceof CompItem) {
+    if (sourceItem.id === comp.id)
+      fail("UNSUPPORTED", "Cannot replace a layer's source with its own composition.");
+    if (compContainsComp(sourceItem, comp.id))
+      fail(
+        "UNSUPPORTED",
+        "Cannot replace a layer's source with a composition that contains this composition."
+      );
+  }
+  return sourceItem;
+}
+function importExtClass(ext) {
+  if (listed(contract.batch.importFile.extensions.video, ext)) return "video";
+  if (listed(contract.batch.importFile.extensions.audio, ext)) return "audio";
+  if (listed(contract.batch.importFile.extensions.image, ext)) return "image";
+  if (listed(contract.batch.importFile.extensions.vector, ext)) return "vector";
+  return "";
+}
+// D34 review: a replacement may not change the footage kind: a video item
+// refuses an audio-only file and vice versa, a still/sequence refuses a video.
+function kindChangeRefused(beforeExt, afterExt) {
+  var before = importExtClass(beforeExt),
+    after = importExtClass(afterExt);
+  if (before === "video" && after === "audio") return true;
+  if (before === "audio" && after === "video") return true;
+  if (before === "image" && after === "video") return true;
+  return false;
+}
+function preflightReplaceFootage(op, simFootageRefs, simFootageExts) {
+  var file = new File(op.file),
+    item,
+    asEnum,
+    currentExt = null;
+  if (own(op.item, "id")) {
+    item = findProjectItem(op.item.id);
+    if (!item) fail("COMP_NOT_FOUND", "Project item " + op.item.id + " does not exist.");
+    if (!(item instanceof FootageItem))
+      fail(
+        "UNSUPPORTED",
+        "replaceFootage requires a file-based footage item, not a comp or folder."
+      );
+    if (typeof SolidSource !== "undefined" && item.mainSource instanceof SolidSource)
+      fail("UNSUPPORTED", "replaceFootage refuses solid footage items.");
+    if (typeof PlaceholderSource !== "undefined" && item.mainSource instanceof PlaceholderSource)
+      fail("UNSUPPORTED", "replaceFootage refuses placeholder footage items.");
+    if (typeof FileSource !== "undefined" && !(item.mainSource instanceof FileSource))
+      fail("UNSUPPORTED", "replaceFootage requires a file-based footage item.");
+    if (op.sequence === true) {
+      if (typeof item.replaceWithSequence !== "function")
+        fail("UNSUPPORTED", "Native FootageItem.replaceWithSequence is unavailable.");
+    } else if (typeof item.replace !== "function") {
+      fail("UNSUPPORTED", "Native FootageItem.replace is unavailable.");
+    }
+    if (item.mainSource && item.mainSource.file && typeof item.mainSource.file.name === "string")
+      currentExt = importFileExt(item.mainSource.file.name);
+  } else if (!own(simFootageRefs, "$" + op.item.ref)) {
+    fail("UNSUPPORTED", "replaceFootage requires a footage item, not a comp or folder.");
+  } else {
+    currentExt = own(simFootageExts, "$" + op.item.ref) ? simFootageExts["$" + op.item.ref] : null;
+  }
+  if (currentExt !== null && kindChangeRefused(currentExt, importFileExt(op.file)))
+    fail(
+      "INVALID_VALUE",
+      "replaceFootage cannot change the footage kind (video, audio or still) of the item."
+    );
+  if (typeof ImportOptions !== "function")
+    fail("UNSUPPORTED", "Native file import is unavailable.");
+  if (!file.exists || file.length < 0)
+    fail("INVALID_VALUE", "The replacement file does not exist.");
+  if (!(file.length > 0) || file.length > contract.batch.importFile.maxBytes)
+    fail("LIMIT_EXCEEDED", "The replacement file is empty or larger than the import limit.");
+  asEnum = importAsEnum("footage");
+  if (asEnum === null || !new ImportOptions(file).canImportAs(asEnum))
+    fail("UNSUPPORTED", "After Effects cannot import this replacement file as footage.");
+}
+function executeReplaceFootage(op, opIndex, projectItemRefs, replacedFootage) {
+  var item = resolveBatchProjectItem(op.item, projectItemRefs),
+    file = new File(op.file),
+    usedIn = [],
+    i;
+  if (op.sequence === true) item.replaceWithSequence(file, false);
+  else item.replace(file);
+  // D34 review: report the comps using the item (item.usedIn), bounded, so the
+  // caller can tell the user exactly what changed.
+  if (item.usedIn) {
+    for (i = 0; i < item.usedIn.length && usedIn.length < 100; i += 1)
+      if (item.usedIn[i] && integer(item.usedIn[i].id, 1))
+        usedIn[usedIn.length] = item.usedIn[i].id;
+  }
+  replacedFootage[replacedFootage.length] = {
+    operationIndex: opIndex,
+    itemId: item.id,
+    usedIn: usedIn
+  };
+}
 function applyBatch(batch, result) {
   var context,
     comp,
@@ -10701,7 +11319,11 @@ function applyBatch(batch, result) {
     recolored = [],
     fitFonts = [],
     createdImages = [],
+    importedItems = [],
+    replacedFootage = [],
     likeTargetComp,
+    placeTargetComp,
+    placeSourceItem,
     likeSourceLayer,
     aboveTargetLayer,
     copyTargetsReport,
@@ -10766,6 +11388,27 @@ function applyBatch(batch, result) {
       }
       if (op.op === "renameItem") {
         resolveBatchProjectItem(op.item, projectItemRefs).name = op.name;
+        completed += 1;
+        continue;
+      }
+      if (op.op === "importFile") {
+        executeImportFile(
+          op,
+          i,
+          batch.taskId,
+          context,
+          sourceRefs,
+          compRefs,
+          itemIds,
+          folderIds,
+          projectItemRefs,
+          importedItems
+        );
+        completed += 1;
+        continue;
+      }
+      if (op.op === "replaceFootage") {
+        executeReplaceFootage(op, i, projectItemRefs, replacedFootage);
         completed += 1;
         continue;
       }
@@ -10942,7 +11585,26 @@ function applyBatch(batch, result) {
             comp.duration
           );
         else if (op.op === "placeComp") layer = comp.layers.add(context.placedComps["$" + op.ref]);
-        else
+        else if (op.op === "placeItem") {
+          placeTargetComp = comp ? comp : resolveBatchProjectItem(op.comp, projectItemRefs);
+          placeSourceItem = comp
+            ? context.placedItems["$" + op.ref]
+            : resolveBatchProjectItem(op.item, projectItemRefs);
+          if (
+            !comp &&
+            op.startFrame * placeTargetComp.frameDuration >= placeTargetComp.duration - 0.0000001
+          )
+            fail("INVALID_VALUE", "placeItem startFrame must be inside the comp duration.");
+          if (
+            !comp &&
+            placeSourceItem instanceof FootageItem &&
+            !placeSourceItem.hasVideo &&
+            placeSourceItem.hasAudio &&
+            op.position !== null
+          )
+            fail("INVALID_VALUE", "Audio-only items do not have a visual position.");
+          layer = placeTargetComp.layers.add(placeSourceItem);
+        } else
           layer = comp.layers.addSolid(
             op.fill,
             op.name,
@@ -10970,6 +11632,24 @@ function applyBatch(batch, result) {
             if (!aboveTargetLayer) fail("LAYER_NOT_FOUND", "The above layer is missing.");
             layer.moveBefore(aboveTargetLayer);
           }
+        } else if (op.op === "placeItem") {
+          if (op.name !== null) layer.name = op.name;
+          if (placeSourceItem instanceof CompItem || placeSourceItem.hasVideo) {
+            layer
+              .property("ADBE Transform Group")
+              .property("ADBE Position")
+              .setValue(
+                op.position !== null
+                  ? op.position
+                  : [placeTargetComp.width / 2, placeTargetComp.height / 2]
+              );
+          }
+          layer.startTime = op.startFrame * placeTargetComp.frameDuration;
+          if (op.above !== null) {
+            aboveTargetLayer = context.targets[targetIdentity(op.above)];
+            if (!aboveTargetLayer) fail("LAYER_NOT_FOUND", "The above layer is missing.");
+            layer.moveBefore(aboveTargetLayer);
+          }
         } else if (op.op === "createImage" && op.like !== null) {
           // Preflight resolves {id}/{compId, id} sources without caching them in targets.
           if (own(op.like, "ref")) likeSourceLayer = context.targets[targetIdentity(op.like)];
@@ -10987,6 +11667,12 @@ function applyBatch(batch, result) {
         if (own(op.layer, "id")) layer = context.targets["$id:" + op.layer.id];
         if (op.op === "duplicate") {
           duplicateBatchLayer(layer, op, batch, context, result, refs);
+          completed += 1;
+          continue;
+        }
+        if (op.op === "replaceSource") {
+          layer.replaceSource(context.replaceSourceItems["$" + i], false);
+          uniqueId(result.changedLayerIds, layer.id);
           completed += 1;
           continue;
         }
@@ -11168,6 +11854,8 @@ function applyBatch(batch, result) {
   if (recolored.length > 0) result.data.recolored = recolored;
   if (fitFonts.length > 0) result.data.fitFonts = fitFonts;
   if (createdImages.length > 0) result.data.createdImages = createdImages;
+  if (importedItems.length > 0) result.data.importedItems = importedItems;
+  if (replacedFootage.length > 0) result.data.replacedFootage = replacedFootage;
   try {
     if (comp) result.revision = stateRevision(comp);
     else result.revision = projectRevision();

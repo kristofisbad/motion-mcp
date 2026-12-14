@@ -27,7 +27,8 @@ import {
   compositionPlans,
   projectContext,
   projectPlans,
-  projectHousekeepingPlans
+  projectHousekeepingPlans,
+  importPlans
 } from "../tests/fixtures/plans";
 const context = planContext();
 context.layers = [];
@@ -1178,6 +1179,26 @@ writeFileSync(
   dashSource
     .replace(dashSpecMarker, () => JSON.stringify(BATCH_CONTRACT.strokeDashes))
     .replace(dashBudgetMarker, () => String(BATCH_CONTRACT.limits.keys)),
+  "utf8"
+);
+const importFixtureSet = importPlans(projectContext(), context);
+const importFixtures = [
+  ...Object.entries(importFixtureSet.project).map(([name, plan]) => ({
+    name,
+    batch: compilePlan(plan, projectContext()).batch
+  })),
+  ...Object.entries(importFixtureSet.comp).map(([name, plan]) => ({
+    name,
+    batch: compilePlan(plan, context).batch
+  }))
+];
+const importSource = readFileSync("tests/host/Import-SelfTest.jsx", "utf8"),
+  importMarker = "/* @IMPORT_PLANS@ */ []";
+if (importSource.split(importMarker).length !== 2)
+  throw new Error("Expected one Import fixture marker.");
+writeFileSync(
+  ".local/stage-2/CompiledImport-SelfTest.jsx",
+  importSource.replace(importMarker, () => JSON.stringify(importFixtures)),
   "utf8"
 );
 process.stdout.write(

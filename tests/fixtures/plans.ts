@@ -1642,3 +1642,68 @@ export function textAnimatorPlans(context: PlanContext): Record<string, EditPlan
     ])
   };
 }
+// Stage 17 item 12 (D34): importFile, placeItem, replaceSource, replaceFootage.
+export function importPlans(
+  pCtx: ProjectContext,
+  cCtx: PlanContext
+): { project: Record<string, EditPlan>; comp: Record<string, EditPlan> } {
+  return {
+    project: {
+      importAndPlace: projectPlan(pCtx, [
+        { op: "importFile", ref: "still", file: "C:\\temp\\fixture_a.png" },
+        { op: "importFile", ref: "audio", file: "C:\\temp\\fixture_tone.wav" },
+        {
+          op: "importFile",
+          ref: "seq",
+          file: "C:\\temp\\fixture_seq_001.png",
+          sequence: true,
+          frameRate: 24
+        },
+        {
+          op: "placeItem",
+          ref: "lStill",
+          comp: { id: cCtx.comp.id },
+          item: { ref: "still" },
+          name: "Placed Still",
+          position: [640, 360],
+          startFrame: 0
+        },
+        {
+          op: "placeItem",
+          ref: "lAudio",
+          comp: { id: cCtx.comp.id },
+          item: { ref: "audio" },
+          name: "Placed Audio",
+          startFrame: 5
+        }
+      ]),
+      importSvg: projectPlan(pCtx, [
+        { op: "importFile", ref: "vec", file: "C:\\temp\\fixture_icon.svg" }
+      ]),
+      replaceFootageFile: projectPlan(pCtx, [
+        { op: "replaceFootage", item: { id: 500 }, file: "C:\\temp\\fixture_b.png" }
+      ]),
+      replaceFootageSeq: projectPlan(pCtx, [
+        {
+          op: "replaceFootage",
+          item: { id: 500 },
+          file: "C:\\temp\\fixture_seq_001.png",
+          sequence: true
+        }
+      ])
+    },
+    comp: {
+      placeAndSwap: editPlan(cCtx, [
+        {
+          op: "placeItem",
+          ref: "clip",
+          item: { id: 500 },
+          name: "Swap Clip",
+          position: [400, 300],
+          startFrame: 2
+        },
+        { op: "replaceSource", layer: { ref: "clip" }, item: { id: 501 } }
+      ])
+    }
+  };
+}

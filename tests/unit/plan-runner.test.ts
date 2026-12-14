@@ -148,6 +148,10 @@ test("fixture preparation uses the real compiler and writes only ignored trusted
       "tests/host/DashKeys-SelfTest.jsx",
       resolve(directory, "tests/host/DashKeys-SelfTest.jsx")
     );
+    await cp(
+      "tests/host/Import-SelfTest.jsx",
+      resolve(directory, "tests/host/Import-SelfTest.jsx")
+    );
     await mkdir(resolve(directory, "dist/ae-panel/jsx"), { recursive: true });
     await writeFile(resolve(directory, "dist/ae-panel/jsx/host.jsx"), hostSource());
     await build({
@@ -368,6 +372,16 @@ test("fixture preparation uses the real compiler and writes only ignored trusted
     assert.match(dashKeys, /"ADBE Vector Stroke Dashes"/);
     assert.match(dashKeys, /"ADBE Vector Stroke Offset"/);
     assert.match(dashKeys, /keyBudget = 60,/);
+    const importHarness = await readFile(
+      resolve(directory, ".local/stage-2/CompiledImport-SelfTest.jsx"),
+      "utf8"
+    );
+    assert.ok(!importHarness.includes("/* @IMPORT_PLANS@ */ []"));
+    assert.match(importHarness, /"name":"importAndPlace"/);
+    assert.match(importHarness, /"op":"importFile"/);
+    assert.match(importHarness, /"op":"placeItem"/);
+    assert.match(importHarness, /"op":"replaceSource"/);
+    assert.match(importHarness, /"op":"replaceFootage"/);
     const projectHousekeeping = await readFile(
       resolve(directory, ".local/stage-2/CompiledProjectHousekeeping-SelfTest.jsx"),
       "utf8"

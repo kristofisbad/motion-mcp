@@ -54,6 +54,33 @@ function shapeModifierTypes(
   return types;
 }
 export const TEXT_DOCUMENT_PATH = ["ADBE Text Properties", "ADBE Text Document"] as const;
+// Stage 17 item 12 (D34): the import extension whitelist, one list per class.
+export const IMPORT_FILE_EXTENSIONS = {
+  video: ["mp4", "mov", "m4v", "avi", "webm", "mxf"],
+  audio: ["wav", "mp3", "aac", "m4a", "aif", "aiff"],
+  image: ["png", "jpg", "jpeg", "tif", "tiff", "exr", "psd", "tga", "bmp", "gif"],
+  vector: ["ai", "eps", "pdf", "svg"]
+} as const;
+
+// One alternation branch per whitelisted extension with every letter in a
+// character class, so the pattern matches any case without a regex flag.
+function caseInsensitiveExtension(ext: string): string {
+  return ext
+    .split("")
+    .map((ch) => (ch >= "a" && ch <= "z" ? "[" + ch.toUpperCase() + ch + "]" : ch))
+    .join("");
+}
+function importFilePathPattern(): string {
+  const all = (Object.values(IMPORT_FILE_EXTENSIONS) as readonly (readonly string[])[])
+    .flat()
+    .sort((a, b) => b.length - a.length);
+  return (
+    '^[A-Za-z]:\\\\(?:[^<>:"/\\\\|?*\\u0000-\\u001f]+\\\\)*[^<>:"/\\\\|?*\\u0000-\\u001f]+\\.(?:' +
+    all.map(caseInsensitiveExtension).join("|") +
+    ")$"
+  );
+}
+
 export const BATCH_CONTRACT = {
   textDocumentPath: TEXT_DOCUMENT_PATH,
   limits: {
@@ -197,7 +224,8 @@ export const BATCH_CONTRACT = {
     createSolid: "footage",
     createImage: "footage",
     createAdjustment: "footage",
-    placeComp: "precomp"
+    placeComp: "precomp",
+    placeItem: "footage"
   },
   // Stage 9b-4: plan blend mode name -> native BlendingMode enum key (AE's own
   // spelling, including SILHOUETE_ALPHA). The host refuses a key AE lacks.
@@ -304,6 +332,23 @@ export const BATCH_CONTRACT = {
       '^[A-Za-z]:\\\\(?:[^<>:"/\\\\|?*\\u0000-\\u001f]+\\\\)*[^<>:"/\\\\|?*\\u0000-\\u001f]+\\.(?:png|jpe?g)$',
     maxLength: 260,
     maxBytes: 50 * 1024 * 1024
+  },
+  // Stage 17 item 12 (D34): general footage/comp import and footage replacement.
+  // Same absolute local drive path rules as createImage (no UNC, device paths,
+  // or "."/".." segments); extension whitelist covers video, audio, still/sequence
+  // images and vectors. The extension alternation is written with character
+  // classes so the JSON schema pattern itself accepts any case (.MP4, .MOV):
+  // schema patterns carry no case-insensitive flag.
+  importFile: {
+    pattern: importFilePathPattern(),
+    maxLength: 260,
+    maxBytes: 4 * 1024 * 1024 * 1024,
+    extensions: IMPORT_FILE_EXTENSIONS,
+    layeredExtensions: ["psd", "ai"],
+    asValues: ["footage", "comp", "compCroppedLayers"],
+    frameRateMin: 1,
+    frameRateMax: 120,
+    maxImportsPerPlan: 50
   },
   // AI-written expressions (D15): off unless the owner enables them in the
   // server settings; the host enforces the text guards and engine regardless.
@@ -995,7 +1040,27 @@ export const BATCH_CONTRACT = {
     // Stage 17 item 10 (D30): time remapping, freeze frame and stretch.
     setTimeRemap: { layer: "layer", enabled: "boolean", keys: "timeRemapKeys" },
     freezeFrame: { layer: "layer", frame: "frame" },
-    setTimeStretch: { layer: "layer", percent: "timeStretch" }
+    setTimeStretch: { layer: "layer", percent: "timeStretch" },
+    // Stage 17 item 12 (D34): import and assets.
+    importFile: {
+      ref: "ref",
+      file: "importFile",
+      as: "importAs",
+      sequence: "boolean",
+      frameRate: "importFrameRate",
+      folder: "optionalFolderTarget"
+    },
+    placeItem: {
+      ref: "ref",
+      item: "projectItem",
+      comp: "optionalProjectItem",
+      name: "optionalName",
+      position: "optionalPosition",
+      startFrame: "frame",
+      above: "optionalLayer"
+    },
+    replaceSource: { layer: "layer", item: "projectItemId" },
+    replaceFootage: { item: "projectItem", file: "importFile", sequence: "boolean" }
   },
   projectOperations: [
     "createComp",
@@ -1005,7 +1070,10 @@ export const BATCH_CONTRACT = {
     "copyAnimation",
     "copyEffects",
     "recolor",
-    "createImage"
+    "createImage",
+    "importFile",
+    "placeItem",
+    "replaceFootage"
   ],
   recolorLimits: {
     maxPairs: 32,
@@ -1790,7 +1858,31 @@ export type BatchOperation =
     }
   | { op: "createFolder"; ref: string; name: string; parent: FolderTarget }
   | { op: "moveItems"; items: ProjectItemTarget[]; to: FolderTarget }
-  | { op: "renameItem"; item: ProjectItemTarget; name: string };
+  | { op: "renameItem"; item: ProjectItemTarget; name: string }
+  | {
+      op: "importFile";
+      ref: string;
+      file: string;
+      as: ImportAs;
+      sequence: boolean;
+      frameRate: number | null;
+      folder: FolderTarget | null;
+    }
+  | {
+      op: "placeItem";
+      ref: string;
+      item: ProjectItemTarget;
+      comp: ProjectItemTarget | null;
+      name: string | null;
+      position: Pair | null;
+      startFrame: number;
+      above: LayerTarget | null;
+    }
+  | { op: "replaceSource"; layer: LayerTarget; item: { id: number } }
+  | { op: "replaceFootage"; item: ProjectItemTarget; file: string; sequence: boolean };
+export type ImportAs = (typeof BATCH_CONTRACT.importFile.asValues)[number];
+export type FootageKind =
+  "video" | "audio" | "still" | "sequence" | "vector" | "missing" | "placeholder";
 export type AlignTarget = (typeof BATCH_CONTRACT.layout.alignTargets)[number];
 export type AlignX = (typeof BATCH_CONTRACT.layout.alignX)[number];
 export type AlignY = (typeof BATCH_CONTRACT.layout.alignY)[number];
@@ -1975,6 +2067,36 @@ export function imageFile(value: unknown): value is string {
     new RegExp(BATCH_CONTRACT.imageFile.pattern, "i").test(value) &&
     !value.split("\\").some((part) => part === ".." || part === ".")
   );
+}
+export function importFilePath(value: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    value.length <= BATCH_CONTRACT.importFile.maxLength &&
+    new RegExp(BATCH_CONTRACT.importFile.pattern, "i").test(value) &&
+    !value.split("\\").some((part) => part === ".." || part === ".")
+  );
+}
+export function importFileExtension(filePath: string): string {
+  const dot = filePath.lastIndexOf(".");
+  return dot >= 0 ? filePath.slice(dot + 1).toLowerCase() : "";
+}
+// The whitelist class of an extension ("" when not whitelisted).
+export function importExtensionClass(ext: string): "video" | "audio" | "image" | "vector" | "" {
+  const lower = ext.toLowerCase();
+  for (const klass of ["video", "audio", "image", "vector"] as const)
+    if ((IMPORT_FILE_EXTENSIONS[klass] as readonly string[]).includes(lower)) return klass;
+  return "";
+}
+// D34 review: replaceFootage refuses a kind change — a video item may not be
+// replaced by an audio-only file or vice versa, and a still/sequence image may
+// not be replaced by a video.
+export function footageKindChangeRefused(currentExt: string, newExt: string): boolean {
+  const before = importExtensionClass(currentExt);
+  const after = importExtensionClass(newExt);
+  if (before === "video" && after === "audio") return true;
+  if (before === "audio" && after === "video") return true;
+  if (before === "image" && after === "video") return true;
+  return false;
 }
 function field(value: unknown, kind: string): boolean {
   switch (kind) {
@@ -2234,6 +2356,30 @@ function field(value: unknown, kind: string): boolean {
       return typeof value === "string" && own(BATCH_CONTRACT.autoOrient, value);
     case "imageFile":
       return imageFile(value);
+    case "importFile":
+      return importFilePath(value);
+    case "importAs":
+      return (
+        typeof value === "string" &&
+        (BATCH_CONTRACT.importFile.asValues as readonly string[]).includes(value)
+      );
+    case "importFrameRate":
+      return (
+        value === null ||
+        number(
+          value,
+          BATCH_CONTRACT.importFile.frameRateMin,
+          BATCH_CONTRACT.importFile.frameRateMax
+        )
+      );
+    case "optionalFolderTarget":
+      return value === null || field(value, "folderTarget");
+    case "optionalProjectItem":
+      return value === null || field(value, "projectItem");
+    case "optionalPosition":
+      return value === null || field(value, "pair");
+    case "projectItemId":
+      return record(value) && exact(value, ["id"]) && integer(value.id, 1);
     case "fitSize":
       return (
         vector(value, 2, 0, 32000) &&
@@ -3124,16 +3270,47 @@ export function batchProblem(
   // Mask ref -> owning layer identity; mask refs have their own namespace.
   const maskRefs = new Map<string, string>();
   // Project item refs created in this batch (comps and folders) and simulated parent keys.
-  const itemRefKinds = new Map<string, "comp" | "folder">();
+  const itemRefKinds = new Map<string, "comp" | "folder" | "footage">();
   const folderParents = new Map<string, string>();
   const projectItemKey = (target: ProjectItemTarget): string =>
     "id" in target ? "id:" + target.id : "ref:" + target.ref;
   const folderTargetKey = (target: FolderTarget): string =>
     "root" in target ? "root" : projectItemKey(target);
+  // D34 review: simulated contains-edges (contained comp key -> container comp
+  // key) for comp placements made inside this batch, so a cycle created by the
+  // plan itself is refused here instead of failing mid-execution in AE.
+  const compContains = new Map<string, string>();
+  const importRefExt = new Map<string, string>();
+  const wouldCycle = (containerKey: string, containedKey: string): boolean => {
+    let cursor: string | undefined = containerKey;
+    let depth = 0;
+    while (cursor !== undefined && depth < 256) {
+      if (cursor === containedKey) return true;
+      cursor = compContains.get(cursor);
+      depth += 1;
+    }
+    return false;
+  };
+  // Record containerKey contains containedKey, refusing a same-plan cycle.
+  const addContainsEdge = (
+    containerKey: string,
+    containedKey: string,
+    index: number
+  ): AgentError | undefined => {
+    if (wouldCycle(containerKey, containedKey))
+      return problem(
+        "INVALID_VALUE",
+        "Placing this item would create a composition cycle within this plan.",
+        index
+      );
+    compContains.set(containedKey, containerKey);
+    return undefined;
+  };
   // Animator ref -> owning layer identity; animator refs have their own namespace.
   const animatorRefs = new Map<string, string>();
   let created = 0,
     createdFolders = 0,
+    importsAdded = 0,
     effectOperations = 0,
     masksAdded = 0,
     textAnimatorsAdded = 0,
@@ -3157,12 +3334,18 @@ export function batchProblem(
     if (op.op === "createComp" && batch.compId !== null)
       return problem("VALIDATION_FAILED", "Comp batches cannot create comps.", index);
     if (
-      (op.op === "createFolder" || op.op === "moveItems" || op.op === "renameItem") &&
+      (op.op === "createFolder" ||
+        op.op === "moveItems" ||
+        op.op === "renameItem" ||
+        op.op === "importFile" ||
+        op.op === "replaceFootage") &&
       batch.compId !== null
     )
       return problem(
         "VALIDATION_FAILED",
-        "Project housekeeping operations require a project-targeted plan ({project: true, expectRevision}).",
+        op.op === "importFile" || op.op === "replaceFootage"
+          ? op.op + " requires a project-targeted plan ({project: true, expectRevision})."
+          : "Project housekeeping operations require a project-targeted plan ({project: true, expectRevision}).",
         index
       );
     if (
@@ -3171,7 +3354,7 @@ export function batchProblem(
     )
       return problem(
         "VALIDATION_FAILED",
-        "Project-scoped batches contain only createComp, createFolder, moveItems, renameItem, copyAnimation, copyEffects, recolor or createImage (with like).",
+        "Project-scoped batches contain only createComp, createFolder, moveItems, renameItem, importFile, placeItem, replaceFootage, copyAnimation, copyEffects, recolor or createImage (with like).",
         index
       );
     const optionalFields =
@@ -3351,6 +3534,97 @@ export function batchProblem(
         const above = op.above as LayerTarget | null;
         if (above !== null && "ref" in above && !refs.has(above.ref))
           return problem("VALIDATION_FAILED", "Layer reference must be created before use.", index);
+        if (batch.compId !== null && (op.comp as number) !== batch.compId) {
+          const edgeProblem = addContainsEdge(
+            "id:" + batch.compId,
+            "id:" + (op.comp as number),
+            index
+          );
+          if (edgeProblem) return edgeProblem;
+        }
+      }
+      if (op.op === "placeItem") {
+        const item = op.item as ProjectItemTarget;
+        const targetComp = op.comp as ProjectItemTarget | null;
+        const above = op.above as LayerTarget | null;
+        if (batch.compId === null) {
+          if (targetComp === null)
+            return problem(
+              "VALIDATION_FAILED",
+              "Project-targeted placeItem requires comp as {id} or {ref}.",
+              index
+            );
+          if (above !== null)
+            return problem(
+              "VALIDATION_FAILED",
+              "Project-targeted placeItem does not support above.",
+              index
+            );
+          if ("ref" in targetComp) {
+            if (!itemRefKinds.has(targetComp.ref))
+              return problem(
+                "VALIDATION_FAILED",
+                "Comp reference must be created before use.",
+                index
+              );
+            if (itemRefKinds.get(targetComp.ref) !== "comp")
+              return problem("INVALID_VALUE", "placeItem comp must be a composition.", index);
+          }
+          if ("ref" in item) {
+            if (!itemRefKinds.has(item.ref))
+              return problem(
+                "VALIDATION_FAILED",
+                "Item reference must be created before use.",
+                index
+              );
+            if (itemRefKinds.get(item.ref) === "folder")
+              return problem(
+                "INVALID_VALUE",
+                "placeItem item must be footage or a composition, not a folder.",
+                index
+              );
+          }
+          if (
+            ("id" in item && "id" in targetComp && item.id === targetComp.id) ||
+            ("ref" in item && "ref" in targetComp && item.ref === targetComp.ref)
+          )
+            return problem("UNSUPPORTED", "Cannot place a composition inside itself.", index);
+          // D34 review: refuse a cycle the plan itself creates (placeItem A
+          // into B, then B into A) before any mutation.
+          if (!("ref" in item) || itemRefKinds.get(item.ref) !== "footage") {
+            const edgeProblem = addContainsEdge(
+              projectItemKey(targetComp),
+              projectItemKey(item),
+              index
+            );
+            if (edgeProblem) return edgeProblem;
+          }
+        } else {
+          if (targetComp !== null) {
+            if ("ref" in targetComp || targetComp.id !== batch.compId)
+              return problem(
+                "VALIDATION_FAILED",
+                "Cross-comp placeItem requires a project-targeted plan ({project: true, expectRevision}).",
+                index
+              );
+          }
+          if ("ref" in item)
+            return problem(
+              "VALIDATION_FAILED",
+              "Item reference must be created before use.",
+              index
+            );
+          if (above !== null && "ref" in above && !refs.has(above.ref))
+            return problem(
+              "VALIDATION_FAILED",
+              "Layer reference must be created before use.",
+              index
+            );
+          if (batch.compId !== null && item.id !== batch.compId) {
+            const edgeProblem = addContainsEdge("id:" + batch.compId, "id:" + item.id, index);
+            if (edgeProblem) return edgeProblem;
+          }
+        }
       }
       if (op.op === "createImage") {
         const like = op.like as CopyLayerTarget | null;
@@ -3460,6 +3734,114 @@ export function batchProblem(
         const target = op.item as ProjectItemTarget;
         if ("ref" in target && !itemRefKinds.has(target.ref))
           return problem("VALIDATION_FAILED", "Item reference must be created before use.", index);
+        continue;
+      }
+      if (op.op === "importFile") {
+        const ext = importFileExtension(op.file as string);
+        const asMode = op.as as ImportAs;
+        const seq = op.sequence as boolean;
+        const fps = op.frameRate as number | null;
+        const folder = op.folder as FolderTarget | null;
+        if (
+          asMode !== "footage" &&
+          !(BATCH_CONTRACT.importFile.layeredExtensions as readonly string[]).includes(ext)
+        )
+          return problem(
+            "INVALID_VALUE",
+            "importFile as '" + asMode + "' is only supported for PSD and AI files.",
+            index
+          );
+        if (seq) {
+          if (asMode !== "footage")
+            return problem(
+              "INVALID_VALUE",
+              "importFile sequence cannot be combined with as '" + asMode + "'.",
+              index
+            );
+          if (!(BATCH_CONTRACT.importFile.extensions.image as readonly string[]).includes(ext))
+            return problem(
+              "INVALID_VALUE",
+              "importFile sequence is only supported for image extensions.",
+              index
+            );
+        }
+        if (fps !== null && !seq)
+          return problem(
+            "INVALID_VALUE",
+            "importFile frameRate is only allowed when sequence is true.",
+            index
+          );
+        if (folder !== null && "ref" in folder) {
+          if (!itemRefKinds.has(folder.ref))
+            return problem(
+              "VALIDATION_FAILED",
+              "Folder reference must be created before use.",
+              index
+            );
+          if (itemRefKinds.get(folder.ref) !== "folder")
+            return problem("INVALID_VALUE", "importFile folder must be a folder.", index);
+        }
+        if (refs.has(op.ref as string))
+          return problem("VALIDATION_FAILED", "Duplicate created-item reference.", index);
+        if (++importsAdded > BATCH_CONTRACT.importFile.maxImportsPerPlan)
+          return problem(
+            "LIMIT_EXCEEDED",
+            "At most " +
+              BATCH_CONTRACT.importFile.maxImportsPerPlan +
+              " files may be imported per plan.",
+            index
+          );
+        refs.add(op.ref as string);
+        itemRefKinds.set(op.ref as string, asMode === "footage" ? "footage" : "comp");
+        if (asMode === "footage") importRefExt.set(op.ref as string, ext);
+        if (folder !== null)
+          folderParents.set("ref:" + (op.ref as string), folderTargetKey(folder));
+        continue;
+      }
+      if (op.op === "replaceSource" && batch.compId !== null) {
+        // D34 review: a same-plan placement may already make the item contain
+        // the batch comp; refuse the cycle before any mutation.
+        const itemId = (op.item as { id: number }).id;
+        if (itemId !== batch.compId) {
+          const edgeProblem = addContainsEdge("id:" + batch.compId, "id:" + itemId, index);
+          if (edgeProblem) return edgeProblem;
+        }
+      }
+      if (op.op === "replaceFootage") {
+        const target = op.item as ProjectItemTarget;
+        const ext = importFileExtension(op.file as string);
+        if ("ref" in target) {
+          if (!itemRefKinds.has(target.ref))
+            return problem(
+              "VALIDATION_FAILED",
+              "Item reference must be created before use.",
+              index
+            );
+          if (itemRefKinds.get(target.ref) !== "footage")
+            return problem(
+              "UNSUPPORTED",
+              "replaceFootage requires a footage item, not a comp or folder.",
+              index
+            );
+          // D34 review: refuse a kind change against the same-plan import's
+          // extension class (video <-> audio, still -> video).
+          const importedExt = importRefExt.get(target.ref);
+          if (importedExt !== undefined && footageKindChangeRefused(importedExt, ext))
+            return problem(
+              "INVALID_VALUE",
+              "replaceFootage cannot change the footage kind (video, audio or still) of the item.",
+              index
+            );
+        }
+        if (
+          op.sequence === true &&
+          !(BATCH_CONTRACT.importFile.extensions.image as readonly string[]).includes(ext)
+        )
+          return problem(
+            "INVALID_VALUE",
+            "replaceFootage sequence is only supported for image extensions.",
+            index
+          );
         continue;
       }
       if (op.op === "addMarkers" || op.op === "removeOwnedMarkers") {

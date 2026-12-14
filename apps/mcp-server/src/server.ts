@@ -161,7 +161,13 @@ const COPY_NOTES =
   "CopyLayer = Layer | {compId, id}. CopyTo = CopyLayer[] | {comps: int[], match: string} (* wildcard).";
 const PROJECT_HOUSEKEEPING_NOTES =
   "Project targets only ({project: true, expectRevision} from ae_status/ae_list_items). Item = {id} (from ae_list_items) | {ref} (earlier createComp/createFolder). Folder = Item | {root: true}. Names 1-255 printable. No delete.";
-const PROJECT_ITEM_OPS = new Set(["createFolder", "moveItems", "renameItem"]);
+const PROJECT_ITEM_OPS = new Set([
+  "createFolder",
+  "moveItems",
+  "renameItem",
+  "importFile",
+  "replaceFootage"
+]);
 const PROJECT_ITEM_NAMES = {
   "{id: int} | {ref: string} | {root: true}": "Folder",
   "{id: int} | {ref: string}": "Item"
@@ -245,7 +251,18 @@ const OP_NOTES: Record<string, string> = {
     "Re-eases existing keys of one property in place (values/times unchanged); frames omits = every key, else only those frames (unknown frame refuses INVALID_VALUE). ease takes the full Ease vocabulary incl. custom {incoming, outgoing}.",
   setSeparateDimensions:
     "Separates/joins the layer's Position dimensions. After separating, positionX/positionY address ADBE Position_0/_1 in setProperty/setKeyframes/removeKeyframes/setKeyEase (in a later plan; inspection reports dimensionsSeparated). 3D/locked/expression-driven layers refuse.",
-  setAutoOrient: 'Sets auto-orientation: mode "off" or "alongPath" (2D layers only).'
+  setAutoOrient: 'Sets auto-orientation: mode "off" or "alongPath" (2D layers only).',
+  // Stage 17 item 12 (D34): import and assets.
+  importFile:
+    PROJECT_HOUSEKEEPING_NOTES +
+    ' Absolute Windows path with whitelisted ext (video: mp4/mov/m4v/avi/webm/mxf; audio: wav/mp3/aac/m4a/aif/aiff; image: png/jpg/jpeg/tif/tiff/exr/psd/tga/bmp/gif; vector: ai/eps/pdf/svg). as: "footage" (default) | "comp" | "compCroppedLayers" (psd/ai only). sequence: true (image exts only, mutually exclusive with comp); frameRate 1-120 (sequence only). Lands in owned "Motion MCP Assets" unless folder is set. Reports data.importedItems.',
+  placeItem:
+    "Adds an existing footage/comp item ({id}) or same-plan importFile/createComp ref ({ref}, project target only) as an owned layer. In project-targeted plans pass comp: {id}|{ref} (above unavailable). Audio-only items create an audio layer (omit position). startFrame defaults to 0.",
+  replaceSource:
+    "Replaces an existing footage/precomp layer's source (AVLayer.replaceSource(item, false)). Refuses text/shape/camera/light/null/solid/adjustment layers, locked layers and comp cycles (3D layers are allowed).",
+  replaceFootage:
+    PROJECT_HOUSEKEEPING_NOTES +
+    " Replaces a file-based FootageItem's file (or image sequence when sequence: true). Refuses solids, placeholders, comps and folders, and kind changes (video<->audio, still->video). Reports data.replacedFootage with the usedIn comp ids."
 };
 export function operationNames(expressions: boolean): string[] {
   return [...new Set(PLAN_OPERATIONS.map(opName))].filter(

@@ -66,7 +66,8 @@ import {
   type TextStylePatch,
   type TextSelectorPatch,
   type TextSelectorValue,
-  type BatchTextStyle
+  type BatchTextStyle,
+  type ImportAs
 } from "./batch";
 import { LIMITS, type AgentError } from "./index";
 import {
@@ -397,6 +398,28 @@ export type PlanOperation =
   | { op: "createFolder"; ref: string; name: string; parent?: FolderTarget }
   | { op: "moveItems"; items: ProjectItemTarget[]; to: FolderTarget }
   | { op: "renameItem"; item: ProjectItemTarget; name: string }
+  // Stage 17 item 12 (D34): import and assets.
+  | {
+      op: "importFile";
+      ref: string;
+      file: string;
+      as?: ImportAs;
+      sequence?: boolean;
+      frameRate?: number;
+      folder?: FolderTarget;
+    }
+  | {
+      op: "placeItem";
+      ref: string;
+      item: ProjectItemTarget;
+      comp?: ProjectItemTarget;
+      name?: string;
+      position?: Pair;
+      startFrame?: number;
+      above?: LayerTarget;
+    }
+  | { op: "replaceSource"; layer: LayerTarget; item: { id: number } }
+  | { op: "replaceFootage"; item: ProjectItemTarget; file: string; sequence?: boolean }
   // Comp-target plans only (D24): patch the plan's target comp settings.
   | { op: "setCompSettings"; patch: CompPatch }
   // Moves all attributes of the listed layers into a new comp. Their native IDs
@@ -1290,6 +1313,35 @@ export function planOperations(
         parent: op.parent ?? { root: true }
       };
     if (op.op === "moveItems" || op.op === "renameItem") return { ...op };
+    if (op.op === "importFile")
+      return {
+        op: "importFile",
+        ref: op.ref,
+        file: op.file,
+        as: op.as ?? "footage",
+        sequence: op.sequence ?? false,
+        frameRate: op.frameRate ?? null,
+        folder: op.folder ?? null
+      };
+    if (op.op === "placeItem")
+      return {
+        op: "placeItem",
+        ref: op.ref,
+        item: op.item,
+        comp: op.comp ?? null,
+        name: op.name ?? null,
+        position: op.position ?? null,
+        startFrame: op.startFrame ?? 0,
+        above: op.above ?? null
+      };
+    if (op.op === "replaceSource") return { op: "replaceSource", layer: op.layer, item: op.item };
+    if (op.op === "replaceFootage")
+      return {
+        op: "replaceFootage",
+        item: op.item,
+        file: op.file,
+        sequence: op.sequence ?? false
+      };
     if (op.op === "setCompSettings") {
       const patch = op.patch;
       return {
@@ -1737,7 +1789,12 @@ export function planProblem(
       removeTextAnimator: ["layer", "animator"],
       setTextAnimatorSelector: ["layer", "animator", "patch"],
       setTextKeys: ["layer", "keys"],
-      setTextRangeStyle: ["layer", "start", "length", "style"]
+      setTextRangeStyle: ["layer", "start", "length", "style"],
+      // Stage 17 item 12 (D34): import and assets.
+      importFile: ["ref", "file"],
+      placeItem: ["ref", "item"],
+      replaceSource: ["layer", "item"],
+      replaceFootage: ["item", "file"]
     };
     if (op.op === "createShape") {
       if (typeof op.shape !== "string" || !own(BATCH_CONTRACT.shapeFields, op.shape))
@@ -1831,7 +1888,24 @@ export function planProblem(
                                                                 ? ["keys"]
                                                                 : op.op === "sequenceLayers"
                                                                   ? ["overlapFrames", "startFrame"]
-                                                                  : ["name"];
+                                                                  : op.op === "importFile"
+                                                                    ? [
+                                                                        "as",
+                                                                        "sequence",
+                                                                        "frameRate",
+                                                                        "folder"
+                                                                      ]
+                                                                    : op.op === "placeItem"
+                                                                      ? [
+                                                                          "comp",
+                                                                          "name",
+                                                                          "position",
+                                                                          "startFrame",
+                                                                          "above"
+                                                                        ]
+                                                                      : op.op === "replaceFootage"
+                                                                        ? ["sequence"]
+                                                                        : ["name"];
     if (
       !own(fields, op.op) ||
       !exact(
@@ -1860,7 +1934,9 @@ export function planProblem(
           op.op === "setKeyframes" ||
           op.op === "setKeyEase" ||
           op.op === "setTimeRemap" ||
-          op.op === "sequenceLayers"
+          op.op === "sequenceLayers" ||
+          op.op === "importFile" ||
+          op.op === "replaceFootage"
           ? optional
           : []
       )
@@ -1929,6 +2005,7 @@ export function planProblem(
       op.op !== "createImage" &&
       op.op !== "createAdjustment" &&
       op.op !== "placeComp" &&
+      op.op !== "placeItem" &&
       (typeof color !== "string" || !/^#[0-9a-fA-F]{6}$/.test(color))
     )
       return issue("INVALID_VALUE", "Colors must be #RRGGBB.", index);
@@ -4341,6 +4418,58 @@ const operationSchemas = [
       maximum: BATCH_CONTRACT.timeOps.stretchMax
     }
   }),
+  // Stage 17 item 12 (D34): import and assets.
+  objectSchema(
+    {
+      op: { const: "importFile" },
+      ref: refSchema,
+      file: {
+        type: "string",
+        maxLength: BATCH_CONTRACT.importFile.maxLength,
+        pattern: BATCH_CONTRACT.importFile.pattern
+      },
+      as: { type: "string", enum: [...BATCH_CONTRACT.importFile.asValues] },
+      sequence: { type: "boolean" },
+      frameRate: {
+        type: "number",
+        minimum: BATCH_CONTRACT.importFile.frameRateMin,
+        maximum: BATCH_CONTRACT.importFile.frameRateMax
+      },
+      folder: folderTargetSchema
+    },
+    ["as", "sequence", "frameRate", "folder"]
+  ),
+  objectSchema(
+    {
+      op: { const: "placeItem" },
+      ref: refSchema,
+      item: targetSchema,
+      comp: targetSchema,
+      name: nameSchema,
+      position: vectorSchema(2, -100000, 100000),
+      startFrame: { type: "integer", minimum: 0, maximum: Number.MAX_SAFE_INTEGER },
+      above: targetSchema
+    },
+    ["comp", "name", "position", "startFrame", "above"]
+  ),
+  objectSchema({
+    op: { const: "replaceSource" },
+    layer: targetSchema,
+    item: targetSchema.oneOf[0]
+  }),
+  objectSchema(
+    {
+      op: { const: "replaceFootage" },
+      item: targetSchema,
+      file: {
+        type: "string",
+        maxLength: BATCH_CONTRACT.importFile.maxLength,
+        pattern: BATCH_CONTRACT.importFile.pattern
+      },
+      sequence: { type: "boolean" }
+    },
+    ["sequence"]
+  ),
   objectSchema({
     op: { const: "stagger" },
     layers: {
@@ -4459,6 +4588,10 @@ export const DETAIL_OPERATIONS = [
   "setTimeRemap",
   "freezeFrame",
   "setTimeStretch",
-  "sequenceLayers"
+  "sequenceLayers",
+  "importFile",
+  "placeItem",
+  "replaceSource",
+  "replaceFootage"
 ] as const;
 export type DetailOperation = (typeof DETAIL_OPERATIONS)[number];

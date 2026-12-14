@@ -1916,6 +1916,33 @@
     if (item instanceof FootageItem && item.mainSource instanceof SolidSource) return "solid";
     return "footage";
   }
+  // Classify a non-solid FootageItem into video, audio, still, sequence,
+  // vector, missing or placeholder. Missing files and placeholders classify
+  // from the source itself; an animated GIF is video; audio-only items are
+  // audio regardless of extension.
+  function footageKindOf(item) {
+    var src = item.mainSource,
+      ext = "",
+      name,
+      dot;
+    if (typeof PlaceholderSource !== "undefined" && src instanceof PlaceholderSource)
+      return "placeholder";
+    if (item.footageMissing === true) return "missing";
+    if (!src || !src.file || !src.file.exists) return "missing";
+    if (!item.hasVideo && item.hasAudio) return "audio";
+    if (typeof src.file.name === "string") {
+      name = src.file.name;
+      dot = name.lastIndexOf(".");
+      if (dot >= 0) ext = name.substr(dot + 1).toLowerCase();
+    }
+    if (src.isStill) {
+      if (listed(contract.batch.importFile.extensions.vector, ext)) return "vector";
+      return "still";
+    }
+    if (ext === "gif") return "video";
+    if (listed(contract.batch.importFile.extensions.image, ext)) return "sequence";
+    return "video";
+  }
   // Read-only project item inventory in project order (comps, footage, folders, solids).
   function listItems(params) {
     var p = project(),
@@ -1933,7 +1960,8 @@
       i,
       item,
       itemType,
-      parentId;
+      parentId,
+      entry;
     if (filterFolder !== null) {
       folderObj = findProjectItem(filterFolder);
       if (!folderObj) fail("COMP_NOT_FOUND", "Folder " + filterFolder + " does not exist.");
@@ -1950,13 +1978,48 @@
       parentId = item.parentFolder ? item.parentFolder.id : rootId;
       if (filterType !== null && itemType !== filterType) continue;
       if (filterFolder !== null && parentId !== filterFolder) continue;
-      if (total >= offset && items.length < limit)
-        items[items.length] = {
+      if (total >= offset && items.length < limit) {
+        entry = {
           id: item.id,
           name: item.name,
           type: itemType,
           folderId: parentId
         };
+        if (itemType === "footage") {
+          entry.footageKind = footageKindOf(item);
+          if (entry.footageKind === "audio") {
+            // Audio-only items have no comp-relative rate of their own:
+            // durationFrames uses the comp-independent rate 1/frameDuration
+            // only when frameDuration > 0, otherwise report durationSeconds
+            // and a null frameRate.
+            if (typeof item.frameDuration === "number" && item.frameDuration > 0) {
+              entry.durationFrames =
+                typeof item.duration === "number"
+                  ? Math.round(item.duration / item.frameDuration)
+                  : 0;
+              entry.frameRate = 1 / item.frameDuration;
+            } else {
+              entry.durationFrames = null;
+              entry.durationSeconds = typeof item.duration === "number" ? item.duration : 0;
+              entry.frameRate = null;
+            }
+          } else {
+            entry.durationFrames =
+              typeof item.frameDuration === "number" &&
+              item.frameDuration > 0 &&
+              typeof item.duration === "number" &&
+              item.duration > 0
+                ? Math.round(item.duration / item.frameDuration)
+                : 0;
+            entry.frameRate = typeof item.frameRate === "number" ? item.frameRate : 0;
+          }
+          entry.hasVideo = Boolean(item.hasVideo);
+          entry.hasAudio = Boolean(item.hasAudio);
+          entry.width = typeof item.width === "number" ? item.width : 0;
+          entry.height = typeof item.height === "number" ? item.height : 0;
+        }
+        items[items.length] = entry;
+      }
       total += 1;
     }
     return {
