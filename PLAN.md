@@ -463,7 +463,8 @@ Node is the approach Surehand (ConformLabs, MIT) ships.
       "Instructions", and `/instructions` open a text box whose text is
       added to every chat after the built-in prompt; stored per user in the
       user data folder (never shipped, never the owner's). Built-in safety
-      rules win over user text. Mock-up first.
+      rules win over user text. Mock-up approved 2026-12-14 (fourth row
+      showing On/Off, text box with Clear and Save).
 - [ ] Per-model thinking levels: the Thinking page and `/thinking` show only
       the levels the current model takes (provider model metadata where it
       exists, a built-in table of known model families, else try once and
@@ -536,6 +537,13 @@ The only open item is the owner's decision: continue (with a new stage plan
 that includes the measurement tool), park, or drop.
 
 ### Backlog (fix when a stage touches the area)
+
+- Bridge startup probe sends the pairing token to whatever already holds port
+  38422 (`ensureBridge` in `apps/ae-panel/src/bridge/embedded.ts`): a local
+  program squatting the port before AE starts would receive it. Use a
+  challenge that proves the server knows the token without sending it, or
+  report the taken port. (Found in the Stage 19 MCP HTTP review; the new
+  HTTP endpoint already refuses to probe.)
 
 - Scene text estimates run about 25% large; `createText` positions the
   baseline, so "centered" text needs an anchor from the inspected `sourceRect`.
