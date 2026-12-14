@@ -23,7 +23,6 @@ test("parseKeyFile handles legacy plain Anthropic key", () => {
   assert.equal(cfg.key, FAKE_ANTHROPIC_KEY);
   assert.equal(cfg.model, null);
   assert.equal(cfg.images, true);
-  assert.equal(cfg.effort, true);
 });
 
 test("parseKeyFile parses JSON per provider and ignores stored baseUrl for known providers", () => {
@@ -41,7 +40,6 @@ test("parseKeyFile parses JSON per provider and ignores stored baseUrl for known
   assert.equal(mistral.baseUrl, PROVIDERS.mistral.baseUrl);
   assert.equal(mistral.model, "mistral-large-latest");
   assert.equal(mistral.images, true);
-  assert.equal(mistral.effort, false);
 
   const ollama = parseKeyFile(
     JSON.stringify({

@@ -4,6 +4,13 @@
 // from ae_render_frame and ae_compare_frames.
 import type * as RunnerModule from "../agent/runner";
 import type { AgentEvent } from "../agent/runner";
+import {
+  ALL_THINKING_LEVELS,
+  THINKING_LABELS,
+  thinkingLevelsForModel,
+  type ModelCaps,
+  type ThinkingLevel
+} from "../agent/thinking";
 import { icon, type IconName } from "./icons";
 
 export interface CompEntry {
@@ -98,14 +105,13 @@ const MODELS: [string, string][] = [
 // From this conversation size on, every message costs noticeably more.
 const LONG_CHAT_TOKENS = 40000;
 const MAX_IMAGE_BYTES = 50 * 1024 * 1024;
-// [id, name, short name on the segmented row]
-const EFFORTS: [string, string, string][] = [
-  ["low", "Low", "Low"],
-  ["medium", "Medium", "Med"],
-  ["high", "High", "High"],
-  ["xhigh", "Extra high", "XHigh"],
-  ["max", "Max", "Max"]
-];
+// [id, name]
+const EFFORTS: [ThinkingLevel, string][] = ALL_THINKING_LEVELS.map((id) => [
+  id,
+  THINKING_LABELS[id]
+]);
+const FIXED_KEY_MASK = "••••••••••••••••••••";
+const MAX_INSTRUCTIONS_CHARS = 4000;
 const BACKENDS: [string, string][] = [
   ["subscription", "Subscription"],
   ["api", "API key"]
@@ -212,12 +218,19 @@ export function startChat(
 
   // ---- Menus: one open at a time; Escape and outside clicks close it.
   let open: { button: Item; panel: Item } | null = null;
+  let slashOpen = false;
+  let slashIndex = 0;
+  let slashActions: { node: Item; run: () => void }[] = [];
   function closeMenu(): void {
     if (!open) return;
     open.panel.hidden = true;
+    open.panel.classList.remove("compact");
     open.button.setAttribute("aria-expanded", "false");
     open.button.classList.remove("strong");
     open = null;
+    slashOpen = false;
+    slashIndex = 0;
+    slashActions = [];
   }
   function item(iconName: IconName | null, label: string, hint = ""): Item {
     const button = make("button", "item") as HTMLButtonElement;
@@ -228,16 +241,51 @@ export function startChat(
     if (hint) button.appendChild(make("span", "hint", hint));
     return button;
   }
-  function openMenu(button: Item, panel: Item, fill: (panel: Item) => void, strong = true): void {
+  function drillRow(label: string, value: string, disabled = false): Item {
+    const button = item(null, label, value) as HTMLButtonElement;
+    button.insertAdjacentHTML("beforeend", icon("caret"));
+    button.classList.add("drill");
+    button.disabled = disabled;
+    return button;
+  }
+  function backRow(title: string, onBack: () => void, rightText = ""): Item {
+    const top = make("div", "menu-row");
+    const back = withIcon(make("button", "pill icon-only back"), "caret") as HTMLButtonElement;
+    back.type = "button";
+    back.setAttribute("aria-label", "Back");
+    back.addEventListener("click", (event) => {
+      event.stopPropagation();
+      onBack();
+    });
+    top.appendChild(back);
+    top.appendChild(make("span", "menu-title", title));
+    if (rightText) {
+      top.appendChild(make("span", "spacer"));
+      top.appendChild(make("span", "hint", rightText));
+    }
+    return top;
+  }
+  function openMenu(
+    button: Item,
+    panel: Item,
+    fill: (panel: Item) => void,
+    strong = true,
+    replace = false
+  ): void {
     const same = open?.button === button;
     closeMenu();
-    if (same) return;
+    if (same && !replace) return;
     panel.replaceChildren();
     fill(panel);
     panel.hidden = false;
     button.setAttribute("aria-expanded", "true");
     if (strong) button.classList.add("strong");
     open = { button, panel };
+  }
+  function openSubmenu(panel: Item, fill: (panel: Item) => void): void {
+    panel.replaceChildren();
+    panel.classList.add("compact");
+    fill(panel);
   }
   function choose(panel: Item, node: Item, action: () => void): void {
     node.addEventListener("click", (event) => {
@@ -337,50 +385,459 @@ export function startChat(
       panel.appendChild(info);
     }
   }
+  function readKeyStatusSafe(): RunnerModule.KeyStatus {
+    if (runner?.readKeyStatus) return runner.readKeyStatus();
+    return {
+      hasKey: true,
+      provider: (modelList?.provider as RunnerModule.ProviderId | null) ?? null,
+      label: modelList?.label ?? null,
+      baseUrl: null,
+      model: modelList?.defaultModel ?? null
+    };
+  }
+  function readInstructionsSafe(): string {
+    return runner?.readInstructions ? runner.readInstructions() : "";
+  }
+  function saveInstructionsSafe(text: string): string {
+    return runner?.saveInstructions ? runner.saveInstructions(text) : "";
+  }
+  function readModelCapsSafe(): ModelCaps {
+    return runner?.getModelCaps ? runner.getModelCaps() : {};
+  }
+  function currentProvider(): string | null {
+    const backend = agent?.backend ?? "subscription";
+    if (backend !== "api") return "subscription";
+    return modelList?.provider ?? readKeyStatusSafe().provider ?? "anthropic";
+  }
+  function currentThinkingLevels(): readonly ThinkingLevel[] {
+    const backend = agent?.backend ?? "subscription";
+    const provider = currentProvider();
+    const model = agent?.model ?? reported;
+    if (backend === "api" && !readKeyStatusSafe().hasKey) return [];
+    return thinkingLevelsForModel(provider, model, readModelCapsSafe());
+  }
+  function modelDisplayName(): string {
+    const backend = agent?.backend ?? "subscription";
+    if (backend === "api" && !readKeyStatusSafe().hasKey) return "No key";
+    const model = agent?.model ?? reported;
+    const known = MODELS.find(([id]) => model !== null && model.startsWith(id));
+    return known
+      ? known[1].split(" ")[0]!
+      : model === null
+        ? "Default"
+        : backend === "api"
+          ? shortModelId(model)
+          : model;
+  }
+  function providerLabel(id: string | null): string {
+    const map = runner?.PROVIDERS;
+    if (id && map && id in map) return map[id as RunnerModule.ProviderId].label;
+    return "Mistral";
+  }
+  function providerListEntries(): [
+    RunnerModule.ProviderId,
+    { label: string; baseUrl: string | null; keyOptional: boolean }
+  ][] {
+    const map = runner?.PROVIDERS;
+    if (map) {
+      return Object.entries(map) as [
+        RunnerModule.ProviderId,
+        { label: string; baseUrl: string | null; keyOptional: boolean }
+      ][];
+    }
+    return [
+      ["mistral", { label: "Mistral", baseUrl: "https://api.mistral.ai/v1", keyOptional: false }]
+    ];
+  }
+  function openProvidersPage(
+    panel: Item,
+    current: RunnerModule.ProviderId,
+    onPick: (id: RunnerModule.ProviderId) => void
+  ): void {
+    panel.replaceChildren();
+    panel.classList.add("compact");
+    for (const [id, preset] of providerListEntries()) {
+      const node = item(null, preset.label);
+      if (id === current) node.classList.add("on");
+      node.addEventListener("click", (event) => {
+        event.stopPropagation();
+        onPick(id);
+      });
+      panel.appendChild(node);
+    }
+  }
+  function buildKeyForm(
+    container: Item,
+    opts: {
+      initialProvider: RunnerModule.ProviderId;
+      initialUrl: string;
+      hasSavedKey: boolean;
+      canRemove: boolean;
+      onOpenProviders: (
+        current: RunnerModule.ProviderId,
+        onPick: (id: RunnerModule.ProviderId) => void
+      ) => void;
+      onSaved: () => void;
+      onRemoved?: () => void;
+    }
+  ): void {
+    let selectedProvider = opts.initialProvider;
+    let draftUrl = opts.initialUrl;
+    let keyEdited = false;
+    let draftKey = "";
+    let errorText = "";
+    let saving = false;
+    let confirmingRemove = false;
+
+    const render = (): void => {
+      container.replaceChildren();
+      const savedForThisProvider =
+        opts.hasSavedKey && readKeyStatusSafe().provider === selectedProvider;
+      const provBtn = item(null, providerLabel(selectedProvider)) as HTMLButtonElement;
+      provBtn.classList.add("select-btn");
+      provBtn.insertAdjacentHTML("beforeend", icon("caret"));
+      provBtn.disabled = saving;
+      provBtn.addEventListener("click", (event) => {
+        event.stopPropagation();
+        opts.onOpenProviders(selectedProvider, (chosen) => {
+          if (chosen !== selectedProvider) {
+            selectedProvider = chosen;
+            draftUrl = chosen === "custom" ? opts.initialUrl : "";
+            keyEdited = false;
+            draftKey = "";
+            errorText = "";
+          }
+          render();
+        });
+      });
+      container.appendChild(provBtn);
+
+      let urlInput: HTMLInputElement | null = null;
+      if (selectedProvider === "custom") {
+        urlInput = make("input", "field") as HTMLInputElement;
+        urlInput.type = "text";
+        urlInput.placeholder = "Server URL";
+        urlInput.value = draftUrl;
+        urlInput.disabled = saving;
+        urlInput.addEventListener("input", () => {
+          draftUrl = urlInput!.value;
+        });
+        container.appendChild(urlInput);
+      }
+
+      const keyInput = make("input", "field") as HTMLInputElement;
+      keyInput.type = "password";
+      keyInput.autocomplete = "off";
+      keyInput.disabled = saving;
+      if (keyEdited) {
+        keyInput.placeholder = "Key";
+        keyInput.value = draftKey;
+      } else if (savedForThisProvider) {
+        keyInput.placeholder = "";
+        keyInput.value = FIXED_KEY_MASK;
+      } else {
+        keyInput.placeholder = "Key";
+        keyInput.value = "";
+      }
+      keyInput.addEventListener("focus", () => {
+        if (!keyEdited && keyInput.value === FIXED_KEY_MASK) {
+          keyInput.value = "";
+          keyInput.placeholder = "Key";
+        }
+      });
+      keyInput.addEventListener("blur", () => {
+        if (!keyEdited && keyInput.value === "" && savedForThisProvider) {
+          keyInput.value = FIXED_KEY_MASK;
+          keyInput.placeholder = "";
+        }
+      });
+      keyInput.addEventListener("input", () => {
+        keyEdited = true;
+        draftKey = keyInput.value;
+      });
+      container.appendChild(keyInput);
+
+      if (errorText) {
+        container.appendChild(make("p", "form-error", errorText));
+      }
+
+      const actions = make("div", "menu-row actions");
+      if (confirmingRemove) {
+        actions.appendChild(make("span", "confirm-text", "Remove key?"));
+        actions.appendChild(make("span", "spacer"));
+        const cancelBtn = make("button", "pill", "Cancel") as HTMLButtonElement;
+        cancelBtn.type = "button";
+        cancelBtn.addEventListener("click", (event) => {
+          event.stopPropagation();
+          confirmingRemove = false;
+          render();
+        });
+        const confirmBtn = make("button", "pill danger", "Remove") as HTMLButtonElement;
+        confirmBtn.type = "button";
+        confirmBtn.addEventListener("click", (event) => {
+          event.stopPropagation();
+          runner?.removeKeyFile?.();
+          modelList = null;
+          confirmingRemove = false;
+          showModel();
+          syncStartScreen();
+          opts.onRemoved?.();
+        });
+        actions.appendChild(cancelBtn);
+        actions.appendChild(confirmBtn);
+      } else {
+        if (opts.canRemove) {
+          const removeBtn = make("button", "pill danger", "Remove") as HTMLButtonElement;
+          removeBtn.type = "button";
+          removeBtn.disabled = saving;
+          removeBtn.addEventListener("click", (event) => {
+            event.stopPropagation();
+            confirmingRemove = true;
+            render();
+          });
+          actions.appendChild(removeBtn);
+        }
+        actions.appendChild(make("span", "spacer"));
+        const saveBtn = make(
+          "button",
+          "pill save",
+          saving ? "Saving…" : "Save"
+        ) as HTMLButtonElement;
+        saveBtn.type = "button";
+        saveBtn.disabled = saving;
+        saveBtn.addEventListener("click", (event) => {
+          event.stopPropagation();
+          if (saving || !runner?.saveKeyFile) return;
+          saving = true;
+          errorText = "";
+          const typedKey = keyEdited ? keyInput.value.trim() : "";
+          const baseUrl = urlInput ? urlInput.value.trim() : null;
+          render();
+          try {
+            runner.saveKeyFile({
+              provider: selectedProvider,
+              baseUrl,
+              key: typedKey,
+              keepExistingKey: !keyEdited && savedForThisProvider
+            });
+          } catch (error) {
+            saving = false;
+            const msg = error instanceof Error ? error.message : "Could not save the key.";
+            errorText = typedKey ? msg.split(typedKey).join("[key]") : msg;
+            render();
+            return;
+          }
+          void runner
+            .listModels()
+            .then((list) => {
+              saving = false;
+              if (list.error) {
+                errorText = list.error;
+                render();
+                return;
+              }
+              modelList = list;
+              applyStoredApiModel();
+              showModel();
+              syncStartScreen();
+              opts.onSaved();
+            })
+            .catch((error: unknown) => {
+              saving = false;
+              const msg = error instanceof Error ? error.message : "Could not list models.";
+              errorText = typedKey ? msg.split(typedKey).join("[key]") : msg;
+              render();
+            });
+        });
+        actions.appendChild(saveBtn);
+      }
+      container.appendChild(actions);
+    };
+    render();
+  }
+  function openSettingsRoot(panel: Item): void {
+    panel.replaceChildren();
+    panel.classList.add("compact");
+    const backend = agent?.backend ?? "subscription";
+    const keyStatus = readKeyStatusSafe();
+    const backendVal =
+      backend === "api"
+        ? keyStatus.hasKey && keyStatus.label
+          ? "API key · " + keyStatus.label
+          : "API key"
+        : "Subscription";
+    const levels = currentThinkingLevels();
+    const activeEffort = EFFORTS.find(([id]) => id === agent?.effort);
+    const thinkingVal =
+      levels.length === 0
+        ? "Not supported by this model"
+        : activeEffort && levels.includes(activeEffort[0])
+          ? activeEffort[1]
+          : "Default";
+    const instrVal = readInstructionsSafe() ? "On" : "Off";
+
+    const backendRow = drillRow("Backend", backendVal);
+    backendRow.addEventListener("click", (event) => {
+      event.stopPropagation();
+      openSubmenu(panel, openBackendPage);
+    });
+    const modelRow = drillRow("Model", modelDisplayName());
+    modelRow.addEventListener("click", (event) => {
+      event.stopPropagation();
+      openSubmenu(panel, openModelPage);
+    });
+    const thinkingRow = drillRow("Thinking", thinkingVal, levels.length === 0);
+    thinkingRow.addEventListener("click", (event) => {
+      event.stopPropagation();
+      if (levels.length > 0) openSubmenu(panel, openThinkingPage);
+    });
+    const instrRow = drillRow("Instructions", instrVal);
+    instrRow.addEventListener("click", (event) => {
+      event.stopPropagation();
+      openSubmenu(panel, openInstructionsPage);
+    });
+    panel.appendChild(backendRow);
+    panel.appendChild(modelRow);
+    panel.appendChild(thinkingRow);
+    panel.appendChild(instrRow);
+  }
+  function openBackendPage(panel: Item): void {
+    panel.replaceChildren();
+    panel.classList.add("compact");
+    const locked = !agent || agent.busy;
+    const backend = agent?.backend ?? "subscription";
+    const subscriptionAvailable =
+      agentConfig !== null && runner !== null && runner.hasSubscriptionBackend(agentConfig);
+
+    const back = backRow("Backend", () => openSubmenu(panel, openSettingsRoot));
+    const segs = segments(
+      BACKENDS.map(([id, label]) => ({
+        label,
+        on: backend === id,
+        disabled: locked || (id === "subscription" && !subscriptionAvailable),
+        action: () => {
+          setBackend(id);
+          if (id === "api") openMenu(el["settings-button"], el.popup, openBackendPage, false, true);
+        }
+      })),
+      "Backend",
+      "seg"
+    );
+    panel.appendChild(back);
+    panel.appendChild(segs);
+    if (backend === "api") {
+      const keyStatus = readKeyStatusSafe();
+      const formWrap = make("div");
+      panel.appendChild(formWrap);
+      buildKeyForm(formWrap, {
+        initialProvider: keyStatus.provider ?? "mistral",
+        initialUrl: keyStatus.provider === "custom" ? (keyStatus.baseUrl ?? "") : "",
+        hasSavedKey: keyStatus.hasKey,
+        canRemove: keyStatus.hasKey,
+        onOpenProviders: (current, onPick) =>
+          openProvidersPage(panel, current, (chosen) => {
+            panel.replaceChildren(back, segs, formWrap);
+            onPick(chosen);
+          }),
+        onSaved: () => openSubmenu(panel, openModelPage),
+        onRemoved: () => closeMenu()
+      });
+    }
+  }
+  function openKeyPage(panel: Item): void {
+    panel.replaceChildren();
+    panel.classList.add("compact");
+    const back = backRow("API key", () => openSubmenu(panel, openSettingsRoot));
+    const formWrap = make("div");
+    panel.appendChild(back);
+    panel.appendChild(formWrap);
+    const keyStatus = readKeyStatusSafe();
+    buildKeyForm(formWrap, {
+      initialProvider: keyStatus.provider ?? "mistral",
+      initialUrl: keyStatus.provider === "custom" ? (keyStatus.baseUrl ?? "") : "",
+      hasSavedKey: keyStatus.hasKey,
+      canRemove: keyStatus.hasKey,
+      onOpenProviders: (current, onPick) =>
+        openProvidersPage(panel, current, (chosen) => {
+          panel.replaceChildren(back, formWrap);
+          onPick(chosen);
+        }),
+      onSaved: () => openSubmenu(panel, openModelPage),
+      onRemoved: () => closeMenu()
+    });
+  }
+  function openModelPage(panel: Item): void {
+    panel.replaceChildren();
+    panel.classList.add("compact");
+    const locked = !agent || agent.busy;
+    const backend = agent?.backend ?? "subscription";
+    panel.appendChild(backRow("Model", () => openSubmenu(panel, openSettingsRoot)));
+    if (backend === "api") appendApiModels(panel, locked);
+    else appendClaudeModels(panel, locked);
+  }
+  function openThinkingPage(panel: Item): void {
+    panel.replaceChildren();
+    panel.classList.add("compact");
+    const locked = !agent || agent.busy;
+    const levels = currentThinkingLevels();
+    panel.appendChild(backRow("Thinking", () => openSubmenu(panel, openSettingsRoot)));
+    if (levels.length === 0) {
+      const info = item(null, "Not supported by this model") as HTMLButtonElement;
+      info.disabled = true;
+      panel.appendChild(info);
+      return;
+    }
+    for (const lv of levels) {
+      const node = item(null, THINKING_LABELS[lv]) as HTMLButtonElement;
+      if (agent?.effort === lv) node.classList.add("on");
+      node.disabled = locked;
+      choose(panel, node, () => setEffort(agent?.effort === lv ? null : lv));
+    }
+  }
+  function openInstructionsPage(panel: Item): void {
+    panel.replaceChildren();
+    panel.classList.add("compact");
+    const current = readInstructionsSafe();
+    const top = backRow(
+      "Instructions",
+      () => openSubmenu(panel, openSettingsRoot),
+      current.length + " / " + MAX_INSTRUCTIONS_CHARS
+    );
+    const counter = top.children[top.children.length - 1]!;
+    panel.appendChild(top);
+    const area = make("textarea", "field area") as HTMLTextAreaElement;
+    area.rows = 6;
+    area.maxLength = MAX_INSTRUCTIONS_CHARS;
+    area.placeholder = "Add instructions for every new chat…";
+    area.value = current;
+    area.addEventListener("input", () => {
+      counter.textContent = area.value.length + " / " + MAX_INSTRUCTIONS_CHARS;
+    });
+    panel.appendChild(area);
+    const actions = make("div", "menu-row actions");
+    const clearBtn = make("button", "pill", "Clear") as HTMLButtonElement;
+    clearBtn.type = "button";
+    clearBtn.addEventListener("click", (event) => {
+      event.stopPropagation();
+      area.value = "";
+      counter.textContent = "0 / " + MAX_INSTRUCTIONS_CHARS;
+      saveInstructionsSafe("");
+      openSubmenu(panel, openSettingsRoot);
+    });
+    const saveBtn = make("button", "pill save", "Save") as HTMLButtonElement;
+    saveBtn.type = "button";
+    saveBtn.addEventListener("click", (event) => {
+      event.stopPropagation();
+      saveInstructionsSafe(area.value);
+      closeMenu();
+    });
+    actions.appendChild(clearBtn);
+    actions.appendChild(make("span", "spacer"));
+    actions.appendChild(saveBtn);
+    panel.appendChild(actions);
+  }
   el["settings-button"].addEventListener("click", () =>
-    openMenu(
-      el["settings-button"],
-      el.popup,
-      (panel) => {
-        const locked = !agent || agent.busy;
-        const backend = agent?.backend ?? "subscription";
-        const subscriptionAvailable =
-          agentConfig !== null && runner!.hasSubscriptionBackend(agentConfig);
-        panel.appendChild(
-          segments(
-            BACKENDS.map(([id, label]) => ({
-              label,
-              on: backend === id,
-              disabled: locked || (id === "subscription" && !subscriptionAvailable),
-              action: () => setBackend(id)
-            })),
-            "Backend",
-            "seg"
-          )
-        );
-        panel.appendChild(rule());
-        if (backend === "api") appendApiModels(panel, locked);
-        else appendClaudeModels(panel, locked);
-        panel.appendChild(rule());
-        // No effort setting on this provider: the stored level is kept, the
-        // row is just disabled (the agent ignores --effort there).
-        const effortOff = backend === "api" && modelList !== null && !modelList.effort;
-        panel.appendChild(
-          segments(
-            EFFORTS.map(([id, name, short]) => ({
-              label: short,
-              name,
-              on: agent?.effort === id,
-              disabled: locked || effortOff,
-              action: () => setEffort(agent?.effort === id ? null : id)
-            })),
-            "Thinking level",
-            "lv"
-          )
-        );
-      },
-      false
-    )
+    openMenu(el["settings-button"], el.popup, openSettingsRoot, false)
   );
   el["plus-button"].addEventListener("click", () =>
     openMenu(
@@ -979,7 +1436,6 @@ export function startChat(
           label: null,
           models: [],
           defaultModel: null,
-          effort: false,
           images: false,
           error: "Could not list the models."
         };
@@ -1013,20 +1469,63 @@ export function startChat(
   // "Model · Level": the chosen model, else the one the assistant reported.
   function showModel(): void {
     const backend = agent?.backend ?? "subscription";
-    const model = agent?.model ?? reported;
-    const known = MODELS.find(([id]) => model !== null && model.startsWith(id));
-    const name = known
-      ? known[1].split(" ")[0]!
-      : model === null
-        ? "Default"
-        : backend === "api"
-          ? shortModelId(model)
-          : model;
-    const level = EFFORTS.find(([id]) => id === agent?.effort);
-    // The level shows only where the provider takes an effort setting.
-    const takesEffort = backend !== "api" || modelList === null || modelList.effort;
-    el["settings-label"].textContent = level && takesEffort ? name + " · " + level[1] : name;
+    const name = modelDisplayName();
+    const levels = currentThinkingLevels();
+    const level = EFFORTS.find(([id]) => id === agent?.effort && levels.includes(id));
+    el["settings-label"].textContent = level ? name + " · " + level[1] : name;
     el["settings-key"].hidden = backend !== "api";
+  }
+  function needsFirstKey(): boolean {
+    if (chatOff) return false;
+    const backend = agent?.backend ?? "subscription";
+    return backend === "api" && !readKeyStatusSafe().hasKey;
+  }
+  let showingKeyCard = false;
+  function syncStartScreen(): void {
+    const first = needsFirstKey();
+    if (first && el.thread.hidden) {
+      showingKeyCard = true;
+      el.start.replaceChildren();
+      const card = make("div", "start-card");
+      card.appendChild(make("h1", "", "Add an API key"));
+      const wrap = make("div");
+      card.appendChild(wrap);
+      el.start.appendChild(card);
+      buildKeyForm(wrap, {
+        initialProvider: "mistral",
+        initialUrl: "",
+        hasSavedKey: false,
+        canRemove: false,
+        onOpenProviders: (current, onPick) =>
+          openMenu(
+            el["settings-button"],
+            el.popup,
+            (panel) =>
+              openProvidersPage(panel, current, (chosen) => {
+                closeMenu();
+                onPick(chosen);
+              }),
+            false
+          ),
+        onSaved: () => syncStartScreen()
+      });
+      (el.send as HTMLButtonElement).disabled = true;
+      input.disabled = true;
+    } else {
+      if (showingKeyCard) {
+        showingKeyCard = false;
+        el.start.replaceChildren();
+        const h1 = make("h1", "", "");
+        h1.id = "headline";
+        el.start.appendChild(h1);
+        el.headline = h1;
+      }
+      showComp();
+      if (!chatOff && !(agent?.busy ?? false)) {
+        (el.send as HTMLButtonElement).disabled = false;
+        input.disabled = false;
+      }
+    }
   }
   let agentConfig: ReturnType<typeof RunnerModule.readAgentConfig> | null = null;
   function createAgent(): void {
@@ -1068,6 +1567,7 @@ export function startChat(
       }
     );
     showModel();
+    syncStartScreen();
     ensureModels();
   }
   function setModel(model: string): void {
@@ -1107,13 +1607,14 @@ export function startChat(
     // (npm run panel:api-key) or the last attempt failed.
     if (backend === "api" && !modelsLoading) modelList = null;
     showModel();
+    syncStartScreen();
     if (backend === "api") ensureModels();
   }
   function setBusy(busy: boolean): void {
     el.send.hidden = busy;
     el.stop.hidden = !busy;
-    input.disabled = busy;
-    if (!busy) input.focus();
+    input.disabled = busy || needsFirstKey();
+    if (!busy && !input.disabled) input.focus();
   }
   function resetThread(): void {
     nameGeneration++;
@@ -1170,11 +1671,189 @@ export function startChat(
       setBusy(false);
     }
   }
+  // ---- Slash commands.
+  interface SlashCmd {
+    cmd: string;
+    hint: () => string;
+    run: () => void;
+  }
+  const SLASH_COMMANDS: SlashCmd[] = [
+    {
+      cmd: "/model",
+      hint: () => modelDisplayName(),
+      run: () => openMenu(el["settings-button"], el.popup, openModelPage, false)
+    },
+    {
+      cmd: "/thinking",
+      hint: () => {
+        const levels = currentThinkingLevels();
+        if (levels.length === 0) return "Not supported by this model";
+        const active = EFFORTS.find(([id]) => id === agent?.effort && levels.includes(id));
+        return active ? active[1] : "Default";
+      },
+      run: () => openMenu(el["settings-button"], el.popup, openThinkingPage, false)
+    },
+    {
+      cmd: "/key",
+      hint: () => {
+        const ks = readKeyStatusSafe();
+        return ks.hasKey && ks.label ? ks.label : "No key";
+      },
+      run: () => openMenu(el["settings-button"], el.popup, openKeyPage, false)
+    },
+    {
+      cmd: "/backend",
+      hint: () => ((agent?.backend ?? "subscription") === "api" ? "API key" : "Subscription"),
+      run: () => openMenu(el["settings-button"], el.popup, openBackendPage, false)
+    },
+    {
+      cmd: "/instructions",
+      hint: () => (readInstructionsSafe() ? "On" : "Off"),
+      run: () => openMenu(el["settings-button"], el.popup, openInstructionsPage, false)
+    },
+    {
+      cmd: "/comp",
+      hint: () => target()?.name ?? "Active comp",
+      run: () => el["comp-button"].click()
+    },
+    {
+      cmd: "/frame",
+      hint: () => "",
+      run: () => void attachContext("frame")
+    },
+    {
+      cmd: "/layers",
+      hint: () => "",
+      run: () => void attachContext("layers")
+    },
+    {
+      cmd: "/new",
+      hint: () => "",
+      run: () => newConversation()
+    }
+  ];
+  function highlightSlash(index: number): void {
+    if (slashActions.length === 0) return;
+    slashIndex = ((index % slashActions.length) + slashActions.length) % slashActions.length;
+    slashActions.forEach((entry, i) => {
+      if (i === slashIndex) entry.node.classList.add("on");
+      else entry.node.classList.remove("on");
+    });
+  }
+  function updateSlashPopup(): void {
+    const raw = input.value;
+    if (!raw.startsWith("/") || input.disabled) {
+      if (slashOpen) closeMenu();
+      return;
+    }
+    const lower = raw.toLowerCase();
+    // "/thinking " or "/thinking <prefix>" shows the model's levels directly.
+    if (lower.startsWith("/thinking ")) {
+      const arg = lower.slice("/thinking ".length).trim();
+      const levels = currentThinkingLevels();
+      const matching = levels.filter(
+        (lv) => !arg || THINKING_LABELS[lv].toLowerCase().startsWith(arg) || lv.startsWith(arg)
+      );
+      if (matching.length === 0) {
+        if (slashOpen) closeMenu();
+        return;
+      }
+      openMenu(
+        el["settings-button"],
+        el.popup,
+        (panel) => {
+          panel.classList.add("compact");
+          slashActions = matching.map((lv) => {
+            const node = item(null, THINKING_LABELS[lv]);
+            const run = () => setEffort(lv);
+            node.addEventListener("click", (event) => {
+              event.stopPropagation();
+              input.value = "";
+              closeMenu();
+              run();
+            });
+            panel.appendChild(node);
+            return { node, run };
+          });
+          slashOpen = true;
+          const activeIdx = matching.findIndex((lv) => lv === agent?.effort);
+          highlightSlash(activeIdx >= 0 ? activeIdx : 0);
+        },
+        false,
+        true
+      );
+      return;
+    }
+    if (raw.includes(" ") || raw.includes("\n")) {
+      if (slashOpen) closeMenu();
+      return;
+    }
+    const matching = SLASH_COMMANDS.filter((c) => c.cmd.startsWith(lower));
+    if (matching.length === 0) {
+      if (slashOpen) closeMenu();
+      return;
+    }
+    openMenu(
+      el["settings-button"],
+      el.popup,
+      (panel) => {
+        panel.classList.add("compact");
+        slashActions = matching.map((c) => {
+          const btn = make("button", "item cmd") as HTMLButtonElement;
+          btn.type = "button";
+          btn.setAttribute("role", "menuitem");
+          btn.appendChild(make("span", "cmd-name", c.cmd));
+          btn.appendChild(make("span", "label", ""));
+          const h = c.hint();
+          if (h) btn.appendChild(make("span", "hint", h));
+          const run = () => c.run();
+          btn.addEventListener("click", (event) => {
+            event.stopPropagation();
+            input.value = "";
+            closeMenu();
+            run();
+          });
+          panel.appendChild(btn);
+          return { node: btn, run };
+        });
+        slashOpen = true;
+        highlightSlash(0);
+      },
+      false,
+      true
+    );
+  }
+  input.addEventListener("input", updateSlashPopup);
   el.composer.addEventListener("submit", (event) => {
     event.preventDefault();
     submit();
   });
   input.addEventListener("keydown", (event) => {
+    if (slashOpen && slashActions.length > 0) {
+      if (event.key === "ArrowDown") {
+        event.preventDefault();
+        highlightSlash(slashIndex + 1);
+        return;
+      }
+      if (event.key === "ArrowUp") {
+        event.preventDefault();
+        highlightSlash(slashIndex - 1);
+        return;
+      }
+      if (event.key === "Tab" || (event.key === "Enter" && !event.shiftKey)) {
+        event.preventDefault();
+        const chosen = slashActions[slashIndex];
+        input.value = "";
+        closeMenu();
+        chosen?.run();
+        return;
+      }
+      if (event.key === "Escape") {
+        event.preventDefault();
+        closeMenu();
+        return;
+      }
+    }
     if (event.key === "Enter" && !event.shiftKey) {
       event.preventDefault();
       submit();

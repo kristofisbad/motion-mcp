@@ -12,6 +12,8 @@ export interface UserPaths {
   dir: string;
   keyFile: string;
   settingsFile: string;
+  instructionsFile: string;
+  modelCapsFile: string;
   sessionsDir: string;
   auditDir: string;
 }
@@ -34,6 +36,8 @@ export function userPaths(dir: string = userDataDir()): UserPaths {
     dir,
     keyFile: path.join(dir, "api-key.json"),
     settingsFile: path.join(dir, "settings.json"),
+    instructionsFile: path.join(dir, "instructions.txt"),
+    modelCapsFile: path.join(dir, "model-caps.json"),
     sessionsDir: path.join(dir, "api-sessions"),
     auditDir: path.join(dir, "logs", "audit")
   };

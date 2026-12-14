@@ -20,6 +20,13 @@ import {
   type Spawn
 } from "../../apps/ae-panel/src/agent/runner";
 import { listCoveredOwnerActions } from "@motion-mcp/contracts";
+import {
+  MAX_INSTRUCTIONS_CHARS,
+  USER_INSTRUCTIONS_HEADER,
+  readUserInstructions,
+  writeUserInstructions
+} from "../../apps/ae-panel/src/agent/instructions";
+import { thinkingLevelsForModel } from "../../apps/ae-panel/src/agent/thinking";
 import { serializeKeyFile } from "../../scripts/api-providers.mjs";
 
 const apiConfig: AgentConfig = {
@@ -693,7 +700,6 @@ test("listModels runs in-process, filters invalid ids and caps at 200", async ()
     label: "Mistral",
     models: ["mistral-large-latest", "ministral-8b-latest", "mistral-small-latest"],
     defaultModel: "mistral-large-latest",
-    effort: false,
     images: true
   });
 
@@ -749,4 +755,56 @@ test("listModels handles unreadable key file, provider error and timeout", async
   assert.match(slow.error ?? "", /too long/);
   const typed: ModelList = slow;
   assert.equal(typed.provider, null);
+});
+
+test("claudeArgs passes user instructions as one --append-system-prompt element and omits non-Anthropic effort", () => {
+  const config: AgentConfig = {
+    schemaVersion: 1,
+    claude: "/usr/local/bin/claude",
+    mcpConfig: "/tmp/mcp.json",
+    workdir: "/tmp/work",
+    model: null,
+    effort: "on"
+  };
+  const args = claudeArgs(config, null, "Use 30 fps.");
+  const flagIdx = args.indexOf("--append-system-prompt");
+  assert.ok(flagIdx >= 0);
+  assert.equal(args[flagIdx + 1], USER_INSTRUCTIONS_HEADER + "\nUse 30 fps.");
+  assert.equal(args.includes("--effort"), false);
+  assert.equal(claudeArgs(config, null, "   \n  ").includes("--append-system-prompt"), false);
+});
+
+test("writeUserInstructions caps at 4000 chars and empty/whitespace removes the file", () => {
+  const dir = mkdtempSync(join(tmpdir(), "runner-instr-"));
+  const file = join(dir, "instructions.txt");
+  const longText = "a".repeat(MAX_INSTRUCTIONS_CHARS + 200);
+  const saved = writeUserInstructions(longText, file);
+  assert.equal(saved.length, MAX_INSTRUCTIONS_CHARS);
+  assert.equal(readUserInstructions(file), saved);
+
+  const cleared = writeUserInstructions("   ", file);
+  assert.equal(cleared, "");
+  assert.equal(readUserInstructions(file), "");
+});
+
+test("thinkingLevelsForModel maps known families and remembered caps", () => {
+  assert.deepEqual(thinkingLevelsForModel("anthropic", "claude-opus-5-5"), [
+    "low",
+    "medium",
+    "high",
+    "xhigh",
+    "max"
+  ]);
+  assert.deepEqual(thinkingLevelsForModel("openai", "o3"), ["low", "medium", "high"]);
+  assert.deepEqual(thinkingLevelsForModel("openai", "gpt-5-mini"), ["low", "medium", "high"]);
+  assert.deepEqual(thinkingLevelsForModel("openai", "gpt-4o"), []);
+  assert.deepEqual(thinkingLevelsForModel("gemini", "gemini-2.5-pro"), ["low", "medium", "high"]);
+  assert.deepEqual(thinkingLevelsForModel("gemini", "gemini-2.0-flash"), []);
+  assert.deepEqual(thinkingLevelsForModel("mistral", "magistral-medium-latest"), ["on", "off"]);
+  assert.deepEqual(thinkingLevelsForModel("mistral", "mistral-large-latest"), []);
+  assert.deepEqual(thinkingLevelsForModel("custom", "unknown-model-1"), ["low", "medium", "high"]);
+  assert.deepEqual(
+    thinkingLevelsForModel("custom", "unknown-model-1", { custom: { "unknown-model-1": "none" } }),
+    []
+  );
 });

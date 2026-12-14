@@ -21,6 +21,7 @@ import { createAeMcpServer } from "../../../mcp-server/src/server";
 import { readPairing } from "../bridge/embedded";
 import { createAnthropicApi } from "./api-anthropic";
 import { createOpenAiApi } from "./api-openai";
+import { readUserInstructions } from "./instructions";
 import {
   createApiSession,
   describeError,
@@ -39,6 +40,7 @@ export interface ApiAgentOptions {
   model: string | null;
   effort: string | null;
   resume: string | null;
+  userInstructions?: string | null;
   // When defined, overrides process-level expressionsEnabled(); omitted in-panel
   // so expressionsEnabled() reads the process's own setting directly.
   expressions?: boolean;
@@ -184,6 +186,7 @@ export function startApiAgent(options: ApiAgentOptions): ApiAgentHandle {
         model: options.model,
         effort: options.effort,
         resume: options.resume,
+        userInstructions: options.userInstructions ?? null,
         emit: safeEmit,
         signal: controller.signal
       });
@@ -300,6 +303,7 @@ export interface InPanelSpawnOptions {
   model: string | null;
   effort: string | null;
   resume: string | null;
+  userInstructions?: string | null;
 }
 
 export function inPanelSpawn(options: InPanelSpawnOptions): ChildProcessWithoutNullStreams {
@@ -311,6 +315,7 @@ export function inPanelSpawn(options: InPanelSpawnOptions): ChildProcessWithoutN
     auditDir: paths.auditDir,
     model: options.model,
     effort: options.effort,
-    resume: options.resume
+    resume: options.resume,
+    userInstructions: options.userInstructions ?? readUserInstructions(paths.instructionsFile)
   }) as unknown as ChildProcessWithoutNullStreams;
 }

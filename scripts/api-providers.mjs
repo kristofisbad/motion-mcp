@@ -6,7 +6,6 @@
 // api: "anthropic" uses the Anthropic Messages adapter; "openai" the
 // OpenAI-compatible Chat Completions adapter.
 // images: tool-result frames are sent as images (else as a text note).
-// effort: the panel's thinking level is sent as reasoning_effort.
 // maxTokensField: the output cap field this provider wants, or null to send none.
 // streamUsage: send stream_options.include_usage.
 // keyOptional: local servers that need no key.
@@ -16,7 +15,6 @@ export const PROVIDERS = {
     api: "anthropic",
     baseUrl: "https://api.anthropic.com",
     images: true,
-    effort: true,
     maxTokensField: null,
     streamUsage: false,
     keyOptional: false
@@ -26,7 +24,6 @@ export const PROVIDERS = {
     api: "openai",
     baseUrl: "https://api.openai.com/v1",
     images: true,
-    effort: true,
     maxTokensField: "max_completion_tokens",
     streamUsage: true,
     keyOptional: false
@@ -36,7 +33,6 @@ export const PROVIDERS = {
     api: "openai",
     baseUrl: "https://api.mistral.ai/v1",
     images: true,
-    effort: false,
     maxTokensField: null,
     streamUsage: false,
     keyOptional: false
@@ -46,7 +42,6 @@ export const PROVIDERS = {
     api: "openai",
     baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai",
     images: true,
-    effort: true,
     maxTokensField: null,
     streamUsage: false,
     keyOptional: false
@@ -56,7 +51,6 @@ export const PROVIDERS = {
     api: "openai",
     baseUrl: "https://api.deepseek.com/v1",
     images: false,
-    effort: false,
     maxTokensField: null,
     streamUsage: true,
     keyOptional: false
@@ -66,7 +60,6 @@ export const PROVIDERS = {
     api: "openai",
     baseUrl: "https://api.x.ai/v1",
     images: true,
-    effort: false,
     maxTokensField: null,
     streamUsage: true,
     keyOptional: false
@@ -76,7 +69,6 @@ export const PROVIDERS = {
     api: "openai",
     baseUrl: "https://api.groq.com/openai/v1",
     images: false,
-    effort: false,
     maxTokensField: null,
     streamUsage: true,
     keyOptional: false
@@ -86,7 +78,6 @@ export const PROVIDERS = {
     api: "openai",
     baseUrl: "https://openrouter.ai/api/v1",
     images: true,
-    effort: false,
     maxTokensField: null,
     streamUsage: true,
     keyOptional: false
@@ -96,7 +87,6 @@ export const PROVIDERS = {
     api: "openai",
     baseUrl: "http://127.0.0.1:11434/v1",
     images: false,
-    effort: false,
     maxTokensField: null,
     streamUsage: true,
     keyOptional: true
@@ -106,7 +96,6 @@ export const PROVIDERS = {
     api: "openai",
     baseUrl: "http://127.0.0.1:1234/v1",
     images: false,
-    effort: false,
     maxTokensField: null,
     streamUsage: false,
     keyOptional: true
@@ -116,7 +105,6 @@ export const PROVIDERS = {
     api: "openai",
     baseUrl: null,
     images: false,
-    effort: false,
     maxTokensField: null,
     streamUsage: false,
     keyOptional: true
@@ -203,7 +191,6 @@ function keyConfig(data) {
     key,
     model,
     images: data.images ?? preset.images,
-    effort: preset.effort,
     maxTokensField: preset.maxTokensField,
     streamUsage: preset.streamUsage
   };

@@ -28,15 +28,22 @@ test("userDataDir picks the per-user folder of each platform", () => {
   assert.equal(userDataDir("linux", { XDG_CONFIG_HOME: "/x" }, "/home/you"), "/x/ae-motion-agent");
 });
 
-test("userPaths uses the folder's own separator and includes settingsFile", () => {
+test("userPaths uses the folder's own separator and includes settingsFile and instructionsFile", () => {
   assert.deepEqual(userPaths("C:\\d\\ae-motion-agent"), {
     dir: "C:\\d\\ae-motion-agent",
     keyFile: "C:\\d\\ae-motion-agent\\api-key.json",
     settingsFile: "C:\\d\\ae-motion-agent\\settings.json",
+    instructionsFile: "C:\\d\\ae-motion-agent\\instructions.txt",
+    modelCapsFile: "C:\\d\\ae-motion-agent\\model-caps.json",
     sessionsDir: "C:\\d\\ae-motion-agent\\api-sessions",
     auditDir: "C:\\d\\ae-motion-agent\\logs\\audit"
   });
   assert.equal(userPaths("/u/ae-motion-agent").settingsFile, "/u/ae-motion-agent/settings.json");
+  assert.equal(
+    userPaths("/u/ae-motion-agent").instructionsFile,
+    "/u/ae-motion-agent/instructions.txt"
+  );
+  assert.equal(userPaths("/u/ae-motion-agent").modelCapsFile, "/u/ae-motion-agent/model-caps.json");
   assert.equal(userPaths("/u/ae-motion-agent").auditDir, "/u/ae-motion-agent/logs/audit");
   assert.equal(settingsFile(), userPaths().settingsFile);
   assert.equal(settingsFile("C:\\d\\ae-motion-agent"), "C:\\d\\ae-motion-agent\\settings.json");
