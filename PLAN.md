@@ -451,6 +451,8 @@ that includes the measurement tool), park, or drop.
   click order in inspection (`panelContext` already reads it).
 - `effectRef` must be unique plan-wide and the "Duplicate effect reference."
   error gives no hint.
+- `setMaskKeys` path values are a mask shape (`{rect|ellipse|path}`), but the
+  "Invalid path value at keys[0]" error does not say so (Checkpoint 17 run).
 - (unverified) `centerAnchor` refuses keyed Scale after a `removeKeyframes`
   earlier in the plan; the Node side looks fixed, the host side needs a repro.
 - `Check:` noise: the off-screen check once showed a correctly placed rescaled
