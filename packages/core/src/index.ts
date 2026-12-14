@@ -10,6 +10,7 @@ export {
   SETTINGS_ENV,
   applyExpressionsArg,
   expressionsEnabled,
+  readClaudePathSetting,
   setExpressionsOverride,
   settingsFile
 } from "./settings";

@@ -1654,3 +1654,49 @@ test("removing API key on a visible thread disables sending and blocks submit", 
   elements.composer!.listeners.get("submit")?.({ preventDefault() {} });
   assert.equal(state.sent.length, 1);
 });
+
+test("native Claude Code enables Subscription without agent.json and shows Native vs WSL hint", async () => {
+  const { module } = fakeRunner(false, MISTRAL_LIST);
+  let capturedReady: (() => boolean) | undefined;
+  const nativeRunner = {
+    ...module,
+    detectNativeClaude: () => "C:\\Users\\alice\\.local\\bin\\claude.exe",
+    hasSubscriptionBackend: (cfg: { nativeClaude?: string; claude?: string }) =>
+      typeof cfg.nativeClaude === "string" || typeof cfg.claude === "string",
+    createAgent: (
+      config: Parameters<typeof module.createAgent>[0] & { nativeClaude?: string },
+      onEvent: Parameters<typeof module.createAgent>[1],
+      _spawn?: unknown,
+      _apiSpawn?: unknown,
+      nativeOpts?: { isMcpHttpReady?: () => boolean }
+    ) => {
+      capturedReady = nativeOpts?.isMcpHttpReady;
+      return module.createAgent(
+        { ...config, backend: config.backend ?? (config.nativeClaude ? "subscription" : "api") },
+        onEvent
+      );
+    }
+  };
+  const { elements } = setup();
+  const { startChat } = await import("../../apps/ae-panel/src/ui/chat");
+  startChat(() => nativeRunner, "C:/ext", {
+    host: fakeHost().host,
+    isMcpHttpReady: () => true
+  });
+  await tick();
+
+  assert.equal(capturedReady?.(), true);
+  elements["settings-button"]!.click();
+  elements.popup!.children[0]!.click();
+  // Header row (backRow) shows "Native" hint when native Claude Code is active.
+  assert.ok(elements.popup!.children[0]!.textContent.includes("Native"));
+
+  // WSL-only config shows "WSL" hint on the Backend page.
+  const wsl = fakeRunner(true, MISTRAL_LIST);
+  const wslSetup = setup();
+  startChat(() => wsl.module, "C:/ext", { host: fakeHost().host });
+  await tick();
+  wslSetup.elements["settings-button"]!.click();
+  wslSetup.elements.popup!.children[0]!.click();
+  assert.ok(wslSetup.elements.popup!.children[0]!.textContent.includes("WSL"));
+});

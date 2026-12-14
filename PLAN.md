@@ -446,12 +446,13 @@ Node is the approach Surehand (ConformLabs, MIT) ships.
       bundled Node (D38). To carry into the build: no `AbortSignal.timeout`
       (`scripts/api-providers.mjs` uses it), Anthropic SDK needs
       `dangerouslyAllowBrowser`, spawn only by absolute path.
-- [ ] Chat without WSL: the runner starts the agent in-panel or with the
-      bundled Node (no `wsl.exe`); Claude Code stays an option where it is
-      installed natively; the API-key path works without it. In-panel API
-      agent merged (dffd8e5, key and settings in the per-user folder); open:
-      a real-AE chat with a real key (owner adds one) and Claude Code without
-      WSL.
+- [x] Chat without WSL: the API-key agent runs in the panel (dffd8e5); the
+      Claude subscription uses a native Claude Code install on Windows or
+      macOS when one exists (absolute paths, `claudePath` override in
+      settings.json), connected to the panel's own HTTP endpoint through a
+      per-user `mcp.json`; WSL stays the fallback. Checked 2026-12-14 with a
+      temporary native Claude Code on this PC: the panel's runner started it
+      and `ae_status` answered through HTTP, no WSL.
 - [x] Settings redesign (owner approved 2026-12-14, option A + slash
       commands): the settings menu shrinks to three rows (Backend, Model,
       Thinking) that each open a short page in place with a back arrow; the

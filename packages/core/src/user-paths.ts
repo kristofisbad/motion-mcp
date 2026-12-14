@@ -14,6 +14,7 @@ export interface UserPaths {
   settingsFile: string;
   instructionsFile: string;
   modelCapsFile: string;
+  claudeWorkdir: string;
   sessionsDir: string;
   auditDir: string;
 }
@@ -38,6 +39,7 @@ export function userPaths(dir: string = userDataDir()): UserPaths {
     settingsFile: path.join(dir, "settings.json"),
     instructionsFile: path.join(dir, "instructions.txt"),
     modelCapsFile: path.join(dir, "model-caps.json"),
+    claudeWorkdir: path.join(dir, "claude-workdir"),
     sessionsDir: path.join(dir, "api-sessions"),
     auditDir: path.join(dir, "logs", "audit")
   };

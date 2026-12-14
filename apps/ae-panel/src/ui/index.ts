@@ -42,6 +42,7 @@ let attempt = 0;
 let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
 let chat: Chat | undefined;
 let reads = 0;
+let mcpHttpReady = false;
 
 function status(text: string, kind = "idle", detail = text): void {
   if (statusNode !== null) {
@@ -181,12 +182,15 @@ async function connect(): Promise<void> {
     let mcpHttp = "MCP HTTP not started";
     try {
       const http = await bridge.ensureMcpHttp(pairing);
+      mcpHttpReady = true;
       mcpHttp = "MCP HTTP http://127.0.0.1:" + http.port + "/mcp";
     } catch (error) {
+      mcpHttpReady = false;
       mcpHttp =
         "MCP HTTP unavailable (" + (error instanceof Error ? error.message : "unknown") + ")";
     }
     if (disposed) {
+      mcpHttpReady = false;
       await bridge.shutdownOwnedBridge();
       await bridge.shutdownMcpHttp();
       return;
@@ -254,6 +258,7 @@ async function connect(): Promise<void> {
 }
 window.addEventListener("beforeunload", () => {
   disposed = true;
+  mcpHttpReady = false;
   if (reconnectTimer !== undefined) clearTimeout(reconnectTimer);
   socket?.terminate();
   void bridge?.shutdownOwnedBridge();
@@ -271,6 +276,7 @@ try {
   }
   chat = startChat(requireNode, extensionPath(), {
     storage,
+    isMcpHttpReady: () => mcpHttpReady,
     host: {
       async listComps() {
         const data = (await readHost("listComps", { limit: LIMITS.compPage })) as {

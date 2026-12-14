@@ -88,7 +88,10 @@ list for switching settings or attaching context. Each answer shows one
 line of what the AI did (click it for the steps), the reply, and which layers
 changed with the Ctrl+Z hint. A red line appears under the top bar only when
 the connection fails. Chat works with an API key directly inside the panel (no
-WSL needed) and also supports Claude Code in WSL when installed. The installer
+WSL needed) and also supports a native Claude Code install on Windows or macOS
+(automatically detected, or overridden with `claudePath` in `settings.json`,
+using the panel's loopback MCP HTTP endpoint) with Claude Code in WSL as a
+fallback when installed. The installer
 leaves other tools alone and does not change Adobe preferences or folder
 permissions.
 
@@ -124,9 +127,9 @@ in the repository, logs or panel files; from WSL, `npm run panel:api-key`
 writes to the Windows folder, offers once to copy an existing
 `~/.config/ae-motion-agent/api-key.json` if no Windows file exists yet, and
 removes the old WSL key file afterwards so only one copy remains. Choose
-**API key** in the panel's settings menu (without `agent.json`, API key is the
-only enabled backend). Requests are billed to that key; switching between
-Subscription and API key starts a new chat.
+**API key** in the panel's settings menu (without a native Claude Code install
+or `agent.json`, API key is the only enabled backend). Requests are billed to
+that key; switching between Subscription and API key starts a new chat.
 
 You can check the connection without modifying your project:
 

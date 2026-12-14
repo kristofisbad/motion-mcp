@@ -19,8 +19,17 @@ import {
   validModelId,
   type ProviderId
 } from "../../../../scripts/api-providers.mjs";
+import { readPairing } from "../bridge/embedded";
 import { inPanelSpawn, type InPanelSpawnOptions } from "./api-host";
 import { listModelsForKeyFile } from "./api-session";
+import {
+  buildNativeMcpConfig,
+  detectNativeClaude,
+  isValidNativeClaudePath,
+  prepareNativeClaudeFiles,
+  type DetectOptions,
+  type NativePrepFs
+} from "./claude-detect";
 import {
   formatUserInstructions,
   readUserInstructions,
@@ -34,14 +43,29 @@ import {
   type ThinkingLevel
 } from "./thinking";
 
-export { PROVIDERS, normalizeBaseUrl, validKey, type ProviderId };
+export {
+  PROVIDERS,
+  buildNativeMcpConfig,
+  detectNativeClaude,
+  isValidNativeClaudePath,
+  normalizeBaseUrl,
+  prepareNativeClaudeFiles,
+  validKey,
+  type DetectOptions,
+  type NativePrepFs,
+  type ProviderId
+};
 
 export interface AgentConfig {
   schemaVersion: 1;
   // Panel extension folder (to read pairing.json for the in-panel API agent).
   extensionPath?: string;
+  // Detected native Claude Code binary (Windows/macOS); chosen at chat start,
+  // never stored in agent.json.
+  nativeClaude?: string;
   // WSL paths written by the panel installer for Claude Code; absent in
-  // standalone installs, which offer only the API-key backend.
+  // standalone installs, which offer only the API-key backend (unless native
+  // Claude Code is detected).
   claude?: string;
   mcpConfig?: string;
   workdir?: string;
@@ -96,9 +120,16 @@ export type AgentEvent =
 export type Spawn = (
   command: string,
   args: string[],
-  options: { windowsHide: boolean }
+  options: { windowsHide: boolean; cwd?: string }
 ) => ChildProcessWithoutNullStreams;
 export type ApiSpawn = (options: InPanelSpawnOptions) => ChildProcessWithoutNullStreams;
+export type SubscriptionMode = "native" | "wsl" | null;
+export interface NativeClaudeOptions {
+  isMcpHttpReady?: () => boolean;
+  readToken?: (extensionPath: string) => string;
+  userDataDir?: string;
+  fs?: NativePrepFs;
+}
 
 export const TOOL_PREFIX = "mcp__motion-mcp__";
 // Covered owner actions, generated from the contracts so the prompt cannot
@@ -163,35 +194,37 @@ export function readAgentConfig(extensionPath: string): AgentConfig {
     (raw.apiAgent !== undefined && !path(raw.apiAgent)) ||
     raw.backend !== undefined ||
     // Like backend: chosen in the panel, never read from agent.json.
-    raw.apiModel !== undefined
+    raw.apiModel !== undefined ||
+    raw.nativeClaude !== undefined
   )
     throw new Error("The panel agent is not configured. Reinstall the panel from WSL.");
   return raw as unknown as AgentConfig;
 }
-export function hasSubscriptionBackend(config: AgentConfig): boolean {
-  return (
+export function subscriptionMode(config: AgentConfig): SubscriptionMode {
+  if (typeof config.nativeClaude === "string" && config.nativeClaude.length > 0) return "native";
+  if (
     typeof config.claude === "string" &&
     typeof config.mcpConfig === "string" &&
     typeof config.workdir === "string"
-  );
+  )
+    return "wsl";
+  return null;
 }
-export function claudeArgs(
+export function hasSubscriptionBackend(config: AgentConfig): boolean {
+  return subscriptionMode(config) !== null;
+}
+function claudeCommonArgs(
   config: AgentConfig,
+  mcpConfig: string,
   sessionId: string | null,
   userInstructions?: string | null
 ): string[] {
-  if (!hasSubscriptionBackend(config))
-    throw new Error("Claude Code subscription is not configured.");
   const effort =
     config.effort && ANTHROPIC_THINKING_LEVELS.includes(config.effort as ThinkingLevel)
       ? config.effort
       : null;
   const appended = formatUserInstructions(userInstructions);
   return [
-    "--cd",
-    config.workdir!,
-    "-e",
-    config.claude!,
     "-p",
     "--input-format",
     "stream-json",
@@ -203,14 +236,14 @@ export function claudeArgs(
     "",
     "--strict-mcp-config",
     "--mcp-config",
-    config.mcpConfig!,
+    mcpConfig,
     "--allowedTools",
     TOOL_PREFIX + "*",
     "--permission-mode",
     "dontAsk",
     // No user settings, memory or skills. "project" loads only the working
-    // directory's .claude/settings.json, which the installer writes to exclude
-    // every CLAUDE.md (parent folders' .claude/CLAUDE.md would load otherwise).
+    // directory's .claude/settings.json, which excludes every CLAUDE.md
+    // (parent folders' .claude/CLAUDE.md would load otherwise).
     "--setting-sources",
     "project",
     "--disable-slash-commands",
@@ -221,6 +254,35 @@ export function claudeArgs(
     ...(effort ? ["--effort", effort] : []),
     ...(sessionId === null ? [] : ["--resume", sessionId])
   ];
+}
+export function claudeArgs(
+  config: AgentConfig,
+  sessionId: string | null,
+  userInstructions?: string | null
+): string[] {
+  if (
+    typeof config.claude !== "string" ||
+    typeof config.mcpConfig !== "string" ||
+    typeof config.workdir !== "string"
+  )
+    throw new Error("Claude Code subscription is not configured.");
+  return [
+    "--cd",
+    config.workdir,
+    "-e",
+    config.claude,
+    ...claudeCommonArgs(config, config.mcpConfig, sessionId, userInstructions)
+  ];
+}
+export function nativeClaudeArgs(
+  config: AgentConfig,
+  mcpConfig: string,
+  sessionId: string | null,
+  userInstructions?: string | null
+): string[] {
+  if (typeof config.nativeClaude !== "string" || !config.nativeClaude)
+    throw new Error("Native Claude Code is not configured.");
+  return claudeCommonArgs(config, mcpConfig, sessionId, userInstructions);
 }
 // Provider's tool-capable models for the settings menu, key-file model first,
 // plus what the provider takes (images) or an error.
@@ -493,7 +555,8 @@ export function createAgent(
   initial: AgentConfig,
   onEvent: (event: AgentEvent) => void,
   spawn: Spawn = nodeSpawn as unknown as Spawn,
-  apiSpawn: ApiSpawn = inPanelSpawn
+  apiSpawn: ApiSpawn = inPanelSpawn,
+  nativeOptions?: NativeClaudeOptions
 ): Agent {
   let config = initial;
   const activeBackend = (): Backend =>
@@ -620,16 +683,38 @@ export function createAgent(
   }
   function start(): ChildProcessWithoutNullStreams {
     const userInstructions = readUserInstructions();
-    const process =
-      activeBackend() === "api"
-        ? apiSpawn({
-            extensionPath: config.extensionPath ?? "",
-            model: config.apiModel ?? null,
-            effort: config.effort ?? null,
-            resume: sessionId,
-            ...(userInstructions ? { userInstructions } : {})
-          })
-        : spawn("wsl.exe", claudeArgs(config, sessionId, userInstructions), { windowsHide: true });
+    let process: ChildProcessWithoutNullStreams;
+    if (activeBackend() === "api") {
+      process = apiSpawn({
+        extensionPath: config.extensionPath ?? "",
+        model: config.apiModel ?? null,
+        effort: config.effort ?? null,
+        resume: sessionId,
+        ...(userInstructions ? { userInstructions } : {})
+      });
+    } else if (subscriptionMode(config) === "native") {
+      if (!nativeOptions?.isMcpHttpReady?.()) {
+        throw new Error(
+          "The panel's local MCP endpoint is not running (port 38423 may be in use). Switch to the API key backend or close the other app."
+        );
+      }
+      const readToken = nativeOptions.readToken ?? ((ext: string) => readPairing(ext).token);
+      const token = readToken(config.extensionPath ?? "");
+      const { workdir, mcpConfig } = prepareNativeClaudeFiles({
+        ...(nativeOptions.userDataDir ? { userDataDir: nativeOptions.userDataDir } : {}),
+        token,
+        ...(nativeOptions.fs ? { fs: nativeOptions.fs } : {})
+      });
+      process = spawn(
+        config.nativeClaude!,
+        nativeClaudeArgs(config, mcpConfig, sessionId, userInstructions),
+        { cwd: workdir, windowsHide: true }
+      );
+    } else {
+      process = spawn("wsl.exe", claudeArgs(config, sessionId, userInstructions), {
+        windowsHide: true
+      });
+    }
     let buffer = "";
     let stderr = "";
     process.stdout.setEncoding("utf8");

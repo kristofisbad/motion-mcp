@@ -1,6 +1,7 @@
 // Owner settings that live in the per-user data folder next to api-key.json
 // (D15, Stage 19): AI-written expressions are off unless the owner turns them
-// on. The in-panel agent, HTTP endpoint and stdio MCP server all read the same
+// on, and an optional `claudePath` overrides native Claude Code detection. The
+// in-panel agent, HTTP endpoint and stdio MCP server all read the same
 // settings.json; `AE_MOTION_EXPRESSIONS` and `--expressions` flags still override.
 import { readFileSync } from "node:fs";
 import { userPaths } from "./user-paths";
@@ -8,6 +9,17 @@ import { userPaths } from "./user-paths";
 export const SETTINGS_ENV = "AE_MOTION_EXPRESSIONS";
 export function settingsFile(dir?: string): string {
   return userPaths(dir).settingsFile;
+}
+/** Optional native Claude Code binary override from settings.json, or null when unset. */
+export function readClaudePathSetting(file: string = settingsFile()): string | null {
+  try {
+    const parsed = JSON.parse(readFileSync(file, "utf8")) as unknown;
+    if (typeof parsed !== "object" || parsed === null) return null;
+    const value = (parsed as { claudePath?: unknown }).claudePath;
+    return typeof value === "string" && value.length > 0 ? value : null;
+  } catch {
+    return null;
+  }
 }
 let override: boolean | undefined;
 /** Test and launcher hook: force the setting; undefined restores env/file lookup. */

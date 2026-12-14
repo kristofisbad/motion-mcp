@@ -17,14 +17,32 @@
   line's detail says so.
 - The installer (WSL) writes `agent.json` (WSL paths of Claude Code, an MCP
   config naming only this repo's server, and an empty working directory under
-  `~/.cache/ae-motion-agent/agent`); without Claude Code no `agent.json` is
-  written and the panel runs on the API-key backend only (Subscription disabled
-  in the settings menu). Older `agent.json` files carrying unused `node`/
-  `apiAgent` fields are still accepted on read.
+  `~/.cache/ae-motion-agent/agent`). At chat start, the panel first checks for a
+  native Claude Code binary (`apps/ae-panel/src/agent/claude-detect.ts`,
+  absolute paths only, no shell): `%USERPROFILE%\.local\bin\claude.exe` and
+  `%LOCALAPPDATA%\Programs\claude\claude.exe` on Windows (never `.cmd`/`.bat`),
+  or `~/.local/bin/claude`, `/opt/homebrew/bin/claude` and
+  `/usr/local/bin/claude` on macOS. An optional `claudePath` in
+  `userPaths().settingsFile` overrides detection and must be an absolute path to
+  an existing file with the right executable name (`claude.exe` on Windows,
+  `claude` on macOS). Choice order: native when detected, else WSL when
+  `agent.json` has the WSL fields, else API-key backend only (Subscription
+  disabled in the settings menu). Older `agent.json` files carrying unused
+  `node`/`apiAgent` fields are still accepted on read; `nativeClaude` is never
+  read from `agent.json`.
 - Subscription backend: one long-lived Claude Code process per conversation
-  (`wsl.exe --cd <workdir> -e claude -p`, stream-json in and out, partial
-  messages) with only this project's MCP server and only
-  `mcp__motion-mcp__*` tools (no shell, file or web tools). `PANEL_PROMPT`
+  (native binary spawned directly with `windowsHide` and `cwd` set to
+  `userPaths().claudeWorkdir`, or WSL fallback `wsl.exe --cd <workdir> -e claude`,
+  with `-p`, stream-json in and out, partial messages) with only this project's
+  MCP server and only `mcp__motion-mcp__*` tools (no shell, file or web tools).
+  On native runs, the panel requires its own loopback MCP HTTP endpoint
+  (`http://127.0.0.1:38423/mcp`) to be running before starting (if the port was
+  taken, subscription start fails with a short readable error while the API
+  backend still works); each start prepares `claude-workdir/.claude/settings.json`
+  with the same `claudeMdExcludes` and atomically writes `mcp.json` (0600 where
+  honoured) in the user data folder with the pairing token from
+  `readPairing(extensionPath)` (never on argv, in logs or in errors), keeping
+  the server name `motion-mcp`. `PANEL_PROMPT`
   is the whole system prompt (`--system-prompt`); `--setting-sources project`
   loads no user settings or memory, and `--disable-slash-commands` drops
   skills (measured 2026-10-28: a first request fell from 15.1k to 8.0k
@@ -53,8 +71,9 @@
   `kill()`, `killed`, `close`/`error`) so `runner.ts` keeps one event path.
   Paths come from `userPaths()` (`%APPDATA%\ae-motion-agent\api-key.json`,
   `…\settings.json`, `…\instructions.txt`, `…\model-caps.json`,
-  `…\api-sessions`, `…\logs\audit`; `~/Library/Application Support/ae-motion-agent`
-  on macOS), the pairing token from `pairing.json` (`readPairing`), and
+  `…\claude-workdir`, `…\api-sessions`, `…\logs\audit`;
+  `~/Library/Application Support/ae-motion-agent` on macOS), the pairing token
+  from `pairing.json` (`readPairing`), and
   expressions from `expressionsEnabled()` (reading `userPaths().settingsFile`).
   User instructions (`instructions.txt`, plain text, up to 4000 characters)
   are appended after `PANEL_PROMPT` under a fixed header stating that the
@@ -178,7 +197,9 @@ owner's Dribbble reference (shot 26918673).
   four-row drill-in list (Backend, Model, Thinking, Instructions) where each row
   shows its current value and opens its page in place with a back arrow:
   - **Backend**: "Subscription | API key" segmented control (Subscription
-    disabled without a valid `agent.json`; switching clears a non-empty thread)
+    disabled without a detected native Claude Code or a valid `agent.json`;
+    the page header shows a one-word `Native` or `WSL` hint while Subscription
+    is active; switching clears a non-empty thread)
     and, on API key, the key form (provider picker, server URL for custom
     servers, masked key field that never shows a saved key, inline Remove
     confirm, and Save which writes `userPaths().keyFile` atomically and calls

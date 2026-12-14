@@ -48,6 +48,7 @@ export interface ChatHost {
 export interface ChatOptions {
   host: ChatHost;
   storage?: Pick<Storage, "getItem" | "setItem"> | undefined;
+  isMcpHttpReady?: (() => boolean) | undefined;
 }
 export interface Chat {
   // Connection result from the bridge status line ("ok", "error" or "idle").
@@ -724,7 +725,13 @@ export function startChat(
     const subscriptionAvailable =
       agentConfig !== null && runner !== null && runner.hasSubscriptionBackend(agentConfig);
 
-    const back = backRow("Backend", () => openSubmenu(panel, openSettingsRoot));
+    const subHint =
+      backend === "subscription" && subscriptionAvailable
+        ? agentConfig?.nativeClaude
+          ? "Native"
+          : "WSL"
+        : "";
+    const back = backRow("Backend", () => openSubmenu(panel, openSettingsRoot), subHint);
     const segs = segments(
       BACKENDS.map(([id, label]) => ({
         label,
@@ -1557,7 +1564,12 @@ export function startChat(
       // mode (subscription backend disabled).
       config = { schemaVersion: 1, model: null };
     }
-    agentConfig = { ...config, extensionPath };
+    const nativeClaude = runner!.detectNativeClaude?.() ?? null;
+    agentConfig = {
+      ...config,
+      extensionPath,
+      ...(nativeClaude ? { nativeClaude } : {})
+    };
     const subscriptionAvailable = runner!.hasSubscriptionBackend(agentConfig);
     const model = stored(MODEL_KEY, MODELS),
       effort = stored(EFFORT_KEY, EFFORTS),
@@ -1583,7 +1595,10 @@ export function startChat(
           reported = event.model;
           showModel();
         } else onEvent(event);
-      }
+      },
+      undefined,
+      undefined,
+      options.isMcpHttpReady ? { isMcpHttpReady: options.isMcpHttpReady } : undefined
     );
     if (!api || modelList !== null) reconcileEffort();
     showModel();
