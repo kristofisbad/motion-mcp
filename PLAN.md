@@ -1,9 +1,8 @@
 # Motion MCP — Plan
 
-Current stage: **Stage 18 — Any-provider API key for the panel** (owner's go
-2026-12-14). Then Stage 13 Templates v2 after the owner's go, then the
-Stage 15 decision (Stage 17 shipped 2026-12-14; Stage 16 was tried, dropped
-by the owner on 2026-12-08 and reverted; D19). Target: Windows 11 +
+Current stage: **Stage 13 — Templates v2**, waiting for the owner's go
+(Stage 18 shipped 2026-12-14; Stage 16 was tried, dropped by the owner on
+2026-12-08 and reverted; D19). Then the Stage 15 decision. Target: Windows 11 +
 **Adobe After Effects 2026**, the primary tested version (AE 2027 is supported
 by the code but not the primary target; the panel loads in AE 2024 or newer,
 untested below 2026), developed from WSL. Quality target: editable,
@@ -396,11 +395,12 @@ Sizes: S (an evening), M (a few sessions), L (a week+ of spare time).
 | —      | —          | video-scripts fix list (2026-12-07): stale project, named effect/carousel errors, inspect `fields` + cap                      |
 | 16     | —          | Tried and dropped (owner, 2026-12-08): user-installed action packs and Scripts-folder calling — reverted (9d695dc, D19)       |
 | 17     | `stage-17` | Built-in operations: strokes/dashes, masks, comp settings, transform, text, shapes, gradients, styles, time, import (D20–D35) |
+| 18     | `stage-18` | Panel API key for any provider: Anthropic or OpenAI-compatible adapters, provider model menu, `panel:api-key` setup (D37)     |
 
 Rules for all shipped stages are in `ae-motion-contracts`. Stage 6 was never
 used.
 
-### Stage 13 — Templates v2 (L, after Stage 18)
+### Stage 13 — Templates v2 (L, current)
 
 Goal: good-looking motion from the owner's taste, plus layouts and rigs (§4.1).
 
@@ -441,76 +441,6 @@ explainer test matched a full 28 s ad frame by frame, but staying usable needs
 a measurement tool that reads every reference frame, which does not exist yet.
 The only open item is the owner's decision: continue (with a new stage plan
 that includes the measurement tool), park, or drop.
-
-### Stage 18 — Any-provider API key for the panel (M, current)
-
-Goal: the panel's API-key backend works with any provider's key, not only
-Anthropic. The MCP server already works from any MCP client (Claude Code,
-Gemini through agy, Mistral Vibe: `ae_status` and `ae_capabilities` answered
-on 2026-12-14).
-
-- Two adapters behind the one session loop (`api-session.ts`): Anthropic
-  Messages (today's) and OpenAI-compatible Chat Completions with tool calls
-  and streaming. Chat Completions covers OpenAI, Mistral, Gemini (OpenAI
-  endpoint), DeepSeek, xAI, Groq, OpenRouter and local servers (Ollama, LM
-  Studio). History is stored provider-neutrally, so a resumed session still
-  loads.
-- `npm run panel:api-key` asks for the provider (or a custom base URL) and
-  the key with hidden input. The key file becomes
-  `{provider, baseUrl, key}`, mode 0600. An existing Anthropic key keeps
-  working. Base URLs are https, or loopback for local servers.
-- The model menu lists the provider's models (its `/models` endpoint,
-  filtered to tool-capable ones where the provider says so), with a manual
-  model id as fallback. Thinking and effort apply only where the provider
-  supports them. A UI change beyond the menu's contents needs an owner
-  mock-up first.
-- Tool results: images go only to providers that accept image input; others
-  get the text part and a note to describe the frame from `Check:` warnings.
-- Tests: adapter unit tests with recorded fake replies (tool call, parallel
-  calls, streaming deltas, refusal, rate limit, bad key); real runs with the
-  owner's Mistral key (plan → apply → render on a scratch comp) and, if the
-  owner adds them, a Gemini or OpenAI key.
-
-Design (D37, decided 2026-12-14):
-
-- Providers and the key file live in `scripts/api-providers.mjs` (presets:
-  label, adapter, base URL, images, effort, output-cap field, stream usage,
-  key optional), shared by the setup script and the bundled agent. Key file
-  `~/.config/ae-motion-agent/api-key.json` (0600):
-  `{schemaVersion: 1, provider, baseUrl, key, model, images?}`; known
-  providers always use their preset URL. The Stage 11 file
-  `anthropic-api-key` is still read when the new one is missing.
-- Stored history stays the existing Anthropic-shaped schema 1 (text, image,
-  tool_use, tool_result, thinking), so old sessions resume. The
-  OpenAI-compatible adapter converts it per request: thinking dropped, tool
-  ids mapped to 9-character alphanumerics (Mistral's rule, valid everywhere),
-  tool-result images moved into one user message after the tool messages
-  (tool messages are text-only) or replaced by a text note when the provider
-  takes no images. Provider-specific data a reply must send back (Gemini's
-  thought signatures on tool calls) is kept on the stored block and removed
-  before an Anthropic request.
-- The adapter uses Windows Node 22's `fetch` with its own SSE parser (no new
-  dependency) and emits Anthropic-shaped stream events (`message_start`,
-  `content_block_start` text/tool_use/thinking, `text_delta`,
-  `message_delta` with usage), so the panel runner keeps one event path.
-- `api-agent --list-models` prints the provider's tool-capable models; the
-  panel menu shows them in place of the four Claude models (the key file's
-  model first). The effort row is disabled where the provider takes none.
-
-- [x] Shared provider presets and key file (`scripts/api-providers.mjs`).
-- [x] Adapter split in `api-session.ts`; OpenAI-compatible adapter;
-      `api-agent` reads the key file and lists models; adapter tests.
-- [x] `npm run panel:api-key`: provider, base URL (custom), hidden key,
-      model picked from the provider's list; launcher passes `--list-models`.
-- [x] Runner and settings menu: provider models, model ids beyond Claude's,
-      effort only where supported.
-- [x] Docs: `ae-motion-contracts` panel section, D37, README.
-- [ ] Real runs with the owner's Mistral key; Anthropic and Claude Code
-      still work.
-
-**Checkpoint 18:** the owner chats in the panel with a Mistral key and builds
-a small animation in a new comp; switching back to the Anthropic key or Claude
-Code still works.
 
 ### Backlog (fix when a stage touches the area)
 
@@ -610,5 +540,5 @@ Code still works.
 
 ## 12. Next action
 
-Stage 18 is being built (owner's go 2026-12-14). Then Stage 13, Templates v2,
-after the owner's go.
+Stage 18 shipped (Checkpoint 18 passed with a Mistral key on AE 2026,
+2026-12-14). Next: Stage 13, Templates v2, after the owner's go.
