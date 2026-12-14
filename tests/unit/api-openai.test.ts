@@ -33,7 +33,6 @@ function makeConfig(overrides: Partial<KeyConfig> = {}): KeyConfig {
     key: FAKE_KEY,
     model: "gpt-4o",
     images: true,
-    effort: true,
     maxTokensField: "max_completion_tokens",
     streamUsage: true,
     ...overrides
@@ -145,6 +144,7 @@ function setupSession(
     hostHandler?: ToolHost["call"];
     sleep?: (ms: number) => Promise<void>;
     idleTimeoutMs?: number;
+    modelCapsFile?: string | null;
   } = {}
 ) {
   const dir = opts.dir ?? mkdtempSync(join(tmpdir(), "api-openai-"));
@@ -158,6 +158,7 @@ function setupSession(
   const api = createOpenAiApi(config, {
     fetch,
     sleep,
+    modelCapsFile: opts.modelCapsFile ?? null,
     ...(opts.idleTimeoutMs !== undefined ? { idleTimeoutMs: opts.idleTimeoutMs } : {})
   });
   const { host, calls } = fakeHost(opts.hostHandler);
@@ -758,8 +759,8 @@ test("request body fields match preset: stream_options, reasoning_effort, maxTok
       sse([{ choices: [{ delta: { content: "ok" }, finish_reason: "stop" }] }, "data: [DONE]"])
     );
 
-  // OpenAI preset with xhigh effort -> reasoning_effort: "high", stream_options, max_completion_tokens
-  const s1 = setupSession(makeConfig(), [ok], { effort: "xhigh" });
+  // OpenAI reasoning model (o3) with xhigh effort -> reasoning_effort: "high", stream_options, max_completion_tokens
+  const s1 = setupSession(makeConfig({ model: "o3" }), [ok], { effort: "xhigh" });
   await s1.session.send("hi");
   const b1 = s1.requests[0]!.body;
   assert.deepEqual(b1.stream_options, { include_usage: true });
@@ -768,12 +769,12 @@ test("request body fields match preset: stream_options, reasoning_effort, maxTok
   assert.equal("$schema" in b1.tools[0].function.parameters, false);
   assert.equal(s1.requests[0]!.headers["authorization"], "Bearer " + FAKE_KEY);
 
-  // Mistral preset with high effort -> no reasoning_effort, no stream_options, no max_completion_tokens
+  // Mistral non-reasoning model with high effort -> no reasoning_effort, no stream_options, no max_completion_tokens
   const s2 = setupSession(
     makeConfig({
       provider: "mistral",
       label: "Mistral",
-      effort: false,
+      model: "mistral-large-latest",
       streamUsage: false,
       maxTokensField: null
     }),
@@ -787,16 +788,45 @@ test("request body fields match preset: stream_options, reasoning_effort, maxTok
   assert.equal("max_completion_tokens" in b2, false);
   assert.equal("max_tokens" in b2, false);
 
-  // Low/medium effort mapping
+  // Low/medium effort mapping on reasoning model
   for (const [panelEffort, expected] of [
     ["low", "low"],
     ["medium", "medium"],
     ["max", "high"]
   ] as const) {
-    const s = setupSession(makeConfig(), [ok], { effort: panelEffort });
+    const s = setupSession(makeConfig({ model: "gpt-5" }), [ok], { effort: panelEffort });
     await s.session.send("hi");
     assert.equal(s.requests[0]!.body.reasoning_effort, expected);
   }
+
+  // Mistral Magistral on/off -> prompt_mode: "reasoning" when on, omitted when off
+  const magOn = setupSession(
+    makeConfig({
+      provider: "mistral",
+      label: "Mistral",
+      model: "magistral-medium-latest",
+      streamUsage: false,
+      maxTokensField: null
+    }),
+    [ok],
+    { effort: "on" }
+  );
+  await magOn.session.send("hi");
+  assert.equal(magOn.requests[0]!.body.prompt_mode, "reasoning");
+
+  const magOff = setupSession(
+    makeConfig({
+      provider: "mistral",
+      label: "Mistral",
+      model: "magistral-medium-latest",
+      streamUsage: false,
+      maxTokensField: null
+    }),
+    [ok],
+    { effort: "off" }
+  );
+  await magOff.session.send("hi");
+  assert.equal("prompt_mode" in magOff.requests[0]!.body, false);
 });
 
 test("idle stream timeout aborts with 'The provider stopped responding.'", async () => {
@@ -841,7 +871,6 @@ test("listModelsForKeyFile covers missing file, Anthropic, OpenAI-compatible and
     label: "Anthropic",
     models: [...PANEL_MODELS],
     defaultModel: DEFAULT_API_MODEL,
-    effort: true,
     images: true
   });
 
@@ -875,7 +904,6 @@ test("listModelsForKeyFile covers missing file, Anthropic, OpenAI-compatible and
     label: "Mistral",
     models: ["mistral-custom-pinned", "mistral-large-latest", "mistral-small-latest"],
     defaultModel: "mistral-custom-pinned",
-    effort: false,
     images: true
   });
 
@@ -941,13 +969,15 @@ test("non-SSE 200 replies and empty end_turn replies fail without retrying", asy
   assert.match(rEmpty.result, /OpenAI sent an empty reply\./);
 });
 
-test("reasoning_effort 400 fallback drops the field for the adapter's lifetime without using retries", async () => {
+test("reasoning_effort 400 fallback drops the field and remembers none in model-caps.json", async () => {
+  const capsDir = mkdtempSync(join(tmpdir(), "api-caps-"));
+  const modelCapsFile = join(capsDir, "model-caps.json");
   const okSse = sse([
     { choices: [{ delta: { content: "Recovered." }, finish_reason: "stop" }] },
     "data: [DONE]"
   ]);
   const s = setupSession(
-    makeConfig(),
+    makeConfig({ model: "unknown-model-x" }),
     [
       () => new Response("rate limit", { status: 429 }),
       () => new Response("rate limit", { status: 429 }),
@@ -963,7 +993,7 @@ test("reasoning_effort 400 fallback drops the field for the adapter's lifetime w
       () => sseResponse(okSse),
       () => sseResponse(okSse)
     ],
-    { effort: "high" }
+    { effort: "high", modelCapsFile }
   );
 
   await s.session.send("first");
@@ -976,4 +1006,12 @@ test("reasoning_effort 400 fallback drops the field for the adapter's lifetime w
   await s.session.send("second");
   assert.equal(s.requests.length, 5);
   assert.equal("reasoning_effort" in s.requests[4]!.body, false);
+
+  // Fresh adapter reading the same model-caps.json remembers "none" and omits reasoning_effort from the start.
+  const s2 = setupSession(makeConfig({ model: "unknown-model-x" }), [() => sseResponse(okSse)], {
+    effort: "high",
+    modelCapsFile
+  });
+  await s2.session.send("third");
+  assert.equal("reasoning_effort" in s2.requests[0]!.body, false);
 });

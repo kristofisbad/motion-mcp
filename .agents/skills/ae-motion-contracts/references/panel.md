@@ -52,10 +52,14 @@
   `ChildProcess`-compatible stream-json handle (`stdin`/`stdout`/`stderr`,
   `kill()`, `killed`, `close`/`error`) so `runner.ts` keeps one event path.
   Paths come from `userPaths()` (`%APPDATA%\ae-motion-agent\api-key.json`,
-  `…\settings.json`, `…\api-sessions`, `…\logs\audit`;
-  `~/Library/Application Support/ae-motion-agent` on macOS), the pairing token
-  from `pairing.json` (`readPairing`), and expressions from
-  `expressionsEnabled()` (reading `userPaths().settingsFile`). From WSL,
+  `…\settings.json`, `…\instructions.txt`, `…\model-caps.json`,
+  `…\api-sessions`, `…\logs\audit`; `~/Library/Application Support/ae-motion-agent`
+  on macOS), the pairing token from `pairing.json` (`readPairing`), and
+  expressions from `expressionsEnabled()` (reading `userPaths().settingsFile`).
+  User instructions (`instructions.txt`, plain text, up to 4000 characters)
+  are appended after `PANEL_PROMPT` under a fixed header stating that the
+  built-in rules win on conflict (system prompt on API, `--append-system-prompt`
+  on Claude Code). From WSL,
   `npm run panel:api-key` resolves `%APPDATA%`, writes atomically (`--remove`
   deletes it), offers once to copy an existing
   `~/.config/ae-motion-agent/api-key.json` when no Windows file exists yet, and
@@ -166,28 +170,35 @@ owner's Dribbble reference (shot 26918673).
   ID and name), and below a hairline inserts a starter phrase (Animate in,
   Add an effect, Build a scene, Recreate an image, Render a frame).
 - **Settings pill and menu.** The pill reads "<Model> · <Level>" (model short
-  name, else the model the assistant reports, else "Default"; no level when
-  none is chosen) with a key icon while the API-key backend is on. On the
+  name, else the model the assistant reports, else "Default", or "No key" on a
+  standalone install with no key; no level when none is chosen or the model has
+  no thinking levels) with a key icon while the API-key backend is on. On the
   API-key backend of a non-Anthropic provider the model name is the id's part
-  after the last "/", cut to 24 characters with "…", and the level shows only
-  when the provider takes an effort setting. Its menu, without headings: a
-  "Subscription | API key" segmented control (Subscription disabled without
-  a valid `agent.json`; a switch calls `setBackend`, is stored as
-  `ae-motion-agent.backend`, restored only when available, and clears a
-  non-empty thread like New chat); the model items — the four models Haiku,
-  Sonnet, Opus, Fable (dimmed, still selectable) on the subscription and for an
-  Anthropic key, else one item per model from `listModels` (label = id, the
-  key-file default first, chosen one `on`; while loading one disabled
-  "Loading models…"; on a list error the returned models plus one disabled
-  "Could not list models: <error>"; on an empty list one disabled "No model
-  configured"); a Low/Med/High/XHigh/Max segment row for
-  Claude Code `--effort` / API `effort` (choosing the active level returns to
-  the default; disabled while the provider has no effort setting — the stored
-  level is kept). Model and level apply from the next message and resume the
-  same session; the API model is stored as `ae-motion-agent.apiModel.<provider>`
-  and restored only when that provider still lists it (else its default).
-  Every control is disabled while busy; choices close the menu; menus float
-  above the card, Escape and outside clicks close them.
+  after the last "/", cut to 24 characters with "…". Its menu opens a compact
+  four-row drill-in list (Backend, Model, Thinking, Instructions) where each row
+  shows its current value and opens its page in place with a back arrow:
+  - **Backend**: "Subscription | API key" segmented control (Subscription
+    disabled without a valid `agent.json`; switching clears a non-empty thread)
+    and, on API key, the key form (provider picker, server URL for custom
+    servers, masked key field that never shows a saved key, inline Remove
+    confirm, and Save which writes `userPaths().keyFile` atomically and calls
+    `listModels` to verify). A standalone install with no key shows the key form
+    on the start screen and disables sending until a key is saved.
+  - **Model**: the four Claude models on Subscription / Anthropic, else
+    `listModels` (key-file default first; loading/error/empty disabled items).
+  - **Thinking**: per-model levels from `thinkingLevelsForModel` (Anthropic
+    Claude: Low–Max; OpenAI o-series / gpt-5* and Gemini 2.5+/3: Low–High;
+    Mistral Magistral: On/Off; known non-thinking models: none; unknown models:
+    Low–High once until a 400 rejection records `"none"` in `model-caps.json`).
+    When none, the row reads "Not supported by this model" and is disabled.
+  - **Instructions**: On/Off; opens a 4000-char text box with counter, Clear,
+    and Save.
+    Every control is disabled while busy; choices close the menu; menus float
+    above the card, Escape and outside clicks close them.
+- **Slash commands.** Typing `/` at the start of the prompt opens a filtered
+  command list (`/model`, `/thinking`, `/key`, `/backend`, `/instructions`,
+  `/comp`, `/frame`, `/layers`, `/new`); arrows/Enter/Tab pick, Esc closes,
+  `/thinking ` lists the model's levels, and unknown text sends normally.
 - **Conversation.** User messages as right-aligned bubbles. Per AI turn one
   grey activity line: live status while working; at the end a collapsed
   summary from the tool results ("Inspected, applied 1 plan, checked 1

@@ -452,7 +452,7 @@ Node is the approach Surehand (ConformLabs, MIT) ships.
       agent merged (dffd8e5, key and settings in the per-user folder); open:
       a real-AE chat with a real key (owner adds one) and Claude Code without
       WSL.
-- [ ] Settings redesign (owner approved 2026-12-14, option A + slash
+- [x] Settings redesign (owner approved 2026-12-14, option A + slash
       commands): the settings menu shrinks to three rows (Backend, Model,
       Thinking) that each open a short page in place with a back arrow; the
       Backend page holds the provider list and the API key form (provider,
@@ -462,16 +462,20 @@ Node is the approach Surehand (ConformLabs, MIT) ships.
       `/comp`, `/frame`, `/layers`, `/new`) that opens the same pages or
       actions. A standalone install with no key shows the key form on the
       start screen and disables sending.
-- [ ] User instructions (owner 2026-12-14): a fourth settings row,
+      Merged (in-panel key form with a model-list check that restores the old key
+      on failure, `/` commands); owner check in AE open.
+- [x] User instructions (owner 2026-12-14): a fourth settings row,
       "Instructions", and `/instructions` open a text box whose text is
       added to every chat after the built-in prompt; stored per user in the
       user data folder (never shipped, never the owner's). Built-in safety
       rules win over user text. Mock-up approved 2026-12-14 (fourth row
       showing On/Off, text box with Clear and Save).
-- [ ] Per-model thinking levels: the Thinking page and `/thinking` show only
+      Merged (`instructions.txt`, 4000 characters, both backends).
+- [x] Per-model thinking levels: the Thinking page and `/thinking` show only
       the levels the current model takes (provider model metadata where it
       exists, a built-in table of known model families, else try once and
       remember a refusal for that model); none means the row says so.
+      Merged (`thinking.ts` table, refusals remembered in `model-caps.json`).
 - [x] MCP for other apps without Node: the panel serves the MCP tools on
       loopback HTTP with the pairing token, so Claude Code, Claude Desktop,
       Cursor and others connect by URL. Never beyond loopback.

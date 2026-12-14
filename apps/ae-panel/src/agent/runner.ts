@@ -3,15 +3,38 @@
 // backend, turning their stream-json output into events. Loaded by the panel
 // UI through CEP Node (mixed context); bundled for node16.
 import { spawn as nodeSpawn, type ChildProcessWithoutNullStreams } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { listCoveredOwnerActions } from "@motion-mcp/contracts";
 import { userPaths } from "@motion-mcp/core";
+import { writeKeyFileAtomically } from "../../../../scripts/api-key-path.mjs";
 // Pure data plus function bodies at load (no Node 17+ API runs at import), so
 // the CEP node16 bundle can share the model-id rule with the agent process.
-import { validModelId } from "../../../../scripts/api-providers.mjs";
+import {
+  PROVIDERS,
+  normalizeBaseUrl,
+  parseKeyFile,
+  serializeKeyFile,
+  validKey,
+  validModelId,
+  type ProviderId
+} from "../../../../scripts/api-providers.mjs";
 import { inPanelSpawn, type InPanelSpawnOptions } from "./api-host";
 import { listModelsForKeyFile } from "./api-session";
+import {
+  formatUserInstructions,
+  readUserInstructions,
+  writeUserInstructions
+} from "./instructions";
+import { readModelCaps } from "./model-caps";
+import {
+  ALL_THINKING_LEVELS,
+  ANTHROPIC_THINKING_LEVELS,
+  type ModelCaps,
+  type ThinkingLevel
+} from "./thinking";
+
+export { PROVIDERS, normalizeBaseUrl, validKey, type ProviderId };
 
 export interface AgentConfig {
   schemaVersion: 1;
@@ -152,9 +175,18 @@ export function hasSubscriptionBackend(config: AgentConfig): boolean {
     typeof config.workdir === "string"
   );
 }
-export function claudeArgs(config: AgentConfig, sessionId: string | null): string[] {
+export function claudeArgs(
+  config: AgentConfig,
+  sessionId: string | null,
+  userInstructions?: string | null
+): string[] {
   if (!hasSubscriptionBackend(config))
     throw new Error("Claude Code subscription is not configured.");
+  const effort =
+    config.effort && ANTHROPIC_THINKING_LEVELS.includes(config.effort as ThinkingLevel)
+      ? config.effort
+      : null;
+  const appended = formatUserInstructions(userInstructions);
   return [
     "--cd",
     config.workdir!,
@@ -184,21 +216,115 @@ export function claudeArgs(config: AgentConfig, sessionId: string | null): strin
     "--disable-slash-commands",
     "--system-prompt",
     PANEL_PROMPT,
+    ...(appended ? ["--append-system-prompt", appended] : []),
     ...(config.model === null ? [] : ["--model", config.model]),
-    ...(config.effort ? ["--effort", config.effort] : []),
+    ...(effort ? ["--effort", effort] : []),
     ...(sessionId === null ? [] : ["--resume", sessionId])
   ];
 }
 // Provider's tool-capable models for the settings menu, key-file model first,
-// plus what the provider takes (effort, images) or an error.
+// plus what the provider takes (images) or an error.
 export interface ModelList {
   provider: string | null;
   label: string | null;
   models: string[];
   defaultModel: string | null;
-  effort: boolean;
   images: boolean;
   error?: string | undefined;
+}
+export interface KeyStatus {
+  hasKey: boolean;
+  provider: ProviderId | null;
+  label: string | null;
+  baseUrl: string | null;
+  model: string | null;
+}
+export function readKeyStatus(keyFile: string = userPaths().keyFile): KeyStatus {
+  try {
+    const config = parseKeyFile(readFileSync(keyFile, "utf8"));
+    return {
+      hasKey: true,
+      provider: config.provider,
+      label: config.label,
+      baseUrl: config.baseUrl,
+      model: config.model
+    };
+  } catch {
+    return { hasKey: false, provider: null, label: null, baseUrl: null, model: null };
+  }
+}
+export function saveKeyFile(
+  input: {
+    provider: ProviderId;
+    baseUrl?: string | null;
+    key?: string | null;
+    keepExistingKey?: boolean;
+    model?: string | null;
+  },
+  keyFile: string = userPaths().keyFile
+): KeyStatus {
+  const preset = PROVIDERS[input.provider];
+  if (!preset) throw new Error("Unknown provider.");
+  let key = input.key ?? "";
+  if (input.keepExistingKey && !key) {
+    try {
+      const existing = parseKeyFile(readFileSync(keyFile, "utf8"));
+      if (existing.provider === input.provider) key = existing.key;
+    } catch {
+      // No existing key to keep.
+    }
+  }
+  if (!validKey(input.provider, key)) {
+    throw new Error(`That does not look like a valid ${preset.label} API key.`);
+  }
+  const baseUrl = preset.baseUrl ?? normalizeBaseUrl(input.baseUrl ?? "");
+  const serialized = serializeKeyFile({
+    provider: input.provider,
+    baseUrl,
+    key,
+    model: input.model ?? null
+  });
+  writeKeyFileAtomically(serialized, keyFile, null);
+  return {
+    hasKey: true,
+    provider: input.provider,
+    label: preset.label,
+    baseUrl,
+    model: input.model ?? null
+  };
+}
+export function readKeyFileBytes(keyFile: string = userPaths().keyFile): Buffer | null {
+  try {
+    return readFileSync(keyFile);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return null;
+    throw err;
+  }
+}
+export function restoreKeyFileBytes(
+  bytes: Buffer | Uint8Array | null,
+  keyFile: string = userPaths().keyFile
+): void {
+  if (bytes === null) {
+    rmSync(keyFile, { force: true });
+    return;
+  }
+  writeKeyFileAtomically(bytes, keyFile, null);
+}
+export function removeKeyFile(keyFile: string = userPaths().keyFile): void {
+  rmSync(keyFile, { force: true });
+}
+export function readInstructions(filePath: string = userPaths().instructionsFile): string {
+  return readUserInstructions(filePath);
+}
+export function saveInstructions(
+  text: string,
+  filePath: string = userPaths().instructionsFile
+): string {
+  return writeUserInstructions(text, filePath);
+}
+export function getModelCaps(filePath: string = userPaths().modelCapsFile): ModelCaps {
+  return readModelCaps(filePath);
 }
 export interface ListModelsOptions {
   keyFile?: string;
@@ -213,7 +339,6 @@ function badModelList(error: string): ModelList {
     label: null,
     models: [],
     defaultModel: null,
-    effort: false,
     images: false,
     error
   };
@@ -229,8 +354,7 @@ function sanitizeModelList(raw: unknown): ModelList {
   if (provider === undefined || label === undefined)
     return badModelList("The model list was unreadable.");
   if (!Array.isArray(event.models)) return badModelList("The model list was unreadable.");
-  if (typeof event.effort !== "boolean" || typeof event.images !== "boolean")
-    return badModelList("The model list was unreadable.");
+  if (typeof event.images !== "boolean") return badModelList("The model list was unreadable.");
   const models = event.models
     .filter((id): id is string => validModelId(id))
     .slice(0, MAX_LISTED_MODELS);
@@ -243,7 +367,6 @@ function sanitizeModelList(raw: unknown): ModelList {
     label,
     models,
     defaultModel,
-    effort: event.effort,
     images: event.images,
     ...(typeof event.error === "string" ? { error: event.error.slice(0, 300) } : {})
   };
@@ -496,15 +619,17 @@ export function createAgent(
     current?.kill();
   }
   function start(): ChildProcessWithoutNullStreams {
+    const userInstructions = readUserInstructions();
     const process =
       activeBackend() === "api"
         ? apiSpawn({
             extensionPath: config.extensionPath ?? "",
             model: config.apiModel ?? null,
             effort: config.effort ?? null,
-            resume: sessionId
+            resume: sessionId,
+            ...(userInstructions ? { userInstructions } : {})
           })
-        : spawn("wsl.exe", claudeArgs(config, sessionId), { windowsHide: true });
+        : spawn("wsl.exe", claudeArgs(config, sessionId, userInstructions), { windowsHide: true });
     let buffer = "";
     let stderr = "";
     process.stdout.setEncoding("utf8");
@@ -589,7 +714,8 @@ export function createAgent(
     },
     setEffort(effort: string | null) {
       if (effort === (config.effort ?? null)) return;
-      if (effort !== null && !PANEL_EFFORTS.includes(effort)) throw new Error("Unknown effort.");
+      if (effort !== null && !ALL_THINKING_LEVELS.includes(effort as ThinkingLevel))
+        throw new Error("Unknown effort.");
       restartWith({ ...config, effort });
     },
     setBackend(backend: Backend) {

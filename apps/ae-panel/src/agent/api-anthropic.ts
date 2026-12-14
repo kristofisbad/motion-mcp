@@ -2,6 +2,7 @@
 // Messages stream behind ModelApi with the same wire format shipped in Stage 11.
 import type Anthropic from "@anthropic-ai/sdk";
 import { MAX_TOKENS, type ContentBlock, type MessageParam, type ModelApi } from "./api-session";
+import { thinkingLevelsForModel, type ThinkingLevel } from "./thinking";
 
 type Params = Anthropic.Beta.Messages.MessageCreateParamsNonStreaming;
 
@@ -67,6 +68,11 @@ export function createAnthropicApi(
           cache_control: { type: "ephemeral" }
         }
       ];
+      const levels = thinkingLevelsForModel("anthropic", request.model);
+      const effort =
+        request.effort && levels.includes(request.effort as ThinkingLevel)
+          ? (request.effort as "low")
+          : null;
       const params: Params = {
         model: request.model,
         max_tokens: MAX_TOKENS,
@@ -74,7 +80,7 @@ export function createAnthropicApi(
         tools,
         messages: stripProviderData(request.messages),
         cache_control: { type: "ephemeral" },
-        ...(request.effort ? { output_config: { effort: request.effort as "low" } } : {}),
+        ...(effort ? { output_config: { effort } } : {}),
         ...(fallback ? { betas: [FALLBACK_BETA], fallbacks: "default" as const } : {})
       };
       const stream = client.stream(params, signal ? { signal } : undefined);

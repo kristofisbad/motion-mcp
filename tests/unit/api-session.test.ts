@@ -540,3 +540,24 @@ test("non-Anthropic providers accept any validModelId and require a model", () =
     /Unknown model/
   );
 });
+
+test("createAnthropicApi sends output_config.effort only for Anthropic thinking levels", async () => {
+  const { api, seen } = fakeApi([
+    { content: [{ type: "text", text: "ok" }], stop_reason: "end_turn" },
+    { content: [{ type: "text", text: "ok" }], stop_reason: "end_turn" },
+    { content: [{ type: "text", text: "ok" }], stop_reason: "end_turn" }
+  ]);
+  const base = {
+    model: "claude-sonnet-5-5",
+    system: "sys",
+    tools: [],
+    messages: [{ role: "user" as const, content: "hi" }]
+  };
+  await api.turn({ ...base, effort: "high" }, () => {});
+  await api.turn({ ...base, effort: "on" }, () => {});
+  await api.turn({ ...base, effort: "off" }, () => {});
+
+  assert.deepEqual(seen[0].output_config, { effort: "high" });
+  assert.equal("output_config" in seen[1], false);
+  assert.equal("output_config" in seen[2], false);
+});

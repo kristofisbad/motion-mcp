@@ -81,7 +81,10 @@ In AE, open **Window → Extensions → Motion MCP**. Restart AE if the new
 panel is not listed. The panel is a plain chat: the comp picker and New chat
 at the top, your request at the bottom with **+** (attach a reference image,
 the current frame or the selected layers, or insert a starter phrase) and one
-settings pill for the account, model and thinking level. Each answer shows one
+settings pill for the account, model and thinking level. The settings menu also
+includes an **Instructions** page to save custom rules (up to 4000 characters)
+for new chats. Type `/` at the start of the prompt to open a filtered command
+list for switching settings or attaching context. Each answer shows one
 line of what the AI did (click it for the steps), the reply, and which layers
 changed with the Ctrl+Z hint. A red line appears under the top bar only when
 the connection fails. Chat works with an API key directly inside the panel (no

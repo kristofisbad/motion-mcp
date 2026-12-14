@@ -23,7 +23,9 @@ import {
   validModelId,
   type KeyConfig
 } from "../../../../scripts/api-providers.mjs";
-import { PANEL_EFFORTS, PANEL_MODELS, PANEL_PROMPT } from "./runner";
+import { formatUserInstructions } from "./instructions";
+import { PANEL_MODELS, PANEL_PROMPT } from "./runner";
+import { ALL_THINKING_LEVELS, type ThinkingLevel } from "./thinking";
 
 export type MessageParam = Anthropic.Beta.Messages.BetaMessageParam;
 export type ContentBlock = Anthropic.Beta.Messages.BetaContentBlockParam;
@@ -71,6 +73,7 @@ export interface ApiSessionOptions {
   model: string | null;
   effort: string | null;
   resume: string | null;
+  userInstructions?: string | null;
   emit: (line: Record<string, unknown>) => void;
   signal?: AbortSignal | undefined;
   now?: () => number;
@@ -171,7 +174,7 @@ export interface ApiSession {
 export function createApiSession(options: ApiSessionOptions): ApiSession {
   const now = options.now ?? Date.now;
   const model = resolveModel(options.api, options.model);
-  if (options.effort !== null && !PANEL_EFFORTS.includes(options.effort))
+  if (options.effort !== null && !ALL_THINKING_LEVELS.includes(options.effort as ThinkingLevel))
     throw new Error("Unknown effort.");
   mkdirSync(options.sessionsDir, { recursive: true });
   pruneSessions(options.sessionsDir, now());
@@ -199,8 +202,11 @@ export function createApiSession(options: ApiSessionOptions): ApiSession {
     description: tool.description ?? "",
     inputSchema: tool.inputSchema
   }));
+  const userInst = formatUserInstructions(options.userInstructions);
   const system =
-    PANEL_PROMPT + (options.host.instructions ? "\n\n" + options.host.instructions : "");
+    PANEL_PROMPT +
+    (options.host.instructions ? "\n\n" + options.host.instructions : "") +
+    (userInst ? "\n\n" + userInst : "");
   const finish = (error: string | null) =>
     options.emit({
       type: "result",
@@ -405,7 +411,6 @@ export interface ModelsListLine {
   label: string | null;
   models: string[];
   defaultModel: string | null;
-  effort: boolean;
   images: boolean;
   error?: string;
 }
@@ -433,7 +438,6 @@ export async function listModelsForKeyFile(
       label: null,
       models: [],
       defaultModel: null,
-      effort: false,
       images: false,
       error: "No API key. Add an API key for the panel."
     };
@@ -448,7 +452,6 @@ export async function listModelsForKeyFile(
       label: null,
       models: [],
       defaultModel: null,
-      effort: false,
       images: false,
       error: error instanceof Error ? error.message.slice(0, 300) : "Could not read the API key."
     };
@@ -460,7 +463,6 @@ export async function listModelsForKeyFile(
       label: config.label,
       models: [...PANEL_MODELS],
       defaultModel: config.model ?? DEFAULT_API_MODEL,
-      effort: config.effort,
       images: config.images
     };
   }
@@ -482,7 +484,6 @@ export async function listModelsForKeyFile(
       label: config.label,
       models,
       defaultModel: config.model,
-      effort: config.effort,
       images: config.images
     };
   } catch (error) {
@@ -494,7 +495,6 @@ export async function listModelsForKeyFile(
       label: config.label,
       models: config.model ? [config.model] : [],
       defaultModel: config.model,
-      effort: config.effort,
       images: config.images,
       error: safeMsg
     };

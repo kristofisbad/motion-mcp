@@ -10,7 +10,7 @@ export function resolveKeyFile(options?: {
 }): string;
 export function currentKeyFile(home?: string): string;
 export function writeKeyFileAtomically(
-  text: string,
+  text: string | Uint8Array,
   keyFile: string,
   legacyKeyFile?: string | null
 ): string;

@@ -12,11 +12,14 @@ import {
   type ModelTurn,
   type StoredToolUseBlock
 } from "./api-session";
+import { readModelCaps, recordModelNoThinking } from "./model-caps";
+import { isMagistralModel, thinkingLevelsForModel, type ModelCaps } from "./thinking";
 
 export interface OpenAiApiOptions {
   fetch?: typeof globalThis.fetch;
   sleep?: (ms: number) => Promise<void>;
   idleTimeoutMs?: number;
+  modelCapsFile?: string | null;
 }
 
 const ALNUM = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
@@ -219,7 +222,8 @@ export function toChatMessages(
 function buildRequestBody(
   config: KeyConfig,
   request: ModelRequest,
-  includeReasoningEffort: boolean
+  includeReasoningEffort: boolean,
+  modelCaps: ModelCaps | null
 ): Record<string, unknown> {
   const tools = request.tools.map((tool) => ({
     type: "function",
@@ -236,9 +240,19 @@ function buildRequestBody(
     stream: true
   };
   if (config.streamUsage) body.stream_options = { include_usage: true };
-  if (includeReasoningEffort && config.effort) {
-    const mapped = mapReasoningEffort(request.effort);
-    if (mapped !== null) body.reasoning_effort = mapped;
+  if (includeReasoningEffort) {
+    const levels = thinkingLevelsForModel(config.provider, request.model, modelCaps);
+    if (levels.length > 0) {
+      if (isMagistralModel(request.model)) {
+        if (request.effort === "on") {
+          if (config.provider === "mistral") body.prompt_mode = "reasoning";
+          else body.reasoning_effort = "medium";
+        }
+      } else {
+        const mapped = mapReasoningEffort(request.effort);
+        if (mapped !== null) body.reasoning_effort = mapped;
+      }
+    }
   }
   if (config.maxTokensField !== null) body[config.maxTokensField] = MAX_TOKENS;
   return body;
@@ -349,7 +363,8 @@ export function createOpenAiApi(config: KeyConfig, options?: OpenAiApiOptions): 
   const fetchFn = options?.fetch ?? globalThis.fetch;
   const sleep = options?.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
   const idleTimeoutMs = options?.idleTimeoutMs ?? DEFAULT_IDLE_TIMEOUT_MS;
-  let dropReasoningEffort = false;
+  const modelCapsFile = options?.modelCapsFile;
+  const droppedModels = new Set<string>();
 
   return {
     provider: config.provider,
@@ -360,8 +375,9 @@ export function createOpenAiApi(config: KeyConfig, options?: OpenAiApiOptions): 
       const url = config.baseUrl + "/chat/completions";
       const headers: Record<string, string> = { "content-type": "application/json" };
       if (config.key) headers.authorization = "Bearer " + config.key;
-      const body = buildRequestBody(config, request, !dropReasoningEffort);
-      let hasReasoningEffort = "reasoning_effort" in body;
+      const modelCaps = modelCapsFile === null ? null : readModelCaps(modelCapsFile);
+      const body = buildRequestBody(config, request, !droppedModels.has(request.model), modelCaps);
+      let hasReasoningEffort = "reasoning_effort" in body || "prompt_mode" in body;
       let retriedWithoutReasoning = false;
       let bodyJson = JSON.stringify(body);
 
@@ -442,13 +458,21 @@ export function createOpenAiApi(config: KeyConfig, options?: OpenAiApiOptions): 
               response.status === 400 &&
               hasReasoningEffort &&
               !retriedWithoutReasoning &&
-              /reasoning/i.test(err.message)
+              /reasoning|effort|prompt_mode|unsupported.*param/i.test(err.message)
             ) {
-              dropReasoningEffort = true;
+              droppedModels.add(request.model);
+              if (modelCapsFile !== null) {
+                try {
+                  recordModelNoThinking(config.provider, request.model, modelCapsFile);
+                } catch {
+                  // Best-effort persistence; the in-memory set still drops it.
+                }
+              }
               hasReasoningEffort = false;
               retriedWithoutReasoning = true;
               const withoutReasoning = { ...body };
               delete withoutReasoning.reasoning_effort;
+              delete withoutReasoning.prompt_mode;
               bodyJson = JSON.stringify(withoutReasoning);
               clearTimer();
               attempt--;

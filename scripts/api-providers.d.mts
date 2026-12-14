@@ -3,7 +3,6 @@ export interface ProviderPreset {
   api: "anthropic" | "openai";
   baseUrl: string | null;
   images: boolean;
-  effort: boolean;
   maxTokensField: "max_completion_tokens" | "max_tokens" | null;
   streamUsage: boolean;
   keyOptional: boolean;
@@ -30,7 +29,6 @@ export interface KeyConfig {
   key: string;
   model: string | null;
   images: boolean;
-  effort: boolean;
   maxTokensField: "max_completion_tokens" | "max_tokens" | null;
   streamUsage: boolean;
 }
