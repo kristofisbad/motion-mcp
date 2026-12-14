@@ -28,8 +28,21 @@ function ok(requestId: string): HostResult {
   value.data = { aeVersion: "fake-AE" };
   return value;
 }
+// Port 0 lets the OS pick; it once picked 38421, which clients refuse as
+// figma-to-ae's reserved port (CI flake 2026-12-14). Pick again then.
+async function startTestBridge(
+  options: Omit<Parameters<typeof startBridge>[0], "port">
+): Promise<BridgeHandle> {
+  let bridge = await startBridge({ ...options, port: 0 });
+  while (bridge.port === 38421) {
+    const reserved = bridge;
+    bridge = await startBridge({ ...options, port: 0 });
+    await reserved.close();
+  }
+  return bridge;
+}
 async function setup(t: TestContext, options = {}): Promise<BridgeHandle> {
-  const bridge = await startBridge({ token, port: 0, ...options });
+  const bridge = await startTestBridge({ token, ...options });
   t.after(() => bridge.close());
   return bridge;
 }
@@ -641,7 +654,7 @@ test("bridge client reconnects and re-reads pairing after bridge restart with ne
   const token1 = "a".repeat(64);
   const token2 = "b".repeat(64);
   let activeToken = token1;
-  const bridge1 = await startBridge({ token: token1, port: 0, heartbeatMs: 60000 });
+  const bridge1 = await startTestBridge({ token: token1, heartbeatMs: 60000 });
   let activePort = bridge1.port;
   const host1 = await new Promise<WebSocket>((resolve, reject) => {
     const s = new WebSocket("ws://127.0.0.1:" + bridge1.port);
@@ -688,7 +701,7 @@ test("bridge client reconnects and re-reads pairing after bridge restart with ne
   });
 
   // Panel reopens with a new bridge (new port, new pairing token, new hostSessionId).
-  const bridge2 = await startBridge({ token: token2, port: 0, heartbeatMs: 60000 });
+  const bridge2 = await startTestBridge({ token: token2, heartbeatMs: 60000 });
   t.after(() => bridge2.close());
   const host2 = await new Promise<WebSocket>((resolve, reject) => {
     const s = new WebSocket("ws://127.0.0.1:" + bridge2.port);
