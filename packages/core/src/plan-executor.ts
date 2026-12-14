@@ -215,6 +215,14 @@ export async function capturePlanContext(host: PlanHost, compId: number): Promis
                     "lineJoin",
                     "miterLimit",
                     "roundness",
+                    "size",
+                    "position",
+                    "points",
+                    "rotation",
+                    "outerRadius",
+                    "innerRadius",
+                    "outerRoundness",
+                    "innerRoundness",
                     "start",
                     "end",
                     "offset"
@@ -225,12 +233,23 @@ export async function capturePlanContext(host: PlanHost, compId: number): Promis
                       "matchName",
                       "color",
                       "opacity",
+                      "fillRule",
                       "width",
                       "lineCap",
                       "lineJoin",
                       "miterLimit",
                       "dashes",
                       "roundness",
+                      "size",
+                      "position",
+                      "starType",
+                      "points",
+                      "rotation",
+                      "outerRadius",
+                      "innerRadius",
+                      "outerRoundness",
+                      "innerRoundness",
+                      "shape",
                       "start",
                       "end",
                       "offset",
@@ -239,6 +258,18 @@ export async function capturePlanContext(host: PlanHost, compId: number): Promis
                       .filter((key) => Object.prototype.hasOwnProperty.call(item, key))
                       .map((key) => {
                         const raw = item[key];
+                        if (key === "shape" && isRecord(raw)) {
+                          return [
+                            key,
+                            {
+                              vertexCount: raw.vertexCount,
+                              closed: raw.closed,
+                              keyed: raw.keyed,
+                              expressionEnabled: raw.expressionEnabled,
+                              ...(raw.keys !== undefined ? { keys: raw.keys } : {})
+                            }
+                          ];
+                        }
                         if (paintKeys.has(key) && isRecord(raw)) {
                           return [
                             key,

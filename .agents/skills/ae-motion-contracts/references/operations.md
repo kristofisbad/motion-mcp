@@ -1133,6 +1133,55 @@ modifier, type, params}` and `removeShapeModifier {layer, modifier}` add, patch
   bounds and defaults; the plan schema, batch gate, ES3 host, fake AE, native
   stub and the `ae_capabilities {ops}` text all read it.
 
+### Shape geometry (D32)
+
+- `createShape` kind `star`: native `ADBE Vector Shape - Star` in star mode
+  (`ADBE Vector Star Type = 1`), centered at `[0, 0]`. Requires integer
+  `points` (3–128), `outerRadius` and `innerRadius` (1–16000 px), plus optional
+  `outerRoundness`/`innerRoundness` (0–100 %, default 0; native matchNames
+  `ADBE Vector Star Outer Roundess` / `ADBE Vector Star Inner Roundess`, AE's
+  own spelling) and `rotation` (±360000 deg, default 0).
+- Inverted radii (`innerRadius > outerRadius`) are valid native state — AE just
+  draws the star with the larger inner ring — so the refusal is asymmetric and
+  deliberate. `createShape` refuses them (`INVALID_VALUE`) because the plan
+  states both radii at once; `setShapeGeometry` refuses only a patch that sets
+  both radii as static values (`INVALID_VALUE`). Patching one radius at a time
+  therefore keeps an inspected inverted star editable, and keys are never
+  compared across time.
+- `createShape` kind `path` accepts either `geometry` (single contour) or
+  `contours: [geometry, ..]` (2–32 contours, mutually exclusive with
+  `geometry`, total vertices across contours ≤ 1024 -> `LIMIT_EXCEEDED`), plus
+  optional `fillRule: "nonZero" | "evenOdd"` (`ADBE Vector Fill Rule` 1 / 2;
+  defaults to `evenOdd` when `contours` is given so inner contours cut holes).
+  All contours are placed in ONE vector group (`[1, 1]`..`[1, N]`) above one
+  solid fill (`[1, N + 1]`).
+- `setShapeGeometry {layer, vector, geometry}` patches or keys an inspected or
+  same-plan rect (`size`, `position`, `roundness`), ellipse (`size`,
+  `position`), polystar (`points`, `position`, `rotation`, `outerRadius`,
+  `outerRoundness`, plus star-only `innerRadius`/`innerRoundness` — polygon
+  mode refuses them with `INVALID_VALUE`, and a polystar whose Star Type could
+  not be read refuses them with `UNSUPPORTED` ("unreadable star type") instead
+  of guessing polygon mode), or path (`path`: `{vertices,
+inTangents, outTangents, closed}`, same bounds as `createShape`). Every field
+  accepts a static value or 1–60 strictly increasing named-ease keys
+  `{frame, value, ease}` (`setTrimPaths` format and budget) that replace all
+  existing keys of that property. Path morph keys require identical vertex
+  counts and `closed` flags across every key (`INVALID_VALUE` otherwise). Static
+  writes refuse keyed properties (`INVALID_VALUE`); expression-driven properties
+  refuse `UNSUPPORTED`; fields that do not belong to the item kind refuse
+  `INVALID_VALUE`; missing paths refuse `PROPERTY_NOT_FOUND`; non-shape layers
+  refuse `UNSUPPORTED`; incomplete vectors refuse `LIMIT_EXCEEDED`. Keyed
+  `setShapeGeometry` conflicts with `offsetKeys`/`scaleKeyTiming` on the same
+  layer in one plan (`VALIDATION_FAILED`) and contributes its key frames to
+  `Check:`. `setRoundness` stays unchanged.
+- Inspection: `vectors` items also report `fillRule` (`nonZero`/`evenOdd`) on
+  fills, `size`/`position` on rects and ellipses, polystar data (`starType`:
+  `star`|`polygon`, absent when the host cannot read it; `points`, `position`,
+  `rotation`, `outerRadius`,
+  `outerRoundness`, plus `innerRadius`/`innerRoundness` in star mode), and a
+  bounded `shape: {vertexCount, closed, keyed, keys?, expressionEnabled}`
+  summary on path items (never full vertex arrays).
+
 ### Text animators and detail (D28)
 
 - `addTextAnimator {layer, ref?, name?, properties, selector?}` works on text

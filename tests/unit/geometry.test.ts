@@ -294,7 +294,7 @@ for (const operation of [polygon, curve])
 test("unknown geometry stays unsupported; polygon/path never invent missing fields", () => {
   const context = planContext();
   for (const operation of [
-    { ...polygon, shape: "star" },
+    { ...polygon, shape: "spiral" },
     { ...curve, shape: "mesh" }
   ]) {
     const plan = editPlan(context);
@@ -403,18 +403,22 @@ test("published schema distinguishes existing rect/ellipse, polygon and path for
   const shapes = operations.items.oneOf.filter(
     (op) => (op.properties.op as { const: string }).const === "createShape"
   );
-  assert.equal(shapes.length, 4);
+  assert.equal(shapes.length, 5);
   assert.ok(shapes[0]!.required.includes("size"));
   assert.ok(shapes[1]!.required.includes("size"));
   assert.ok(shapes[2]!.required.includes("points"));
   assert.ok(shapes[2]!.required.includes("radius"));
-  assert.ok(shapes[3]!.required.includes("geometry"));
+  assert.ok(shapes[3]!.required.includes("points"));
+  assert.ok(shapes[3]!.required.includes("outerRadius"));
+  assert.ok(shapes[3]!.required.includes("innerRadius"));
+  assert.ok("geometry" in shapes[4]!.properties);
+  assert.ok("contours" in shapes[4]!.properties);
   assert.deepEqual(shapes[2]!.properties.points, {
     type: "integer",
     minimum: 3,
     maximum: BATCH_CONTRACT.limits.polygonPoints
   });
-  const geometry = shapes[3]!.properties.geometry as {
+  const geometry = shapes[4]!.properties.geometry as {
     oneOf: {
       properties: { vertices: { minItems: number; maxItems: number }; closed: { const: boolean } };
     }[];

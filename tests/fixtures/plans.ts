@@ -1719,3 +1719,233 @@ export function convertShapesPlans(context: PlanContext): Record<string, EditPla
     convertTextNoRef: editPlan(context, [{ op: "convertToShapes", layer: { id: 431 } }])
   };
 }
+// Stage 17 item 6 (D32): star, multi-contour path with hole, and setShapeGeometry
+// static/keyed/morph plans for fake AE and the compiled native AE harness.
+export function shapeGeometryPlans(context: PlanContext): Record<string, EditPlan> {
+  const outerSquare = {
+    vertices: [
+      [-120, -120],
+      [120, -120],
+      [120, 120],
+      [-120, 120]
+    ] as [number, number][],
+    inTangents: [
+      [0, 0],
+      [0, 0],
+      [0, 0],
+      [0, 0]
+    ] as [number, number][],
+    outTangents: [
+      [0, 0],
+      [0, 0],
+      [0, 0],
+      [0, 0]
+    ] as [number, number][],
+    closed: true
+  };
+  const innerHole = {
+    vertices: [
+      [-50, -50],
+      [50, -50],
+      [50, 50],
+      [-50, 50]
+    ] as [number, number][],
+    inTangents: [
+      [0, 0],
+      [0, 0],
+      [0, 0],
+      [0, 0]
+    ] as [number, number][],
+    outTangents: [
+      [0, 0],
+      [0, 0],
+      [0, 0],
+      [0, 0]
+    ] as [number, number][],
+    closed: true
+  };
+  const diamond = {
+    vertices: [
+      [0, -140],
+      [140, 0],
+      [0, 140],
+      [-140, 0]
+    ] as [number, number][],
+    inTangents: [
+      [0, 0],
+      [0, 0],
+      [0, 0],
+      [0, 0]
+    ] as [number, number][],
+    outTangents: [
+      [0, 0],
+      [0, 0],
+      [0, 0],
+      [0, 0]
+    ] as [number, number][],
+    closed: true
+  };
+  const roundedDiamond = {
+    vertices: [
+      [0, -100],
+      [100, 0],
+      [0, 100],
+      [-100, 0]
+    ] as [number, number][],
+    inTangents: [
+      [-30, 0],
+      [0, -30],
+      [30, 0],
+      [0, 30]
+    ] as [number, number][],
+    outTangents: [
+      [30, 0],
+      [0, 30],
+      [-30, 0],
+      [0, -30]
+    ] as [number, number][],
+    closed: true
+  };
+  return {
+    starAndContours: editPlan(context, [
+      {
+        op: "createShape",
+        ref: "star",
+        name: "Five-point Star",
+        shape: "star",
+        points: 5,
+        outerRadius: 160,
+        innerRadius: 70,
+        outerRoundness: 15,
+        innerRoundness: 10,
+        rotation: 18,
+        fill: "#F5C542",
+        position: [480, 540]
+      },
+      {
+        op: "createShape",
+        ref: "donut",
+        name: "Square With Hole",
+        shape: "path",
+        contours: [outerSquare, innerHole],
+        fill: "#33A1FD",
+        position: [1440, 540]
+      }
+    ]),
+    animatedGeometries: editPlan(context, [
+      {
+        op: "createShape",
+        ref: "box",
+        name: "Animated Rect",
+        shape: "rect",
+        size: [200, 120],
+        roundness: 10,
+        fill: "#E63946",
+        position: [400, 300]
+      },
+      {
+        op: "setShapeGeometry",
+        layer: { ref: "box" },
+        vector: [1, 1],
+        geometry: {
+          size: [
+            { frame: 0, value: [200, 120], ease: "easeOut" },
+            { frame: 15, value: [360, 180], ease: "easeIn" }
+          ],
+          roundness: [
+            { frame: 0, value: 10, ease: "linear" },
+            { frame: 15, value: 40, ease: "ease" }
+          ]
+        }
+      },
+      {
+        op: "createShape",
+        ref: "oval",
+        name: "Animated Ellipse",
+        shape: "ellipse",
+        size: [140, 140],
+        fill: "#2A9D8F",
+        position: [960, 300]
+      },
+      {
+        op: "setShapeGeometry",
+        layer: { ref: "oval" },
+        vector: [1, 1],
+        geometry: {
+          size: [
+            { frame: 0, value: [140, 140], ease: "linear" },
+            { frame: 15, value: [240, 100], ease: "hold" }
+          ]
+        }
+      },
+      {
+        op: "createShape",
+        ref: "poly",
+        name: "Animated Polygon",
+        shape: "polygon",
+        points: 6,
+        radius: 100,
+        fill: "#E9C46A",
+        position: [1520, 300]
+      },
+      {
+        op: "setShapeGeometry",
+        layer: { ref: "poly" },
+        vector: [1, 1],
+        geometry: {
+          outerRadius: [
+            { frame: 0, value: 100, ease: "easeOut" },
+            { frame: 15, value: 180, ease: "easeIn" }
+          ]
+        }
+      },
+      {
+        op: "createShape",
+        ref: "starAnim",
+        name: "Animated Star",
+        shape: "star",
+        points: 5,
+        outerRadius: 150,
+        innerRadius: 60,
+        fill: "#F4A261",
+        position: [640, 760]
+      },
+      {
+        op: "setShapeGeometry",
+        layer: { ref: "starAnim" },
+        vector: [1, 1],
+        geometry: {
+          outerRadius: [
+            { frame: 0, value: 150, ease: "linear" },
+            { frame: 15, value: 210, ease: "ease" }
+          ],
+          innerRadius: [
+            { frame: 0, value: 60, ease: "easeOut" },
+            { frame: 15, value: 110, ease: "easeIn" }
+          ]
+        }
+      },
+      {
+        op: "createShape",
+        ref: "morph",
+        name: "Path Morph",
+        shape: "path",
+        geometry: outerSquare,
+        fill: "#9B5DE5",
+        position: [1280, 760]
+      },
+      {
+        op: "setShapeGeometry",
+        layer: { ref: "morph" },
+        vector: [1, 1],
+        geometry: {
+          path: [
+            { frame: 0, value: outerSquare, ease: "easeOut" },
+            { frame: 10, value: diamond, ease: "ease" },
+            { frame: 20, value: roundedDiamond, ease: "easeIn" }
+          ]
+        }
+      }
+    ])
+  };
+}

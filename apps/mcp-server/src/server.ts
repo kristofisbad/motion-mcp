@@ -140,10 +140,15 @@ const PLAN_NAMES = {
   "{frame: int, value: #RRGGBB, ease: Ease}[]": "ColorKeys",
   "{frame: int, value: number 0..100, ease: Ease}[]": "PctKeys",
   "{frame: int, value: number -360000..360000, ease: Ease}[]": "DegKeys",
-  // setStroke is a core op, so its keyed dash pair is abbreviated inline and
+  // setStroke is a core op, so its keyed dash pair/set is abbreviated inline and
   // explained in the plan description's Names line (D20 keyed dash slots).
   "{dash: number 0..16000 | {frame: int, value: number 0..16000, ease: Ease}[], gap: number 0..16000 | {frame: int, value: number 0..16000, ease: Ease}[]}":
     "DashPair",
+  "number -16000..16000 | {frame: int, value: number -16000..16000, ease: Ease}[]": "DashOffset",
+  "{pattern: DashPair[], offset?: DashOffset} | null": "Dashes",
+  // createShape is a core op, so its Bezier path geometry is abbreviated inline (D32).
+  "{vertices: [n,n][], inTangents: [n,n][], outTangents: [n,n][]} & ({closed: true} | {closed: false})":
+    "PathGeom",
   "left|center|right": "Justify"
 };
 const PLAN_OPERATIONS = (EDIT_PLAN_SCHEMA.properties.operations as { items: { oneOf: unknown[] } })
@@ -224,6 +229,8 @@ const OP_NOTES: Record<string, string> = {
   removeShapeModifier: SHAPE_MODIFIER_NOTES,
   setTrimPaths:
     "Trim 0-100; with vector patches an inspected path, group+index adds one. PctKeys = {frame, value: 0..100, ease}[]; DegKeys = {frame, value: -360000..360000, ease}[].",
+  setShapeGeometry:
+    "Patch or key an inspected or same-plan rect (size, position, roundness), ellipse (size, position), polystar (points 3-128, position, rotation, outerRadius 1-16000, outerRoundness 0-100, plus star-only innerRadius/innerRoundness) or path (path {vertices, inTangents, outTangents, closed}). Each field takes a static value or 1-60 named-ease keys {frame, value, ease} replacing its keys; path morph keys must share vertex count and closed flag. Static writes refuse keyed properties; expression-driven properties refuse UNSUPPORTED.",
   copyAnimation: COPY_NOTES,
   copyEffects: COPY_NOTES,
   setTimeRemap:
@@ -286,8 +293,8 @@ const planDescription = (expressions: boolean) =>
   "Validate, compile and apply one EditPlan in AE as one undo step. Refuses stale/unsafe plans before mutating; errors name failing operationIndex and hint. dryRun compiles only.\n" +
   "Revisions: applied plan returns `revision` (comp's new expectRevision) and invalidates all other comps' revisions.\n" +
   "plan = {schemaVersion: 1, target: {compId, expectRevision} | {project: true, expectRevision}, intent: string (≤200 chars), assumptions: string[], operations: Op[] (≤300)}. Project targets: createComp, createFolder, moveItems, renameItem, copyAnimation, copyEffects, recolor, createImage (like).\n" +
-  "Names: Layer = {id} inspected | {ref} created earlier. Effect = {ref} from addEffect | {index, matchName} inspected. Prop = anchorPoint|position|scale|rotation|opacity. Ease = linear|hold|ease|easeIn|easeOut. Justify = left|center|right. ColorKeys = {frame, value: #RRGGBB, ease}[]. DashPair = {dash, gap}: 0-16000 px each or 1-60 {frame, value, ease} keys. Params = {[name]: number|bool|string}.\n" +
-  "Units: position/anchorPoint [x,y] px; scale [x,y] %; rotation deg; opacity 0-100; frames integers at comp fps; colors #RRGGBB; fonts exact PostScript. Custom ease: incoming/outgoing hold 1 {speed, influence}/side (3 for scale); first incoming/last outgoing speed 0. Remove keys before static writes. Effect params: matchName/exact name -> value (check ae_describe_effect). setFill/setStroke with vector patch an inspected path; group+index add one. setStroke also takes lineCap butt|round|projecting, lineJoin miter|round|bevel, miterLimit 1-100 and dashes null|{pattern: 1-3 DashPair, offset?}.\n" +
+  "Names: Layer = {id} inspected | {ref} created earlier. Effect = {ref} from addEffect | {index, matchName} inspected. Prop = anchorPoint|position|scale|rotation|opacity. Ease = linear|hold|ease|easeIn|easeOut. Justify = left|center|right. ColorKeys = {frame, value: #RRGGBB, ease}[]. Dashes = null|{pattern: 1-3 {dash, gap}, offset?} (each 0-16000 or 1-60 keys). PathGeom = {vertices, inTangents, outTangents, closed}. Params = {[name]: number|bool|string}.\n" +
+  "Units: position/anchorPoint [x,y] px; scale [x,y] %; rotation deg; opacity 0-100; frames integers at comp fps; colors #RRGGBB; fonts exact PostScript. Custom ease: incoming/outgoing hold 1 {speed, influence}/side (3 for scale); first incoming/last outgoing speed 0. Remove keys before static writes. Effect params: matchName/exact name -> value (check ae_describe_effect). setFill/setStroke with vector patch an inspected path; group+index add one.\n" +
   "Op is one of:\n" +
   CORE_OP_LINES +
   "\nMore ops (get exact signatures and rules with ae_capabilities {ops: [names]}): " +

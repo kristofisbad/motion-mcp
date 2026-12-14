@@ -496,6 +496,12 @@ function batchField(value, type) {
   if (type === "polygonPoints")
     return integer(value, 3) && value <= contract.batch.limits.polygonPoints;
   if (type === "radius") return boundedNumber(value, 1, contract.batch.geometryCoordinate);
+  if (type === "starRoundness")
+    return boundedNumber(value, 0, contract.batch.shapeGeometry.roundnessPercentMax);
+  if (type === "shapeAngle")
+    return boundedNumber(value, -contract.batch.shapeAngle, contract.batch.shapeAngle);
+  if (type === "fillRule") return typeof value === "string" && own(contract.batch.fillRules, value);
+  if (type === "shapeGeometryPatch") return record(value) && objectHasAnyKey(value);
   if (type === "geometry") return validShapeGeometry(value);
   if (type === "style") return validTextStyle(value, true);
   if (type === "roundness") return boundedNumber(value, 0, contract.batch.geometryCoordinate);
@@ -2355,6 +2361,28 @@ function validateBatch(batch) {
       if (!batchField(op.roundness, "roundness"))
         batchFail("INVALID_VALUE", "Invalid roundness for createShape.", i);
     }
+    if (op.op === "createShape" && op.shape === "star") {
+      if (own(op, "outerRoundness")) {
+        names[names.length] = "outerRoundness";
+        if (!batchField(op.outerRoundness, "starRoundness"))
+          batchFail("INVALID_VALUE", "Invalid outerRoundness for createShape.", i);
+      }
+      if (own(op, "innerRoundness")) {
+        names[names.length] = "innerRoundness";
+        if (!batchField(op.innerRoundness, "starRoundness"))
+          batchFail("INVALID_VALUE", "Invalid innerRoundness for createShape.", i);
+      }
+      if (own(op, "rotation")) {
+        names[names.length] = "rotation";
+        if (!batchField(op.rotation, "shapeAngle"))
+          batchFail("INVALID_VALUE", "Invalid rotation for createShape.", i);
+      }
+    }
+    if (op.op === "createShape" && op.shape === "path") {
+      if (own(op, "geometry")) names[names.length] = "geometry";
+      if (own(op, "contours")) names[names.length] = "contours";
+      if (own(op, "fillRule")) names[names.length] = "fillRule";
+    }
     // D27: setKeyframes may carry replace: boolean (planOperations always sets it).
     if (op.op === "setKeyframes" && own(op, "replace")) {
       names[names.length] = "replace";
@@ -2384,6 +2412,24 @@ function validateBatch(batch) {
           batchFail("UNSUPPORTED", "Unsupported layer style.", i);
         batchFail("INVALID_VALUE", "Invalid " + key + " for " + op.op + ".", i);
       }
+    if (op.op === "createShape" && op.shape === "star") {
+      if (op.innerRadius > op.outerRadius)
+        batchFail("INVALID_VALUE", "createShape star innerRadius cannot exceed outerRadius.", i);
+    }
+    if (op.op === "createShape" && op.shape === "path") {
+      if (own(op, "geometry") === own(op, "contours"))
+        batchFail(
+          "INVALID_VALUE",
+          "createShape path requires exactly one of geometry or contours.",
+          i
+        );
+      if (own(op, "geometry") && !batchField(op.geometry, "geometry"))
+        batchFail("INVALID_VALUE", "Invalid geometry for createShape.", i);
+      if (own(op, "contours")) validateContours(op.contours, i);
+      if (own(op, "fillRule") && !batchField(op.fillRule, "fillRule"))
+        batchFail("INVALID_VALUE", "Invalid fillRule for createShape.", i);
+    }
+    if (op.op === "setShapeGeometry") validateShapeGeometryPatch(op.geometry, i);
     if (op.op === "setExpression") {
       if ((op.effect === null) !== op.property instanceof Array)
         batchFail(
@@ -2743,6 +2789,24 @@ function validateBatch(batch) {
           batchFail("VALIDATION_FAILED", "Matte reference must be created before use.", i);
         continue;
       }
+      if (op.op === "createShape" && op.shape === "star") {
+        if (op.innerRadius > op.outerRadius)
+          batchFail("INVALID_VALUE", "createShape star innerRadius cannot exceed outerRadius.", i);
+      }
+      if (op.op === "createShape" && op.shape === "path") {
+        if (own(op, "geometry") === own(op, "contours"))
+          batchFail(
+            "INVALID_VALUE",
+            "createShape path requires exactly one of geometry or contours.",
+            i
+          );
+        if (own(op, "geometry") && !batchField(op.geometry, "geometry"))
+          batchFail("INVALID_VALUE", "Invalid geometry for createShape.", i);
+        if (own(op, "contours")) validateContours(op.contours, i);
+        if (own(op, "fillRule") && !batchField(op.fillRule, "fillRule"))
+          batchFail("INVALID_VALUE", "Invalid fillRule for createShape.", i);
+      }
+      if (op.op === "setShapeGeometry") validateShapeGeometryPatch(op.geometry, i);
       if (op.op === "setExpression") {
         if (op.effect !== null) validateEffectOperation(op, refs, effectRefs, i);
         continue;
@@ -2804,6 +2868,7 @@ function validateBatch(batch) {
         op.op === "setStroke" ||
         op.op === "addStroke" ||
         op.op === "setRoundness" ||
+        op.op === "setShapeGeometry" ||
         op.op === "setTrimPaths" ||
         op.op === "addTrimPaths" ||
         op.op === "addShapeModifier" ||
@@ -2903,6 +2968,7 @@ function validateKeyRetimeConflicts(operations) {
     )
       continue;
     if (op.op === "setShapeModifier" && !hasKeyedModifierParam(op.params)) continue;
+    if (op.op === "setShapeGeometry" && !hasKeyedShapeGeometry(op.geometry)) continue;
     if ((op.op === "copyAnimation" || op.op === "copyEffects") && !(op.to instanceof Array))
       batchFail(
         "VALIDATION_FAILED",
@@ -3556,34 +3622,76 @@ function trimVectorNode(trim) {
 }
 function createdVectorNodes(op) {
   var shapes = contract.batch.shapes,
-    geometry = shapes.rect,
-    geomPaint = null;
+    children = [],
+    k,
+    node;
   if (op.op !== "createShape") return null;
-  if (op.shape === "rect") geomPaint = { roundness: { keyed: false, expressionEnabled: false } };
-  if (op.shape === "ellipse") geometry = shapes.ellipse;
-  if (op.shape === "polygon") geometry = shapes.polygon;
-  if (op.shape === "path") geometry = shapes.pathGroup;
-  return [
-    {
-      matchName: shapes.group,
-      children: [
-        { matchName: geometry, children: null, paint: geomPaint },
-        paintVectorNode(shapes.fill)
-      ],
-      paint: null
+  if (op.shape === "path" && own(op, "contours")) {
+    for (k = 0; k < op.contours.length; k += 1)
+      children[children.length] = {
+        matchName: shapes.pathGroup,
+        children: null,
+        paint: { path: { keyed: false, expressionEnabled: false } }
+      };
+  } else {
+    node = { matchName: shapes.rect, children: null, paint: null };
+    if (op.shape === "rect")
+      node.paint = {
+        size: { keyed: false, expressionEnabled: false },
+        position: { keyed: false, expressionEnabled: false },
+        roundness: { keyed: false, expressionEnabled: false }
+      };
+    else if (op.shape === "ellipse") {
+      node.matchName = shapes.ellipse;
+      node.paint = {
+        size: { keyed: false, expressionEnabled: false },
+        position: { keyed: false, expressionEnabled: false }
+      };
+    } else if (op.shape === "polygon") {
+      node.matchName = shapes.polygon;
+      node.starType = "polygon";
+      node.paint = {
+        points: { keyed: false, expressionEnabled: false },
+        position: { keyed: false, expressionEnabled: false },
+        rotation: { keyed: false, expressionEnabled: false },
+        outerRadius: { keyed: false, expressionEnabled: false },
+        outerRoundness: { keyed: false, expressionEnabled: false }
+      };
+    } else if (op.shape === "star") {
+      node.matchName = shapes.polygon;
+      node.starType = "star";
+      node.paint = {
+        points: { keyed: false, expressionEnabled: false },
+        position: { keyed: false, expressionEnabled: false },
+        rotation: { keyed: false, expressionEnabled: false },
+        outerRadius: { keyed: false, expressionEnabled: false },
+        innerRadius: { keyed: false, expressionEnabled: false },
+        outerRoundness: { keyed: false, expressionEnabled: false },
+        innerRoundness: { keyed: false, expressionEnabled: false }
+      };
+    } else if (op.shape === "path") {
+      node.matchName = shapes.pathGroup;
+      node.paint = { path: { keyed: false, expressionEnabled: false } };
     }
-  ];
+    children[children.length] = node;
+  }
+  children[children.length] = paintVectorNode(shapes.fill);
+  return [{ matchName: shapes.group, children: children, paint: null }];
 }
 function copyVectorNodes(nodes) {
   var copied = [],
-    i;
+    i,
+    entry;
   if (nodes === null) return null;
-  for (i = 0; i < nodes.length; i += 1)
-    copied[copied.length] = {
+  for (i = 0; i < nodes.length; i += 1) {
+    entry = {
       matchName: nodes[i].matchName,
       children: copyVectorNodes(nodes[i].children),
       paint: nodes[i].paint
     };
+    if (own(nodes[i], "starType")) entry.starType = nodes[i].starType;
+    copied[copied.length] = entry;
+  }
   return copied;
 }
 // Bounded native model of a layer's current shape contents for ordered preflight.
@@ -3641,7 +3749,31 @@ function nativeVectorNodes(layer) {
           dashes: dashesFlags(item)
         };
       if (item.matchName === shapes.rect)
-        node.paint = { roundness: flags(item, shapes.rectRoundness) };
+        node.paint = {
+          roundness: flags(item, shapes.rectRoundness),
+          size: flags(item, shapes.rectSize),
+          position: flags(item, shapes.rectPosition)
+        };
+      if (item.matchName === shapes.ellipse)
+        node.paint = {
+          size: flags(item, shapes.ellipseSize),
+          position: flags(item, shapes.ellipsePosition)
+        };
+      if (item.matchName === shapes.polygon) {
+        node.starType = nativeStarType(item);
+        node.paint = {
+          points: flags(item, shapes.polygonPoints),
+          position: flags(item, shapes.polygonPosition),
+          rotation: flags(item, shapes.polygonRotation),
+          outerRadius: flags(item, shapes.polygonRadius),
+          outerRoundness: flags(item, shapes.polygonRoundness)
+        };
+        if (node.starType === "star") {
+          node.paint.innerRadius = flags(item, shapes.starInnerRadius);
+          node.paint.innerRoundness = flags(item, shapes.starInnerRoundness);
+        }
+      }
+      if (item.matchName === shapes.pathGroup) node.paint = { path: flags(item, shapes.pathValue) };
       if (item.matchName === shapes.trimPaths)
         node.paint = {
           start: flags(item, shapes.trimPathsStart),
@@ -6208,6 +6340,24 @@ function preflightBatch(batch) {
         }
         continue;
       }
+      if (op.op === "createShape" && op.shape === "star") {
+        if (op.innerRadius > op.outerRadius)
+          batchFail("INVALID_VALUE", "createShape star innerRadius cannot exceed outerRadius.", i);
+      }
+      if (op.op === "createShape" && op.shape === "path") {
+        if (own(op, "geometry") === own(op, "contours"))
+          batchFail(
+            "INVALID_VALUE",
+            "createShape path requires exactly one of geometry or contours.",
+            i
+          );
+        if (own(op, "geometry") && !batchField(op.geometry, "geometry"))
+          batchFail("INVALID_VALUE", "Invalid geometry for createShape.", i);
+        if (own(op, "contours")) validateContours(op.contours, i);
+        if (own(op, "fillRule") && !batchField(op.fillRule, "fillRule"))
+          batchFail("INVALID_VALUE", "Invalid fillRule for createShape.", i);
+      }
+      if (op.op === "setShapeGeometry") validateShapeGeometryPatch(op.geometry, i);
       if (op.op === "setExpression") {
         if (op.effect === null && hasCopiedProp(copiedProps, identity, op.property.join("/")))
           fail(
@@ -6469,6 +6619,7 @@ function preflightBatch(batch) {
         op.op === "setStroke" ||
         op.op === "addStroke" ||
         op.op === "setRoundness" ||
+        op.op === "setShapeGeometry" ||
         op.op === "setTrimPaths" ||
         op.op === "addTrimPaths" ||
         op.op === "addShapeModifier" ||
@@ -6482,6 +6633,8 @@ function preflightBatch(batch) {
         if (vectorModels[identity] === null)
           fail("UNSUPPORTED", "Vector edits require a shape layer.");
         if (op.op === "setRoundness") preflightRoundness(vectorModels[identity], op);
+        else if (op.op === "setShapeGeometry")
+          preflightShapeGeometry(vectorModels[identity], op, comp);
         else if (op.op === "setTrimPaths" || op.op === "addTrimPaths")
           preflightTrim(vectorModels[identity], op, comp);
         else if (listed(contract.batch.shapeModifierOperations, op.op))
@@ -7227,24 +7380,48 @@ function configureBatchLayer(layer, op, font) {
     source.setValue(doc);
   } else if (op.op === "createShape") {
     root = layer.property(shapes.root);
+    if (typeof root.canAddProperty === "function" && !root.canAddProperty(shapes.group))
+      fail("UNSUPPORTED", "The shape layer cannot hold a vector group.");
     groupIndex = root.addProperty(shapes.group).propertyIndex;
     contents = root.property(groupIndex).property(shapes.contents);
     if (op.shape === "path") {
-      path = contents.addProperty(shapes.pathGroup).property(shapes.pathValue);
-      geometry = new Shape();
-      geometry.vertices = op.geometry.vertices;
-      geometry.inTangents = op.geometry.inTangents;
-      geometry.outTangents = op.geometry.outTangents;
-      geometry.closed = op.geometry.closed;
-      path.setValue(geometry);
-    } else if (op.shape === "polygon") {
+      var contourList = own(op, "contours") ? op.contours : [op.geometry],
+        contourIdx;
+      for (contourIdx = 0; contourIdx < contourList.length; contourIdx += 1) {
+        contents = root.property(groupIndex).property(shapes.contents);
+        if (
+          typeof contents.canAddProperty === "function" &&
+          !contents.canAddProperty(shapes.pathGroup)
+        )
+          fail("UNSUPPORTED", "The vector group cannot hold a path.");
+        path = contents.addProperty(shapes.pathGroup).property(shapes.pathValue);
+        path.setValue(makeNativeShape(contourList[contourIdx]));
+      }
+    } else if (op.shape === "polygon" || op.shape === "star") {
+      if (typeof contents.canAddProperty === "function" && !contents.canAddProperty(shapes.polygon))
+        fail("UNSUPPORTED", "The vector group cannot hold a polystar.");
       path = contents.addProperty(shapes.polygon);
-      path.property(shapes.polygonType).setValue(2);
-      path.property(shapes.polygonPoints).setValue(op.points);
-      path.property(shapes.polygonRadius).setValue(op.radius);
-      path.property(shapes.polygonPosition).setValue([0, 0]);
-      path.property(shapes.polygonRotation).setValue(0);
-      path.property(shapes.polygonRoundness).setValue(0);
+      if (op.shape === "star") {
+        path.property(shapes.polygonType).setValue(contract.batch.starTypes.star);
+        path.property(shapes.polygonPoints).setValue(op.points);
+        path.property(shapes.polygonRadius).setValue(op.outerRadius);
+        path.property(shapes.starInnerRadius).setValue(op.innerRadius);
+        path.property(shapes.polygonPosition).setValue([0, 0]);
+        path.property(shapes.polygonRotation).setValue(own(op, "rotation") ? op.rotation : 0);
+        path
+          .property(shapes.polygonRoundness)
+          .setValue(own(op, "outerRoundness") ? op.outerRoundness : 0);
+        path
+          .property(shapes.starInnerRoundness)
+          .setValue(own(op, "innerRoundness") ? op.innerRoundness : 0);
+      } else {
+        path.property(shapes.polygonType).setValue(contract.batch.starTypes.polygon);
+        path.property(shapes.polygonPoints).setValue(op.points);
+        path.property(shapes.polygonRadius).setValue(op.radius);
+        path.property(shapes.polygonPosition).setValue([0, 0]);
+        path.property(shapes.polygonRotation).setValue(0);
+        path.property(shapes.polygonRoundness).setValue(0);
+      }
     } else {
       geometry = shapes.rect;
       sizeName = shapes.rectSize;
@@ -7252,6 +7429,8 @@ function configureBatchLayer(layer, op, font) {
         geometry = shapes.ellipse;
         sizeName = shapes.ellipseSize;
       }
+      if (typeof contents.canAddProperty === "function" && !contents.canAddProperty(geometry))
+        fail("UNSUPPORTED", "The vector group cannot hold this shape.");
       path = contents.addProperty(geometry);
       path.property(sizeName).setValue(op.size);
       if (op.shape === "rect" && own(op, "roundness"))
@@ -7259,7 +7438,16 @@ function configureBatchLayer(layer, op, font) {
     }
     // Adding to an indexed group invalidates held wrappers: reacquire every time.
     contents = root.property(groupIndex).property(shapes.contents);
-    contents.addProperty(shapes.fill).property(shapes.fillColor).setValue(op.fill);
+    if (typeof contents.canAddProperty === "function" && !contents.canAddProperty(shapes.fill))
+      fail("UNSUPPORTED", "The vector group cannot hold a fill.");
+    var addedFill = contents.addProperty(shapes.fill);
+    addedFill.property(shapes.fillColor).setValue(op.fill);
+    if (op.shape === "path" && (own(op, "fillRule") || own(op, "contours"))) {
+      var ruleName = own(op, "fillRule") ? op.fillRule : "evenOdd";
+      var ruleProp = addedFill.property(shapes.fillRule);
+      if (!ruleProp) fail("PROPERTY_NOT_FOUND", "The fill rule property is unavailable.");
+      ruleProp.setValue(contract.batch.fillRules[ruleName]);
+    }
   }
   if (op.op === "createImage" && op.fit[0] > 0)
     layer
@@ -7681,6 +7869,286 @@ function editBatchRoundness(layer, op) {
   var shapes = contract.batch.shapes;
   vectorItem(layer, op.vector, shapes.rect).property(shapes.rectRoundness).setValue(op.roundness);
 }
+// --- Stage 17 item 6 (D32): shape geometry and keys ---
+function objectHasAnyKey(value) {
+  var k;
+  for (k in value) if (own(value, k)) return true;
+  return false;
+}
+function makeNativeShape(geom) {
+  var shape = new Shape();
+  shape.vertices = geom.vertices;
+  shape.inTangents = geom.inTangents;
+  shape.outTangents = geom.outTangents;
+  shape.closed = geom.closed;
+  return shape;
+}
+// A missing or unknown Star Type reports null: polygon mode hides the inner
+// radius and roundness, so guessing polygon would silently mis-address a star.
+function nativeStarType(item) {
+  var prop = item.property(contract.batch.shapes.polygonType),
+    types = contract.batch.starTypes,
+    k;
+  if (!prop) return null;
+  for (k in types) if (own(types, k) && types[k] === prop.value) return k;
+  return null;
+}
+// The polystar geometry fields that exist only in star mode.
+function starOnlyGeometryField(key) {
+  var fields = contract.batch.shapeGeometry.fields;
+  return listed(fields.star, key) && !listed(fields.polygon, key);
+}
+function isShapeGeomKeyArray(field, value) {
+  var isPair = field === "size" || field === "position";
+  if (!(value instanceof Array)) return false;
+  if (!isPair) return true;
+  if (value.length === 0) return true;
+  return typeof value[0] !== "number";
+}
+function hasKeyedShapeGeometry(geom) {
+  var k;
+  for (k in geom) if (own(geom, k) && isShapeGeomKeyArray(k, geom[k])) return true;
+  return false;
+}
+function validateContours(contours, opIndex) {
+  var limits = contract.batch.limits,
+    total = 0,
+    k;
+  if (
+    !(contours instanceof Array) ||
+    contours.length < limits.pathContoursMin ||
+    contours.length > limits.pathContoursMax
+  )
+    batchFail(
+      "INVALID_VALUE",
+      "createShape path contours must contain " +
+        limits.pathContoursMin +
+        "-" +
+        limits.pathContoursMax +
+        " path geometries.",
+      opIndex
+    );
+  for (k = 0; k < contours.length; k += 1) {
+    if (!batchField(contours[k], "geometry"))
+      batchFail("INVALID_VALUE", "Invalid contour geometry for createShape.", opIndex);
+    total += contours[k].vertices.length;
+    if (total > limits.pathTotalVertices)
+      batchFail(
+        "LIMIT_EXCEEDED",
+        "createShape path contours exceed " + limits.pathTotalVertices + " total vertices.",
+        opIndex
+      );
+  }
+}
+function validShapeGeometryValue(name, value) {
+  if (name === "size") return batchField(value, "size");
+  if (name === "position")
+    return vectorMatches(
+      value,
+      2,
+      -contract.batch.geometryCoordinate,
+      contract.batch.geometryCoordinate
+    );
+  if (name === "roundness") return batchField(value, "roundness");
+  if (name === "points") return batchField(value, "polygonPoints");
+  if (name === "rotation") return batchField(value, "shapeAngle");
+  if (name === "outerRadius" || name === "innerRadius") return batchField(value, "radius");
+  if (name === "outerRoundness" || name === "innerRoundness")
+    return batchField(value, "starRoundness");
+  if (name === "path") return batchField(value, "geometry");
+  return false;
+}
+function validateShapeGeometryPatch(geom, opIndex) {
+  var allowed = contract.batch.shapeGeometry.allFields,
+    eases = ["linear", "hold", "ease", "easeIn", "easeOut"],
+    key,
+    raw,
+    k,
+    entry,
+    prevFrame,
+    firstVerts,
+    firstClosed;
+  if (!record(geom) || !objectHasAnyKey(geom))
+    batchFail("INVALID_VALUE", "setShapeGeometry geometry must be a nonempty patch.", opIndex);
+  for (key in geom)
+    if (own(geom, key)) {
+      if (!listed(allowed, key))
+        batchFail("INVALID_VALUE", "Unknown setShapeGeometry field '" + key + "'.", opIndex);
+      raw = geom[key];
+      if (!isShapeGeomKeyArray(key, raw)) {
+        if (!validShapeGeometryValue(key, raw))
+          batchFail("INVALID_VALUE", "Invalid " + key + " for setShapeGeometry.", opIndex);
+        continue;
+      }
+      if (raw.length < 1 || raw.length > contract.batch.limits.keys)
+        batchFail(
+          "INVALID_VALUE",
+          "setShapeGeometry " +
+            key +
+            " keys must contain 1-" +
+            contract.batch.limits.keys +
+            " keys.",
+          opIndex
+        );
+      prevFrame = -1;
+      firstVerts = -1;
+      firstClosed = false;
+      for (k = 0; k < raw.length; k += 1) {
+        entry = raw[k];
+        if (
+          !record(entry) ||
+          !exactFields(entry, ["frame", "value", "ease"]) ||
+          !integer(entry.frame, 0) ||
+          entry.frame <= prevFrame ||
+          typeof entry.ease !== "string" ||
+          !listed(eases, entry.ease) ||
+          !validShapeGeometryValue(key, entry.value)
+        )
+          batchFail(
+            "INVALID_VALUE",
+            "Invalid key " + k + " for setShapeGeometry " + key + ".",
+            opIndex
+          );
+        prevFrame = entry.frame;
+        if (key === "path") {
+          if (k === 0) {
+            firstVerts = entry.value.vertices.length;
+            firstClosed = entry.value.closed;
+          } else if (
+            entry.value.vertices.length !== firstVerts ||
+            entry.value.closed !== firstClosed
+          ) {
+            batchFail(
+              "INVALID_VALUE",
+              "Path morph keys must all have the same vertex count and closed flag.",
+              opIndex
+            );
+          }
+        }
+      }
+    }
+  if (
+    typeof geom.innerRadius === "number" &&
+    typeof geom.outerRadius === "number" &&
+    geom.innerRadius > geom.outerRadius
+  )
+    batchFail(
+      "INVALID_VALUE",
+      "setShapeGeometry star innerRadius cannot exceed outerRadius.",
+      opIndex
+    );
+}
+function preflightShapeGeometry(nodes, op, comp) {
+  var shapes = contract.batch.shapes,
+    geom = op.geometry,
+    group = vectorGroupNodes(nodes, op.vector.slice(0, op.vector.length - 1)),
+    node = group[op.vector[op.vector.length - 1] - 1],
+    kind = null,
+    unreadableStar = false,
+    allowed,
+    key,
+    val,
+    k,
+    propState;
+  for (key in geom)
+    if (own(geom, key) && isShapeGeomKeyArray(key, geom[key]))
+      for (k = 0; k < geom[key].length; k += 1) frameTime(comp, geom[key][k].frame);
+  if (own(geom, "path") && typeof Shape !== "function")
+    fail("UNSUPPORTED", "Native Shape construction is unavailable.");
+  if (!node) fail("PROPERTY_NOT_FOUND", "The vector item does not exist.");
+  if (node.matchName === shapes.rect) kind = "rect";
+  else if (node.matchName === shapes.ellipse) kind = "ellipse";
+  else if (node.matchName === shapes.polygon) {
+    if (!node.starType) unreadableStar = true;
+    kind = node.starType === "star" ? "star" : "polygon";
+  } else if (node.matchName === shapes.pathGroup) kind = "path";
+  if (kind === null)
+    fail("INVALID_VALUE", "The addressed vector item is not a rect, ellipse, polystar, or path.");
+  allowed = contract.batch.shapeGeometry.fields[kind];
+  for (key in geom)
+    if (own(geom, key)) {
+      if (unreadableStar && starOnlyGeometryField(key))
+        fail(
+          "UNSUPPORTED",
+          "Unreadable star type: inner radius and inner roundness are not writable."
+        );
+      if (!listed(allowed, key))
+        fail("INVALID_VALUE", "Field '" + key + "' does not apply to a " + kind + " shape.");
+      if (!node.paint || !node.paint[key])
+        fail("PROPERTY_NOT_FOUND", "The geometry property '" + key + "' is unavailable.");
+      propState = node.paint[key];
+      if (propState.expressionEnabled)
+        fail("UNSUPPORTED", "Expression-driven geometry properties are not writable.");
+      val = geom[key];
+      if (isShapeGeomKeyArray(key, val)) propState.keyed = true;
+      else if (propState.keyed)
+        fail("INVALID_VALUE", "Static geometry edits refuse keyed properties.");
+    }
+}
+function shapeGeometryPropName(matchName, field) {
+  var shapes = contract.batch.shapes;
+  if (matchName === shapes.rect) {
+    if (field === "size") return shapes.rectSize;
+    if (field === "position") return shapes.rectPosition;
+    if (field === "roundness") return shapes.rectRoundness;
+  } else if (matchName === shapes.ellipse) {
+    if (field === "size") return shapes.ellipseSize;
+    if (field === "position") return shapes.ellipsePosition;
+  } else if (matchName === shapes.polygon) {
+    if (field === "points") return shapes.polygonPoints;
+    if (field === "position") return shapes.polygonPosition;
+    if (field === "rotation") return shapes.polygonRotation;
+    if (field === "outerRadius") return shapes.polygonRadius;
+    if (field === "innerRadius") return shapes.starInnerRadius;
+    if (field === "outerRoundness") return shapes.polygonRoundness;
+    if (field === "innerRoundness") return shapes.starInnerRoundness;
+  } else if (matchName === shapes.pathGroup) {
+    if (field === "path") return shapes.pathValue;
+  }
+  return null;
+}
+function writePathMorphKeys(property, keys, comp) {
+  var i, time, keyIndex;
+  clearEffectKeys(property);
+  for (i = 0; i < keys.length; i += 1)
+    property.setValueAtTime(frameTime(comp, keys[i].frame), makeNativeShape(keys[i].value));
+  for (i = 0; i < keys.length; i += 1) {
+    time = frameTime(comp, keys[i].frame);
+    keyIndex = property.nearestKeyIndex(time);
+    easeEffectKey(property, keyIndex, keys[i]);
+  }
+}
+function editBatchShapeGeometry(layer, op, comp) {
+  var group = vectorContents(layer, op.vector.slice(0, op.vector.length - 1)),
+    index = op.vector[op.vector.length - 1],
+    item,
+    geom = op.geometry,
+    key,
+    propName,
+    prop,
+    val;
+  if (index > group.numProperties)
+    fail("PROPERTY_NOT_FOUND", "A vector item changed after preflight.");
+  item = group.property(index);
+  if (!item) fail("PROPERTY_NOT_FOUND", "A vector item changed after preflight.");
+  for (key in geom)
+    if (own(geom, key)) {
+      propName = shapeGeometryPropName(item.matchName, key);
+      if (!propName) fail("INVALID_VALUE", "A vector item changed after preflight.");
+      prop = item.property(propName);
+      if (!prop) fail("PROPERTY_NOT_FOUND", "The geometry property '" + key + "' is unavailable.");
+      val = geom[key];
+      if (key === "path") {
+        if (isShapeGeomKeyArray(key, val)) writePathMorphKeys(prop, val, comp);
+        else prop.setValue(makeNativeShape(val));
+      } else if (isShapeGeomKeyArray(key, val)) {
+        writeNamedKeys(prop, val, comp);
+      } else {
+        prop.setValue(val);
+      }
+    }
+}
+// --- End Stage 17 item 6 (D32) ---
 function editBatchTrim(layer, op, comp) {
   var shapes = contract.batch.shapes,
     trimPatch = op["trim"],
@@ -11912,6 +12380,7 @@ function applyBatch(batch, result) {
         )
           editBatchPaint(layer, op, comp);
         else if (op.op === "setRoundness") editBatchRoundness(layer, op);
+        else if (op.op === "setShapeGeometry") editBatchShapeGeometry(layer, op, comp);
         else if (op.op === "setTrimPaths" || op.op === "addTrimPaths")
           editBatchTrim(layer, op, comp);
         else if (listed(contract.batch.shapeModifierOperations, op.op))

@@ -456,6 +456,20 @@ by?: "centers"|"gaps", frame?: int}` line layers up by their on-screen boxes
 {"op": "distribute", "layers": [{"id": 10}, {"id": 11}, {"id": 12}], "axis": "x", "by": "gaps"}
 ```
 
+- `createShape` also supports `shape: "star"` (`points` 3–128, `outerRadius`,
+  `innerRadius`, optional `outerRoundness`/`innerRoundness` 0–100%, `rotation`)
+  and multi-contour `shape: "path"` (`contours`: 2–32 geometries, ≤ 1024 total
+  vertices, optional `fillRule: "nonZero"|"evenOdd"`, default `evenOdd` for
+  holes). `setShapeGeometry {layer, vector, geometry}` patches or keys rect,
+  ellipse, polystar, or path geometry (each field takes a static value or 1–60
+  `{frame, value, ease}` keys; path morph keys must share vertex count and
+  `closed` flag).
+
+```json
+{"op": "createShape", "ref": "star", "shape": "star", "points": 5, "outerRadius": 160, "innerRadius": 70, "outerRoundness": 15, "fill": "#F5C542", "position": [960, 540]}
+{"op": "setShapeGeometry", "layer": {"ref": "morph"}, "vector": [1, 1], "geometry": {"path": [{"frame": 0, "value": {"vertices": [[-100,-100],[100,-100],[100,100],[-100,100]], "inTangents": [[0,0],[0,0],[0,0],[0,0]], "outTangents": [[0,0],[0,0],[0,0],[0,0]], "closed": true}, "ease": "easeOut"}, {"frame": 20, "value": {"vertices": [[0,-140],[140,0],[0,140],[-140,0]], "inTangents": [[0,0],[0,0],[0,0],[0,0]], "outTangents": [[0,0],[0,0],[0,0],[0,0]], "closed": true}, "ease": "easeIn"}]}}
+```
+
 ## Results and failures
 
 - `status: "ok"` — applied as one undo step. `data.createdRefs` maps each

@@ -113,7 +113,11 @@ export const BATCH_CONTRACT = {
     inspectTextAnimators: 16,
     // Stage 17 item 14 project housekeeping: max folders per plan, max items per moveItems.
     createdFolders: 50,
-    moveItems: 200
+    moveItems: 200,
+    // Stage 17 item 6 (D32): multi-contour path bounds.
+    pathContoursMin: 2,
+    pathContoursMax: 32,
+    pathTotalVertices: 1024
   },
   // Stage 17 item 14: project housekeeping (folders, move, rename items).
   projectHousekeeping: {
@@ -467,6 +471,11 @@ export const BATCH_CONTRACT = {
     polygonPosition: "ADBE Vector Star Position",
     polygonRotation: "ADBE Vector Star Rotation",
     polygonRoundness: "ADBE Vector Star Outer Roundess",
+    // Stage 17 item 6 (D32): star inner radius/roundness (AE misspells "Roundess")
+    // and fill rule (1 = non-zero, 2 = even-odd).
+    starInnerRadius: "ADBE Vector Star Inner Radius",
+    starInnerRoundness: "ADBE Vector Star Inner Roundess",
+    fillRule: "ADBE Vector Fill Rule",
     // Paint matchNames verified by guarded AE 26.5 scratch probes. Gradients are
     // recognized only to refuse them; they are never added.
     fillOpacity: "ADBE Vector Fill Opacity",
@@ -498,6 +507,39 @@ export const BATCH_CONTRACT = {
   strokeLineCaps: { butt: 1, round: 2, projecting: 3 },
   strokeLineJoins: { miter: 1, round: 2, bevel: 3 },
   strokeMiterLimit: 100,
+  // Stage 17 item 6 (D32): native polystar type and fill rule enum numbers.
+  starTypes: { star: 1, polygon: 2 },
+  fillRules: { nonZero: 1, evenOdd: 2 },
+  shapeGeometry: {
+    roundnessPercentMax: 100,
+    fields: {
+      rect: ["size", "position", "roundness"],
+      ellipse: ["size", "position"],
+      polygon: ["points", "position", "rotation", "outerRadius", "outerRoundness"],
+      star: [
+        "points",
+        "position",
+        "rotation",
+        "outerRadius",
+        "innerRadius",
+        "outerRoundness",
+        "innerRoundness"
+      ],
+      path: ["path"]
+    },
+    allFields: [
+      "size",
+      "position",
+      "roundness",
+      "points",
+      "rotation",
+      "outerRadius",
+      "innerRadius",
+      "outerRoundness",
+      "innerRoundness",
+      "path"
+    ]
+  },
   // Native paths have bounded storage; vertex + relative handle stays within
   // +/-32000. AE 26.5 silently overflows coordinates such as +/-100000.
   geometryCoordinate: SHAPE_COORDINATE,
@@ -548,7 +590,8 @@ export const BATCH_CONTRACT = {
     rect: { size: "size" },
     ellipse: { size: "size" },
     polygon: { points: "polygonPoints", radius: "radius" },
-    path: { geometry: "geometry" }
+    star: { points: "polygonPoints", outerRadius: "radius", innerRadius: "radius" },
+    path: {}
   },
   // Stage 17 item 7 (D29): shape path modifiers. `matchName` is the native
   // filter; every param names the native property path it writes (one optional
@@ -1075,7 +1118,9 @@ export const BATCH_CONTRACT = {
     // Stage 17 item 15 (D35): turn one text or vector footage layer into an
     // editable shape layer with exactly one whitelisted menu command. ref
     // (optional) names the created shape layer for later operations.
-    convertToShapes: { layer: "layer", ref: "optionalRef" }
+    convertToShapes: { layer: "layer", ref: "optionalRef" },
+    // Stage 17 item 6 (D32): patch/key rect, ellipse, polystar or path geometry.
+    setShapeGeometry: { layer: "layer", vector: "vectorPath", geometry: "shapeGeometryPatch" }
   },
   projectOperations: [
     "createComp",
@@ -1177,7 +1222,9 @@ export const BATCH_CONTRACT = {
     "freezeFrame",
     // Stage 17 item 15 (D35): converting reads the layer's current state, so a
     // layer retimed earlier in the same batch cannot be converted.
-    "convertToShapes"
+    "convertToShapes",
+    // Keyed shape geometry replaces keys, like keyed paint or trim (D32).
+    "setShapeGeometry"
   ],
   timeFactor: { min: 0.01, max: 100 },
   // Marker operations: markers per operation, comment length, AE label colours
@@ -1413,6 +1460,8 @@ export type PropertyPath =
   | (typeof BATCH_CONTRACT.properties)[number]["path"]
   | (typeof BATCH_CONTRACT.separatedProperties)[number]["path"];
 export type PropertyValue = number | Pair;
+export type FillRule = keyof typeof BATCH_CONTRACT.fillRules;
+export type StarType = keyof typeof BATCH_CONTRACT.starTypes;
 export interface BezierGeometry {
   vertices: Pair[];
   inTangents: Pair[];
@@ -1423,7 +1472,35 @@ export type ShapeGeometry =
   | { shape: "rect"; size: Pair; roundness?: number }
   | { shape: "ellipse"; size: Pair }
   | { shape: "polygon"; points: number; radius: number }
-  | { shape: "path"; geometry: BezierGeometry };
+  | {
+      shape: "star";
+      points: number;
+      outerRadius: number;
+      innerRadius: number;
+      outerRoundness?: number;
+      innerRoundness?: number;
+      rotation?: number;
+    }
+  | { shape: "path"; geometry: BezierGeometry; fillRule?: FillRule }
+  | { shape: "path"; contours: BezierGeometry[]; fillRule?: FillRule };
+export interface BatchShapeGeometryKey<T> {
+  frame: number;
+  value: T;
+  ease: NamedEase;
+}
+export type ShapeGeometryField<T> = T | BatchShapeGeometryKey<T>[];
+export interface ShapeGeometryPatch {
+  size?: ShapeGeometryField<Pair>;
+  position?: ShapeGeometryField<Pair>;
+  roundness?: ShapeGeometryField<number>;
+  points?: ShapeGeometryField<number>;
+  rotation?: ShapeGeometryField<number>;
+  outerRadius?: ShapeGeometryField<number>;
+  innerRadius?: ShapeGeometryField<number>;
+  outerRoundness?: ShapeGeometryField<number>;
+  innerRoundness?: ShapeGeometryField<number>;
+  path?: ShapeGeometryField<BezierGeometry>;
+}
 // One-based native indices from the root vector group, descending through the
 // Contents of each intermediate vector group. Paths are fenced by the revision.
 export type VectorPath = number[];
@@ -1698,6 +1775,7 @@ export type BatchOperation =
       };
     }
   | { op: "setRoundness"; layer: LayerTarget; vector: VectorPath; roundness: number }
+  | { op: "setShapeGeometry"; layer: LayerTarget; vector: VectorPath; geometry: ShapeGeometryPatch }
   | { op: "setTrimPaths"; layer: LayerTarget; vector: VectorPath; trim: TrimPatch }
   | { op: "addTrimPaths"; layer: LayerTarget; group: VectorPath; index: number; trim: TrimPatch }
   // Stage 17 item 7 (D29): one shape path modifier, appended at the end of the
@@ -2156,6 +2234,14 @@ function field(value: unknown, kind: string): boolean {
       return integer(value, 3) && value <= BATCH_CONTRACT.limits.polygonPoints;
     case "radius":
       return number(value, 1, BATCH_CONTRACT.geometryCoordinate);
+    case "starRoundness":
+      return number(value, 0, BATCH_CONTRACT.shapeGeometry.roundnessPercentMax);
+    case "shapeAngle":
+      return number(value, -BATCH_CONTRACT.shapeAngle, BATCH_CONTRACT.shapeAngle);
+    case "fillRule":
+      return typeof value === "string" && own(BATCH_CONTRACT.fillRules, value);
+    case "shapeGeometryPatch":
+      return record(value) && Object.keys(value).length > 0;
     case "geometry":
       return (
         record(value) &&
@@ -3380,11 +3466,15 @@ export function batchProblem(
     const optionalFields =
       op.op === "createShape" && op.shape === "rect"
         ? ["roundness"]
-        : op.op === "setKeyframes"
-          ? ["replace"]
-          : op.op === "createText"
-            ? ["box"]
-            : [];
+        : op.op === "createShape" && op.shape === "star"
+          ? ["outerRoundness", "innerRoundness", "rotation"]
+          : op.op === "createShape" && op.shape === "path"
+            ? ["geometry", "contours", "fillRule"]
+            : op.op === "setKeyframes"
+              ? ["replace"]
+              : op.op === "createText"
+                ? ["box"]
+                : [];
     // An omitted moveAttributes means AE's default: move all attributes, so it is
     // optional everywhere and validated below when present. D35: convertToShapes
     // takes an optional ref naming the created shape layer.
@@ -3479,6 +3569,42 @@ export function batchProblem(
       !field(op.roundness, "roundness")
     )
       return problem("INVALID_VALUE", "Invalid roundness for createShape.", index);
+    if (op.op === "createShape" && op.shape === "star") {
+      if ((op.innerRadius as number) > (op.outerRadius as number))
+        return problem(
+          "INVALID_VALUE",
+          "createShape star innerRadius cannot exceed outerRadius.",
+          index
+        );
+      if (own(op, "outerRoundness") && !field(op.outerRoundness, "starRoundness"))
+        return problem("INVALID_VALUE", "Invalid outerRoundness for createShape.", index);
+      if (own(op, "innerRoundness") && !field(op.innerRoundness, "starRoundness"))
+        return problem("INVALID_VALUE", "Invalid innerRoundness for createShape.", index);
+      if (own(op, "rotation") && !field(op.rotation, "shapeAngle"))
+        return problem("INVALID_VALUE", "Invalid rotation for createShape.", index);
+    }
+    if (op.op === "createShape" && op.shape === "path") {
+      const hasGeom = own(op, "geometry");
+      const hasContours = own(op, "contours");
+      if (hasGeom === hasContours)
+        return problem(
+          "INVALID_VALUE",
+          "createShape path requires exactly one of geometry or contours.",
+          index
+        );
+      if (hasGeom && !field(op.geometry, "geometry"))
+        return problem("INVALID_VALUE", "Invalid geometry for createShape.", index);
+      if (hasContours) {
+        const contourIssue = contoursProblem(op.contours, index);
+        if (contourIssue) return contourIssue;
+      }
+      if (own(op, "fillRule") && !field(op.fillRule, "fillRule"))
+        return problem("INVALID_VALUE", "Invalid fillRule for createShape.", index);
+    }
+    if (op.op === "setShapeGeometry") {
+      const geomIssue = shapeGeometryPatchProblem(op.geometry, index);
+      if (geomIssue) return geomIssue;
+    }
     if (op.op === "precompose" && own(op, "moveAttributes") && !field(op.moveAttributes, "boolean"))
       return problem("INVALID_VALUE", "Invalid moveAttributes for precompose.", index);
     if (
@@ -4036,6 +4162,7 @@ export function batchProblem(
           "setStroke",
           "addStroke",
           "setRoundness",
+          "setShapeGeometry",
           "setTrimPaths",
           "addTrimPaths",
           "addShapeModifier",
@@ -4569,6 +4696,7 @@ function keyRetimeConflict(operations: BatchOperation[]): AgentError | undefined
       !Object.values(op.params).some((value) => Array.isArray(value))
     )
       continue;
+    if (op.op === "setShapeGeometry" && !isShapeGeometryKeyed(op.geometry)) continue;
     if ((op.op === "copyAnimation" || op.op === "copyEffects") && !Array.isArray(op.to))
       return problem(
         "VALIDATION_FAILED",
@@ -4595,5 +4723,145 @@ function keyRetimeConflict(operations: BatchOperation[]): AgentError | undefined
       seen.add(target.id);
     }
   }
+  return undefined;
+}
+// Stage 17 item 6 (D32): shape geometry helpers shared across contracts, core and checks.
+const SHAPE_GEOMETRY_EASES = ["linear", "hold", "ease", "easeIn", "easeOut"];
+export function isShapeGeometryKeyed(geometry: ShapeGeometryPatch): boolean {
+  for (const value of Object.values(geometry))
+    if (
+      Array.isArray(value) &&
+      value.length > 0 &&
+      typeof value[0] === "object" &&
+      value[0] !== null
+    )
+      return true;
+  return false;
+}
+export function contoursProblem(value: unknown, index?: number): AgentError | undefined {
+  const limits = BATCH_CONTRACT.limits;
+  if (
+    !Array.isArray(value) ||
+    value.length < limits.pathContoursMin ||
+    value.length > limits.pathContoursMax
+  )
+    return problem(
+      "INVALID_VALUE",
+      "createShape path contours must contain " +
+        limits.pathContoursMin +
+        "-" +
+        limits.pathContoursMax +
+        " path geometries.",
+      index
+    );
+  let totalVertices = 0;
+  for (const contour of value) {
+    if (!field(contour, "geometry"))
+      return problem("INVALID_VALUE", "Invalid contour geometry for createShape.", index);
+    totalVertices += (contour as BezierGeometry).vertices.length;
+    if (totalVertices > limits.pathTotalVertices)
+      return problem(
+        "LIMIT_EXCEEDED",
+        "createShape path contours exceed " + limits.pathTotalVertices + " total vertices.",
+        index
+      );
+  }
+  return undefined;
+}
+function shapeGeometryValueValid(name: string, value: unknown): boolean {
+  switch (name) {
+    case "size":
+      return field(value, "size");
+    case "position":
+      return vector(
+        value,
+        2,
+        -BATCH_CONTRACT.geometryCoordinate,
+        BATCH_CONTRACT.geometryCoordinate
+      );
+    case "roundness":
+      return field(value, "roundness");
+    case "points":
+      return field(value, "polygonPoints");
+    case "rotation":
+      return field(value, "shapeAngle");
+    case "outerRadius":
+    case "innerRadius":
+      return field(value, "radius");
+    case "outerRoundness":
+    case "innerRoundness":
+      return field(value, "starRoundness");
+    case "path":
+      return field(value, "geometry");
+    default:
+      return false;
+  }
+}
+export function shapeGeometryPatchProblem(value: unknown, index?: number): AgentError | undefined {
+  const allowed = BATCH_CONTRACT.shapeGeometry.allFields as readonly string[];
+  if (!record(value) || Object.keys(value).length === 0)
+    return problem("INVALID_VALUE", "setShapeGeometry geometry must be a nonempty patch.", index);
+  for (const [key, raw] of Object.entries(value)) {
+    if (!allowed.includes(key))
+      return problem("INVALID_VALUE", "Unknown setShapeGeometry field '" + key + "'.", index);
+    const isPairField = key === "size" || key === "position";
+    const isKeysArray =
+      Array.isArray(raw) && (!isPairField || raw.length === 0 || typeof raw[0] !== "number");
+    if (!isKeysArray) {
+      if (!shapeGeometryValueValid(key, raw))
+        return problem("INVALID_VALUE", "Invalid " + key + " for setShapeGeometry.", index);
+      continue;
+    }
+    if (raw.length < 1 || raw.length > BATCH_CONTRACT.limits.keys)
+      return problem(
+        "INVALID_VALUE",
+        "setShapeGeometry " + key + " keys must contain 1-" + BATCH_CONTRACT.limits.keys + " keys.",
+        index
+      );
+    let prevFrame = -1;
+    let firstVertices = -1;
+    let firstClosed = false;
+    for (let i = 0; i < raw.length; i += 1) {
+      const entry = raw[i];
+      if (
+        !record(entry) ||
+        !exact(entry, ["frame", "value", "ease"]) ||
+        !integer(entry.frame, 0) ||
+        entry.frame <= prevFrame ||
+        typeof entry.ease !== "string" ||
+        !SHAPE_GEOMETRY_EASES.includes(entry.ease) ||
+        !shapeGeometryValueValid(key, entry.value)
+      )
+        return problem(
+          "INVALID_VALUE",
+          "Invalid key " + i + " for setShapeGeometry " + key + ".",
+          index
+        );
+      prevFrame = entry.frame;
+      if (key === "path") {
+        const geom = entry.value as BezierGeometry;
+        if (i === 0) {
+          firstVertices = geom.vertices.length;
+          firstClosed = geom.closed;
+        } else if (geom.vertices.length !== firstVertices || geom.closed !== firstClosed) {
+          return problem(
+            "INVALID_VALUE",
+            "Path morph keys must all have the same vertex count and closed flag.",
+            index
+          );
+        }
+      }
+    }
+  }
+  if (
+    typeof value.innerRadius === "number" &&
+    typeof value.outerRadius === "number" &&
+    value.innerRadius > value.outerRadius
+  )
+    return problem(
+      "INVALID_VALUE",
+      "setShapeGeometry star innerRadius cannot exceed outerRadius.",
+      index
+    );
   return undefined;
 }

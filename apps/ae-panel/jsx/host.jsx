@@ -703,6 +703,33 @@
       }
     return { type: modifier.type, params: params };
   }
+  function pathSummarySnapshot(item, comp) {
+    var shapes = contract.batch.shapes,
+      prop = item.property(shapes.pathValue),
+      raw,
+      verts = 0,
+      closed = false,
+      out;
+    if (!prop) return null;
+    try {
+      raw = prop.value;
+    } catch (readErr) {
+      return null;
+    }
+    if (raw && raw.vertices && typeof raw.vertices.length === "number") verts = raw.vertices.length;
+    if (raw && raw.closed) closed = true;
+    out = {
+      vertexCount: verts,
+      closed: closed,
+      keyed: prop.numKeys > 0,
+      expressionEnabled: !!prop.expressionEnabled
+    };
+    if (prop.numKeys > 0) out.keys = prop.numKeys;
+    expressionMeta(prop, comp, out, function (v) {
+      return shapePropertyValue(prop, v);
+    });
+    return out;
+  }
   // Bounded pre-order shape contents. Native indices address items; names and
   // enabled flags are hints only. Unreadable/oversized contents report incomplete.
   function vectorSnapshot(layer, comp) {
@@ -733,6 +760,11 @@
             color = paintSnapshot(item, shapes.fillColor, 3, comp);
             opacity = paintSnapshot(item, shapes.fillOpacity, 0, comp);
             width = true;
+            var fillRuleProp = item.property(shapes.fillRule);
+            if (fillRuleProp) {
+              var fillRuleLabel = strokeName(contract.batch.fillRules, fillRuleProp.value);
+              if (fillRuleLabel !== null) entry.fillRule = fillRuleLabel;
+            }
           } else {
             color = paintSnapshot(item, shapes.strokeColor, 3, comp);
             opacity = paintSnapshot(item, shapes.strokeOpacity, 0, comp);
@@ -780,6 +812,32 @@
           if (size) entry.size = size;
           pos = paintSnapshot(item, shapes.ellipsePosition, 2, comp);
           if (pos) entry.position = pos;
+        } else if (item.matchName === shapes.polygon) {
+          var starTypeProp = item.property(shapes.polygonType),
+            starTypeLabel = starTypeProp
+              ? strokeName(contract.batch.starTypes, starTypeProp.value)
+              : null,
+            snap;
+          if (starTypeLabel !== null) entry.starType = starTypeLabel;
+          snap = paintSnapshot(item, shapes.polygonPoints, 0, comp);
+          if (snap) entry.points = snap;
+          snap = paintSnapshot(item, shapes.polygonPosition, 2, comp);
+          if (snap) entry.position = snap;
+          snap = paintSnapshot(item, shapes.polygonRotation, 0, comp);
+          if (snap) entry.rotation = snap;
+          snap = paintSnapshot(item, shapes.polygonRadius, 0, comp);
+          if (snap) entry.outerRadius = snap;
+          snap = paintSnapshot(item, shapes.polygonRoundness, 0, comp);
+          if (snap) entry.outerRoundness = snap;
+          if (starTypeLabel === "star") {
+            snap = paintSnapshot(item, shapes.starInnerRadius, 0, comp);
+            if (snap) entry.innerRadius = snap;
+            snap = paintSnapshot(item, shapes.starInnerRoundness, 0, comp);
+            if (snap) entry.innerRoundness = snap;
+          }
+        } else if (item.matchName === shapes.pathGroup) {
+          var pathSnap = pathSummarySnapshot(item, comp);
+          if (pathSnap) entry.shape = pathSnap;
         } else if (item.matchName === shapes.trimPaths) {
           color = paintSnapshot(item, shapes.trimPathsStart, 0, comp);
           opacity = paintSnapshot(item, shapes.trimPathsEnd, 0, comp);

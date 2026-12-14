@@ -2,7 +2,10 @@ import { LIMITS, type AgentError, type JsonValue } from "./index";
 import { PLAN_LIMITS, isPlainJson } from "./plan";
 import {
   BATCH_CONTRACT,
+  type FillRule,
+  type Pair,
   type ShapeModifierType,
+  type StarType,
   type MaskMode,
   type MatteType,
   type StrokeLineCap,
@@ -45,6 +48,15 @@ export interface VectorModifierState {
   type: ShapeModifierType;
   params: Record<string, VectorValueState<JsonValue>>;
 }
+// Stage 17 item 6 (D32): bounded summary of a shape path item's ADBE Vector Shape
+// property (never full vertex arrays).
+export interface VectorPathSummaryState {
+  vertexCount: number;
+  closed: boolean;
+  keyed: boolean;
+  keys?: number;
+  expressionEnabled: boolean;
+}
 // One inspected shape-contents item. Paths are one-based native indices (see
 // VectorPath); names/enabled flags are display hints the context omits.
 export interface VectorItemState {
@@ -53,12 +65,23 @@ export interface VectorItemState {
   modifier?: VectorModifierState;
   color?: VectorPaintState;
   opacity?: VectorPaintState;
+  fillRule?: FillRule;
   width?: VectorPaintState;
   lineCap?: VectorValueState<StrokeLineCap>;
   lineJoin?: VectorValueState<StrokeLineJoin>;
   miterLimit?: VectorValueState<number>;
   dashes?: VectorDashesState | null;
   roundness?: VectorPaintState;
+  size?: VectorValueState<Pair>;
+  position?: VectorValueState<Pair>;
+  starType?: StarType;
+  points?: VectorValueState<number>;
+  rotation?: VectorValueState<number>;
+  outerRadius?: VectorValueState<number>;
+  innerRadius?: VectorValueState<number>;
+  outerRoundness?: VectorValueState<number>;
+  innerRoundness?: VectorValueState<number>;
+  shape?: VectorPathSummaryState;
   start?: VectorPaintState;
   end?: VectorPaintState;
   offset?: VectorPaintState;
@@ -516,6 +539,32 @@ export function effectsProblem(type: unknown, value: unknown): boolean {
           )))
   );
 }
+function vectorPathSummaryState(value: unknown): boolean {
+  if (!object(value)) return false;
+  const keys = Object.keys(value);
+  if (
+    keys.length < 4 ||
+    keys.length > 5 ||
+    !keys.every((key) =>
+      ["vertexCount", "closed", "keyed", "keys", "expressionEnabled"].includes(key)
+    )
+  )
+    return false;
+  return (
+    typeof value.vertexCount === "number" &&
+    Number.isSafeInteger(value.vertexCount) &&
+    value.vertexCount >= 0 &&
+    typeof value.closed === "boolean" &&
+    typeof value.keyed === "boolean" &&
+    typeof value.expressionEnabled === "boolean" &&
+    (value.keys === undefined
+      ? true
+      : value.keyed &&
+        typeof value.keys === "number" &&
+        Number.isSafeInteger(value.keys) &&
+        value.keys > 0)
+  );
+}
 export function vectorsProblem(type: unknown, value: unknown): boolean {
   if (type !== "shape") return value !== null;
   const { shapes, limits } = BATCH_CONTRACT;
@@ -555,37 +604,90 @@ export function vectorsProblem(type: unknown, value: unknown): boolean {
         return true;
       continue;
     }
-    const fields =
+    const requiredFields =
       item.matchName === shapes.fill
         ? ["color", "opacity"]
         : item.matchName === shapes.stroke
           ? ["color", "opacity", "width", "lineCap", "lineJoin", "miterLimit", "dashes"]
-          : item.matchName === shapes.rect
-            ? item.roundness !== undefined
-              ? ["roundness"]
-              : []
-            : item.matchName === shapes.trimPaths
-              ? ["start", "end", "offset"]
-              : [];
-    if (!Object.keys(item).every((key) => ["path", "matchName", ...fields].includes(key)))
+          : item.matchName === shapes.trimPaths
+            ? ["start", "end", "offset"]
+            : [];
+    const optionalFields =
+      item.matchName === shapes.fill
+        ? ["fillRule"]
+        : item.matchName === shapes.rect
+          ? ["roundness", "size", "position"]
+          : item.matchName === shapes.ellipse
+            ? ["size", "position"]
+            : item.matchName === shapes.polygon
+              ? [
+                  "starType",
+                  "points",
+                  "position",
+                  "rotation",
+                  "outerRadius",
+                  "outerRoundness",
+                  "innerRadius",
+                  "innerRoundness"
+                ]
+              : item.matchName === shapes.pathGroup
+                ? ["shape"]
+                : [];
+    if (
+      !Object.keys(item).every((key) =>
+        ["path", "matchName", ...requiredFields, ...optionalFields].includes(key)
+      )
+    )
       return true;
-    for (const field of fields) {
+    const presentFields = [
+      ...requiredFields,
+      ...optionalFields.filter((key) => item[key] !== undefined)
+    ];
+    if (
+      item.matchName === shapes.polygon &&
+      item.starType === "polygon" &&
+      (item.innerRadius !== undefined || item.innerRoundness !== undefined)
+    )
+      return true;
+    for (const field of presentFields) {
       if (field === "dashes") {
         if (item.dashes !== null && !dashesState(item.dashes)) return true;
+        continue;
+      }
+      if (field === "fillRule") {
+        if (
+          typeof item.fillRule !== "string" ||
+          !Object.prototype.hasOwnProperty.call(BATCH_CONTRACT.fillRules, item.fillRule)
+        )
+          return true;
+        continue;
+      }
+      if (field === "starType") {
+        if (
+          typeof item.starType !== "string" ||
+          !Object.prototype.hasOwnProperty.call(BATCH_CONTRACT.starTypes, item.starType)
+        )
+          return true;
+        continue;
+      }
+      if (field === "shape") {
+        if (!vectorPathSummaryState(item.shape)) return true;
         continue;
       }
       const check =
         field === "color"
           ? colourValue
-          : field === "lineCap"
-            ? (candidate: unknown) =>
-                typeof candidate === "string" &&
-                Object.prototype.hasOwnProperty.call(BATCH_CONTRACT.strokeLineCaps, candidate)
-            : field === "lineJoin"
+          : field === "size" || field === "position"
+            ? pairValue
+            : field === "lineCap"
               ? (candidate: unknown) =>
                   typeof candidate === "string" &&
-                  Object.prototype.hasOwnProperty.call(BATCH_CONTRACT.strokeLineJoins, candidate)
-              : finiteValue;
+                  Object.prototype.hasOwnProperty.call(BATCH_CONTRACT.strokeLineCaps, candidate)
+              : field === "lineJoin"
+                ? (candidate: unknown) =>
+                    typeof candidate === "string" &&
+                    Object.prototype.hasOwnProperty.call(BATCH_CONTRACT.strokeLineJoins, candidate)
+                : finiteValue;
       if (!paintState(item[field], check)) return true;
     }
   }

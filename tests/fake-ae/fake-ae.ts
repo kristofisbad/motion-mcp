@@ -32,7 +32,12 @@ import {
   type JsonValue,
   type LayerTarget,
   type OwnerAction,
+  type FillRule,
+  type StarType,
   type ShapeGeometry,
+  type ShapeGeometryPatch,
+  type BatchShapeGeometryKey,
+  type BezierGeometry,
   type TimingPatch,
   type Pair,
   type PropertyPath,
@@ -115,6 +120,26 @@ export interface FakeVectorNode {
   miterLimit?: FakePaint;
   // null models an empty native dashes group: settable, nothing to preserve.
   dashes?: FakeDashes | null;
+  fillRule?: FillRule;
+  roundness?: FakePaint;
+  size?: FakePaint;
+  position?: FakePaint;
+  starType?: StarType;
+  points?: FakePaint;
+  rotation?: FakePaint;
+  outerRadius?: FakePaint;
+  innerRadius?: FakePaint;
+  outerRoundness?: FakePaint;
+  innerRoundness?: FakePaint;
+  shape?: {
+    vertexCount: number;
+    closed: boolean;
+    keyed: boolean;
+    keys?: number;
+    expressionEnabled: boolean;
+    geometry?: BezierGeometry;
+    keyList?: BatchShapeGeometryKey<BezierGeometry>[];
+  };
   shapeProps?: Record<string, FakeProperty>;
   // Stage 17 item 7 (D29): a shape path modifier's type and param state.
   modifier?: { type: ShapeModifierType; params: Record<string, FakePaint> };
@@ -1376,6 +1401,11 @@ function flatten(nodes: FakeVectorNode[], prefix: number[] = []): JsonValue[] {
         if (paint) paint.value = nativeName(map, paint.value) as number;
       }
     }
+    if (entry.shape && typeof entry.shape === "object") {
+      const s = entry.shape as Record<string, unknown>;
+      delete s.geometry;
+      delete s.keyList;
+    }
     return [entry as unknown as JsonValue, ...(children ? flatten(children, path) : [])];
   });
 }
@@ -1550,33 +1580,154 @@ function trimLayer(
     }
   }
 }
+function shapeGeometryLayer(
+  layer: FakeLayer,
+  op: Extract<HostBatch["operations"][number], { op: "setShapeGeometry" }>,
+  checkTime?: (frame: number) => void
+) {
+  const node = vectorGroup(layer, op.vector.slice(0, -1))[op.vector.at(-1)! - 1];
+  if (!node) reject("PROPERTY_NOT_FOUND", "Missing vector item.");
+  const kind =
+    node.matchName === VECTORS.rect
+      ? "rect"
+      : node.matchName === VECTORS.ellipse
+        ? "ellipse"
+        : node.matchName === VECTORS.polygon
+          ? node.starType === "star"
+            ? "star"
+            : "polygon"
+          : node.matchName === VECTORS.pathGroup
+            ? "path"
+            : null;
+  if (kind === null)
+    reject("INVALID_VALUE", "The addressed vector item is not a rect, ellipse, polystar, or path.");
+  const allowed = BATCH_CONTRACT.shapeGeometry.fields[kind] as readonly string[];
+  for (const [field, val] of Object.entries(op.geometry as ShapeGeometryPatch)) {
+    if (!allowed.includes(field))
+      reject("INVALID_VALUE", "Field '" + field + "' does not apply to a " + kind + " shape.");
+    const isKeys =
+      Array.isArray(val) && val.length > 0 && typeof val[0] === "object" && val[0] !== null;
+    if (field === "path") {
+      if (!node.shape) reject("PROPERTY_NOT_FOUND", "Missing path property.");
+      if (node.shape.expressionEnabled) reject("UNSUPPORTED", "Expression-driven path.");
+      if (isKeys) {
+        const keys = val as BatchShapeGeometryKey<BezierGeometry>[];
+        if (checkTime) for (const key of keys) checkTime(key.frame);
+        node.shape.keyed = true;
+        node.shape.keys = keys.length;
+        node.shape.vertexCount = keys[0]!.value.vertices.length;
+        node.shape.closed = keys[0]!.value.closed;
+        node.shape.geometry = structuredClone(keys[0]!.value);
+        node.shape.keyList = structuredClone(keys);
+      } else {
+        if (node.shape.keyed) reject("INVALID_VALUE", "Keyed path.");
+        const geom = val as BezierGeometry;
+        node.shape.vertexCount = geom.vertices.length;
+        node.shape.closed = geom.closed;
+        node.shape.geometry = structuredClone(geom);
+      }
+      continue;
+    }
+    const prop = (node as unknown as Record<string, FakeVectorPaint | undefined>)[field];
+    if (!prop) reject("PROPERTY_NOT_FOUND", "Missing geometry property '" + field + "'.");
+    if (prop.expressionEnabled) reject("UNSUPPORTED", "Expression-driven geometry.");
+    if (isKeys) {
+      const keys = val as BatchShapeGeometryKey<number | Pair>[];
+      if (checkTime) for (const key of keys) checkTime(key.frame);
+      prop.keyed = true;
+      prop.keys = keys.length;
+      prop.value = structuredClone(keys[0]!.value);
+    } else {
+      if (prop.keyed) reject("INVALID_VALUE", "Keyed geometry.");
+      prop.value = structuredClone(val as number | Pair);
+    }
+  }
+}
 function createdVectors(
-  shape: ShapeGeometry["shape"],
-  fill: number[],
-  roundness = 0
+  op: Extract<HostBatch["operations"][number], { op: "createShape" }>
 ): FakeVectorNode[] {
-  const geometry = {
-    rect: VECTORS.rect,
-    ellipse: VECTORS.ellipse,
-    polygon: VECTORS.polygon,
-    path: VECTORS.pathGroup
-  }[shape];
+  const staticProp = (value: number | Pair): FakePaint => ({
+    value: Array.isArray(value) ? [...value] : value,
+    keyed: false,
+    expressionEnabled: false
+  });
+  const fillNode = fakePaint("fill", op.fill);
+  if (op.shape === "path" && (op.fillRule !== undefined || "contours" in op))
+    fillNode.fillRule = op.fillRule ?? "evenOdd";
+  else fillNode.fillRule = "nonZero";
+  let geomNodes: FakeVectorNode[];
+  if (op.shape === "rect") {
+    geomNodes = [
+      {
+        matchName: VECTORS.rect,
+        name: "Rectangle Path 1",
+        enabled: true,
+        size: staticProp(op.size),
+        position: staticProp([0, 0]),
+        roundness: staticProp(op.roundness ?? 0)
+      }
+    ];
+  } else if (op.shape === "ellipse") {
+    geomNodes = [
+      {
+        matchName: VECTORS.ellipse,
+        name: "Ellipse Path 1",
+        enabled: true,
+        size: staticProp(op.size),
+        position: staticProp([0, 0])
+      }
+    ];
+  } else if (op.shape === "polygon") {
+    geomNodes = [
+      {
+        matchName: VECTORS.polygon,
+        name: "Polystar Path 1",
+        enabled: true,
+        starType: "polygon",
+        points: staticProp(op.points),
+        position: staticProp([0, 0]),
+        rotation: staticProp(0),
+        outerRadius: staticProp(op.radius),
+        outerRoundness: staticProp(0)
+      }
+    ];
+  } else if (op.shape === "star") {
+    geomNodes = [
+      {
+        matchName: VECTORS.polygon,
+        name: "Polystar Path 1",
+        enabled: true,
+        starType: "star",
+        points: staticProp(op.points),
+        position: staticProp([0, 0]),
+        rotation: staticProp(op.rotation ?? 0),
+        outerRadius: staticProp(op.outerRadius),
+        innerRadius: staticProp(op.innerRadius),
+        outerRoundness: staticProp(op.outerRoundness ?? 0),
+        innerRoundness: staticProp(op.innerRoundness ?? 0)
+      }
+    ];
+  } else {
+    const list = "contours" in op ? op.contours : [op.geometry];
+    geomNodes = list.map((g, i) => ({
+      matchName: VECTORS.pathGroup,
+      name: "Path " + (i + 1),
+      enabled: true,
+      shape: {
+        vertexCount: g.vertices.length,
+        closed: g.closed,
+        keyed: false,
+        expressionEnabled: false,
+        geometry: structuredClone(g)
+      }
+    }));
+  }
   return [
     {
       matchName: VECTORS.group,
       name: "Group 1",
       enabled: true,
-      children: [
-        {
-          matchName: geometry,
-          name: "Path 1",
-          enabled: true,
-          ...(shape === "rect"
-            ? { roundness: { value: roundness, keyed: false, expressionEnabled: false } }
-            : {})
-        } as unknown as FakeVectorNode,
-        fakePaint("fill", fill)
-      ]
+      children: [...geomNodes, fillNode]
     }
   ];
 }
@@ -2758,12 +2909,7 @@ export class FakeAe implements PlanHost {
               op.size[1] / 2
             ];
           layer.comment = "AEMotionAgent:v1 task=" + batch.taskId;
-          if (op.op === "createShape")
-            layer.vectors = createdVectors(
-              op.shape,
-              op.fill,
-              op.shape === "rect" ? op.roundness : 0
-            );
+          if (op.op === "createShape") layer.vectors = createdVectors(op);
           models.set("ref:" + op.ref, { layer, parent: null, alive: true });
           continue;
         }
@@ -2802,6 +2948,10 @@ export class FakeAe implements PlanHost {
         }
         if (op.op === "setRoundness") {
           roundnessLayer(model.layer, op);
+          continue;
+        }
+        if (op.op === "setShapeGeometry") {
+          shapeGeometryLayer(model.layer, op, time);
           continue;
         }
         if (op.op === "setTrimPaths" || op.op === "addTrimPaths") {
@@ -5540,19 +5690,35 @@ export class FakeAe implements PlanHost {
                 radius: op.radius,
                 fill: [...op.fill]
               };
-            else if (op.shape === "path")
+            else if (op.shape === "star")
               createdLayer.geometry = {
-                shape: "path",
-                geometry: structuredClone(op.geometry),
+                shape: "star",
+                points: op.points,
+                outerRadius: op.outerRadius,
+                innerRadius: op.innerRadius,
+                ...(op.outerRoundness !== undefined ? { outerRoundness: op.outerRoundness } : {}),
+                ...(op.innerRoundness !== undefined ? { innerRoundness: op.innerRoundness } : {}),
+                ...(op.rotation !== undefined ? { rotation: op.rotation } : {}),
                 fill: [...op.fill]
               };
+            else if (op.shape === "path")
+              createdLayer.geometry =
+                "contours" in op
+                  ? {
+                      shape: "path",
+                      contours: structuredClone(op.contours),
+                      ...(op.fillRule !== undefined ? { fillRule: op.fillRule } : {}),
+                      fill: [...op.fill]
+                    }
+                  : {
+                      shape: "path",
+                      geometry: structuredClone(op.geometry),
+                      ...(op.fillRule !== undefined ? { fillRule: op.fillRule } : {}),
+                      fill: [...op.fill]
+                    };
             else
               createdLayer.geometry = { shape: op.shape, size: [...op.size], fill: [...op.fill] };
-            createdLayer.vectors = createdVectors(
-              op.shape,
-              op.fill,
-              op.shape === "rect" ? op.roundness : 0
-            );
+            createdLayer.vectors = createdVectors(op);
           } else {
             if (this.solidsFolderId === undefined) {
               const folderId = this.nextItemId++;
@@ -5854,6 +6020,7 @@ export class FakeAe implements PlanHost {
           )
             paintLayer(target, op);
           else if (op.op === "setRoundness") roundnessLayer(target, op);
+          else if (op.op === "setShapeGeometry") shapeGeometryLayer(target, op);
           else if (op.op === "setTrimPaths" || op.op === "addTrimPaths") trimLayer(target, op);
           else if (
             op.op === "addShapeModifier" ||

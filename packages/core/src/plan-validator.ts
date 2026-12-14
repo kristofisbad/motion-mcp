@@ -29,6 +29,7 @@ import {
   type ProjectContext,
   type PropertyState,
   type StrokeLineJoin,
+  type StarType,
   type StrokeDashes,
   type BatchTrimKey,
   type PlanStrokePatch,
@@ -214,6 +215,15 @@ type PaintField =
   | "miterLimit"
   | "dashes"
   | "roundness"
+  | "size"
+  | "position"
+  | "points"
+  | "rotation"
+  | "outerRadius"
+  | "innerRadius"
+  | "outerRoundness"
+  | "innerRoundness"
+  | "path"
   | "start"
   | "end"
   | "offset";
@@ -222,6 +232,7 @@ interface VectorNode {
   children?: VectorNode[];
   paint?: Partial<Record<PaintField, { keyed: boolean; expressionEnabled: boolean }>>;
   lineJoin?: StrokeLineJoin;
+  starType?: StarType;
   // Stage 17 item 7 (D29): a shape modifier's type and readable param state.
   modifier?: {
     type: ShapeModifierType;
@@ -230,6 +241,13 @@ interface VectorNode {
 }
 const SHAPES = BATCH_CONTRACT.shapes;
 const SHAPE_MODIFIERS = BATCH_CONTRACT.shapeModifiers.types;
+// A polystar's Star Type decides whether the inner-radius fields exist; when
+// inspection could not read it, they refuse rather than assume polygon mode.
+const STAR_ONLY_GEOMETRY_FIELDS: readonly string[] = (
+  BATCH_CONTRACT.shapeGeometry.fields.star as readonly string[]
+).filter(
+  (field) => !(BATCH_CONTRACT.shapeGeometry.fields.polygon as readonly string[]).includes(field)
+);
 // Rebuild the inspected pre-order list as a tree so additions shift siblings.
 export function vectorTree(state: VectorState | null): Model["vectors"] {
   if (state === null) return null;
@@ -239,6 +257,7 @@ export function vectorTree(state: VectorState | null): Model["vectors"] {
   for (const item of state.items) {
     const node: VectorNode = { matchName: item.matchName };
     if (item.lineJoin) node.lineJoin = item.lineJoin.value;
+    if (item.starType) node.starType = item.starType;
     if (item.modifier)
       node.modifier = {
         type: item.modifier.type,
@@ -262,6 +281,14 @@ export function vectorTree(state: VectorState | null): Model["vectors"] {
       "miterLimit",
       "dashes",
       "roundness",
+      "size",
+      "position",
+      "points",
+      "rotation",
+      "outerRadius",
+      "innerRadius",
+      "outerRoundness",
+      "innerRoundness",
       "start",
       "end",
       "offset"
@@ -277,6 +304,11 @@ export function vectorTree(state: VectorState | null): Model["vectors"] {
       else if (field === "dashes")
         node.paint = { ...node.paint, dashes: { keyed: false, expressionEnabled: false } };
     }
+    if (item.shape)
+      node.paint = {
+        ...node.paint,
+        path: { keyed: item.shape.keyed, expressionEnabled: item.shape.expressionEnabled }
+      };
     if (item.matchName === SHAPES.group) {
       node.children = [];
       groups.set(item.path.join("/"), node.children);
@@ -983,28 +1015,73 @@ export function validatePlan(
               ? true
               : undefined,
           solidSource: op.op === "createSolid" || op.op === "createAdjustment" ? true : undefined,
-          // Created shapes: one root group holding geometry, then its solid fill.
+          // Created shapes: one root group holding geometry (or contours), then its solid fill.
           vectors:
             op.op === "createShape"
               ? [
                   {
                     matchName: SHAPES.group,
                     children: [
-                      {
-                        matchName: {
-                          rect: SHAPES.rect,
-                          ellipse: SHAPES.ellipse,
-                          polygon: SHAPES.polygon,
-                          path: SHAPES.pathGroup
-                        }[op.shape],
-                        ...(op.shape === "rect"
-                          ? {
-                              paint: {
-                                roundness: { keyed: false, expressionEnabled: false }
-                              }
+                      ...(op.shape === "path" && "contours" in op
+                        ? op.contours.map(() => ({
+                            matchName: SHAPES.pathGroup,
+                            paint: { path: { keyed: false, expressionEnabled: false } }
+                          }))
+                        : [
+                            {
+                              matchName: {
+                                rect: SHAPES.rect,
+                                ellipse: SHAPES.ellipse,
+                                polygon: SHAPES.polygon,
+                                star: SHAPES.polygon,
+                                path: SHAPES.pathGroup
+                              }[op.shape],
+                              ...(op.shape === "polygon"
+                                ? {
+                                    starType: "polygon" as StarType,
+                                    paint: {
+                                      points: { keyed: false, expressionEnabled: false },
+                                      position: { keyed: false, expressionEnabled: false },
+                                      rotation: { keyed: false, expressionEnabled: false },
+                                      outerRadius: { keyed: false, expressionEnabled: false },
+                                      outerRoundness: { keyed: false, expressionEnabled: false }
+                                    }
+                                  }
+                                : op.shape === "star"
+                                  ? {
+                                      starType: "star" as StarType,
+                                      paint: {
+                                        points: { keyed: false, expressionEnabled: false },
+                                        position: { keyed: false, expressionEnabled: false },
+                                        rotation: { keyed: false, expressionEnabled: false },
+                                        outerRadius: { keyed: false, expressionEnabled: false },
+                                        innerRadius: { keyed: false, expressionEnabled: false },
+                                        outerRoundness: { keyed: false, expressionEnabled: false },
+                                        innerRoundness: { keyed: false, expressionEnabled: false }
+                                      }
+                                    }
+                                  : op.shape === "rect"
+                                    ? {
+                                        paint: {
+                                          size: { keyed: false, expressionEnabled: false },
+                                          position: { keyed: false, expressionEnabled: false },
+                                          roundness: { keyed: false, expressionEnabled: false }
+                                        }
+                                      }
+                                    : op.shape === "ellipse"
+                                      ? {
+                                          paint: {
+                                            size: { keyed: false, expressionEnabled: false },
+                                            position: { keyed: false, expressionEnabled: false }
+                                          }
+                                        }
+                                      : {
+                                          paint: {
+                                            path: { keyed: false, expressionEnabled: false }
+                                          }
+                                        })
                             }
-                          : {})
-                      },
+                          ]),
                       paintNode("fill")
                     ]
                   }
@@ -1556,6 +1633,60 @@ export function validatePlan(
           reject("UNSUPPORTED", "Expression-driven roundness is not writable.");
         if (roundness.keyed)
           reject("INVALID_VALUE", "Static roundness edits refuse keyed roundness.");
+        continue;
+      }
+      if (op.op === "setShapeGeometry") {
+        for (const val of Object.values(op.geometry))
+          if (Array.isArray(val) && val.length > 0 && typeof val[0] === "object" && val[0] !== null)
+            for (const key of val as { frame: number }[]) time(key.frame);
+        const node = contents(model, op.vector.slice(0, -1))[op.vector[op.vector.length - 1]! - 1];
+        if (!node) reject("PROPERTY_NOT_FOUND", "The inspected vector item does not exist.");
+        // An inspection that could not read the Star Type reports no starType:
+        // the star-only fields refuse instead of guessing polygon mode.
+        const unreadableStar = node.matchName === SHAPES.polygon && !node.starType;
+        const kind =
+          node.matchName === SHAPES.rect
+            ? "rect"
+            : node.matchName === SHAPES.ellipse
+              ? "ellipse"
+              : node.matchName === SHAPES.polygon
+                ? node.starType === "star"
+                  ? "star"
+                  : "polygon"
+                : node.matchName === SHAPES.pathGroup
+                  ? "path"
+                  : null;
+        if (kind === null)
+          reject(
+            "INVALID_VALUE",
+            "The addressed vector item is not a rect, ellipse, polystar, or path."
+          );
+        const allowed = BATCH_CONTRACT.shapeGeometry.fields[kind] as readonly string[];
+        for (const [field, val] of Object.entries(op.geometry)) {
+          if (unreadableStar && STAR_ONLY_GEOMETRY_FIELDS.includes(field))
+            reject(
+              "UNSUPPORTED",
+              "Unreadable star type: inner radius and inner roundness are not writable."
+            );
+          if (!allowed.includes(field))
+            reject(
+              "INVALID_VALUE",
+              "Field '" + field + "' does not apply to a " + kind + " shape."
+            );
+          const prop = node.paint?.[field as PaintField];
+          if (!prop)
+            reject(
+              "PROPERTY_NOT_FOUND",
+              "The inspected geometry property '" + field + "' is unavailable."
+            );
+          if (prop.expressionEnabled)
+            reject("UNSUPPORTED", "Expression-driven geometry properties are not writable.");
+          const isKeys =
+            Array.isArray(val) && val.length > 0 && typeof val[0] === "object" && val[0] !== null;
+          if (isKeys) prop.keyed = true;
+          else if (prop.keyed)
+            reject("INVALID_VALUE", "Static geometry edits refuse keyed properties.");
+        }
         continue;
       }
       if (op.op === "setTrimPaths") {

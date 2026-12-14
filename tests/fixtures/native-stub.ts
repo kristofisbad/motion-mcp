@@ -313,6 +313,7 @@ function vectorNode(name) {
   else if (name === "ADBE Vector Graphic - Fill") {
     node.properties["ADBE Vector Fill Color"] = nativeProperty([1,1,1,1], "fill");
     node.properties["ADBE Vector Fill Opacity"] = nativeProperty(100, "fill:opacity");
+    node.properties["ADBE Vector Fill Rule"] = nativeProperty(1, "fill:rule");
   } else if (name === "ADBE Vector Graphic - Stroke") {
     node.properties["ADBE Vector Stroke Color"] = nativeProperty([1,1,1,1], "stroke");
     node.properties["ADBE Vector Stroke Opacity"] = nativeProperty(100, "stroke:opacity");
@@ -330,17 +331,23 @@ function vectorNode(name) {
     node.properties["ADBE Vector Star Type"] = nativeProperty(1, "polygon:type");
     node.properties["ADBE Vector Star Points"] = nativeProperty(5, "polygon:points");
     node.properties["ADBE Vector Star Outer Radius"] = nativeProperty(100, "polygon:radius");
+    node.properties["ADBE Vector Star Inner Radius"] = nativeProperty(50, "star:innerRadius");
     node.properties["ADBE Vector Star Position"] = nativeProperty([0,0], "polygon:position");
     node.properties["ADBE Vector Star Rotation"] = nativeProperty(0, "polygon:rotation");
     node.properties["ADBE Vector Star Outer Roundess"] = nativeProperty(0, "polygon:roundness");
+    node.properties["ADBE Vector Star Inner Roundess"] = nativeProperty(0, "star:innerRoundness");
   } else if (name === "ADBE Vector Filter - Trim") {
     node.properties["ADBE Vector Trim Start"] = nativeProperty(0, "trim:start");
     node.properties["ADBE Vector Trim End"] = nativeProperty(100, "trim:end");
     node.properties["ADBE Vector Trim Offset"] = nativeProperty(0, "trim:offset");
   } else if (name === "ADBE Vector Shape - Rect") {
     node.properties["ADBE Vector Rect Size"] = nativeProperty([100,100], "size");
+    node.properties["ADBE Vector Rect Position"] = nativeProperty([0,0], "rect:position");
     node.properties["ADBE Vector Rect Roundness"] = nativeProperty(0, "rect:roundness");
-  } else node.properties["ADBE Vector Ellipse Size"] = nativeProperty([100,100], "size");
+  } else {
+    node.properties["ADBE Vector Ellipse Size"] = nativeProperty([100,100], "size");
+    node.properties["ADBE Vector Ellipse Position"] = nativeProperty([0,0], "ellipse:position");
+  }
   return node;
 }
 // Item wrappers and Contents wrappers go stale when their list changes, like AE.

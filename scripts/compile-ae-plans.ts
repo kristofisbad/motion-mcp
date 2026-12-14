@@ -21,6 +21,7 @@ import {
   layerSwitchesItemPlans,
   compSettingsPlans,
   shapeModifierPlans,
+  shapeGeometryPlans,
   textAnimatorPlans,
   timeOpsPlans,
   shapeTextPlans,
@@ -1213,6 +1214,19 @@ writeFileSync(
   convertShapesSource.replace(convertShapesMarker, () =>
     JSON.stringify(BATCH_CONTRACT.convertToShapes)
   ),
+  "utf8"
+);
+const shapeGeometryFixtures = Object.entries(shapeGeometryPlans(context)).map(([name, plan]) => ({
+  name,
+  batch: compilePlan(plan, context).batch
+}));
+const shapeGeometrySource = readFileSync("tests/host/ShapeGeometry-SelfTest.jsx", "utf8"),
+  shapeGeometryMarker = "/* @SHAPE_GEOMETRY_PLANS@ */ []";
+if (shapeGeometrySource.split(shapeGeometryMarker).length !== 2)
+  throw new Error("Expected one ShapeGeometry fixture marker.");
+writeFileSync(
+  ".local/stage-2/CompiledShapeGeometry-SelfTest.jsx",
+  shapeGeometrySource.replace(shapeGeometryMarker, () => JSON.stringify(shapeGeometryFixtures)),
   "utf8"
 );
 process.stdout.write(

@@ -51,7 +51,9 @@ const VISUAL = new Set<string>([
   "setShapeModifier",
   "removeShapeModifier",
   // D35: convertToShapes creates a visible shape layer from the source.
-  "convertToShapes"
+  "convertToShapes",
+  // D32: shape geometry changes or morphs what the layer draws.
+  "setShapeGeometry"
 ]);
 // Evenly samples sorted distinct frames down to the render/check frame limit.
 export function sampleFrames(frames: Iterable<number>): number[] {
@@ -166,6 +168,10 @@ export function checkFrames(
     if (op.op === "setShapeModifier" || op.op === "addShapeModifier")
       for (const val of Object.values(op.params))
         if (Array.isArray(val) && typeof val[0] === "object")
+          for (const key of val as { frame: number }[]) frames.push(key.frame);
+    if (op.op === "setShapeGeometry")
+      for (const val of Object.values(op.geometry))
+        if (Array.isArray(val) && val.length > 0 && typeof val[0] === "object" && val[0] !== null)
           for (const key of val as { frame: number }[]) frames.push(key.frame);
     if (op.op === "setTiming")
       for (const frame of [op.timing.startFrame, op.timing.inFrame])

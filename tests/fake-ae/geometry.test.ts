@@ -48,7 +48,7 @@ for (const fps of [24, 30, 60, 30000 / 1001])
               }
             : {
                 shape: "path",
-                geometry: op.shape === "path" ? op.geometry : undefined,
+                geometry: op.shape === "path" && "geometry" in op ? op.geometry : undefined,
                 fill: [171 / 255, 18 / 255, 52 / 255]
               }
         );
@@ -107,7 +107,7 @@ test("independent fake owns geometry data without aliasing caller arrays", async
   caller.geometry.inTangents[0]![0] = 999;
   const geometry = ae.comps.get(12)!.layers[0]!.geometry;
   assert.equal(geometry?.shape, "path");
-  if (geometry?.shape !== "path") throw new Error("Missing path");
+  if (geometry?.shape !== "path" || !("geometry" in geometry)) throw new Error("Missing path");
   assert.deepEqual(geometry.geometry, curve.geometry);
 });
 test("geometry failure reports completed refs and deletion preserves unrelated artwork", async () => {
@@ -174,7 +174,8 @@ test("fake host refuses malformed path before earlier compiled creation", async 
     context = await capturePlanContext(ae, 12);
   const batch: HostBatch = compilePlan(editPlan(context, [polygon, curve]), context).batch;
   const path = batch.operations[1];
-  if (path?.op !== "createShape" || path.shape !== "path") throw new Error("Missing path");
+  if (path?.op !== "createShape" || path.shape !== "path" || !("geometry" in path))
+    throw new Error("Missing path");
   path.geometry.inTangents = [[0, 0]];
   await assert.rejects(
     ae.request(

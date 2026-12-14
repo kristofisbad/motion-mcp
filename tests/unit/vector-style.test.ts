@@ -1311,9 +1311,12 @@ test("ES3 inspection reports bounded pre-order contents, hints and paint flags",
   // Stub defaults: white paint, 100% opacity and 2px strokes unless prepared.
   const expected = userVectors();
   expected[1]!.roundness = paint(0);
+  expected[3]!.fillRule = "nonZero";
   expected[5]!.color = paint([1, 1, 1]);
   expected[5]!.opacity = paint(100);
+  expected[5]!.fillRule = "nonZero";
   expected[7]!.color = { ...paint([1, 1, 1], true), keys: 1 };
+  expected[7]!.fillRule = "nonZero";
   expected[8]!.color = paint([1, 1, 1]);
   expected[8]!.width = paint(2, false, true);
   assert.deepEqual(normalized.items, expected);
