@@ -448,7 +448,10 @@ Node is the approach Surehand (ConformLabs, MIT) ships.
       `dangerouslyAllowBrowser`, spawn only by absolute path.
 - [ ] Chat without WSL: the runner starts the agent in-panel or with the
       bundled Node (no `wsl.exe`); Claude Code stays an option where it is
-      installed natively; the API-key path works without it.
+      installed natively; the API-key path works without it. In-panel API
+      agent merged (dffd8e5, key and settings in the per-user folder); open:
+      a real-AE chat with a real key (owner adds one) and Claude Code without
+      WSL.
 - [ ] Settings redesign (owner approved 2026-12-14, option A + slash
       commands): the settings menu shrinks to three rows (Backend, Model,
       Thinking) that each open a short page in place with a back arrow; the
@@ -479,8 +482,16 @@ Node is the approach Surehand (ConformLabs, MIT) ships.
 - [ ] macOS: Mac paths accepted wherever a Windows path is today (reference
       images, imports, `.ffx` presets, preset and render folders), the Mac CEP
       folder, and a macOS CI job for build and unit tests. Effect catalog:
-      Windows capture used until a Mac capture exists.
+      Windows capture used until a Mac capture exists. Paths and CI merged
+      (71235ea); the Mac CEP folder goes with packaging. Beta risk: the render
+      folder is `os.tmpdir()` in Node but `Folder.temp` in the host, which may
+      differ on macOS; check on the first Mac.
 - [ ] README install section for users; the development setup moves below it.
+- [ ] Standalone leftovers: notices for the SDKs bundled into the panel
+      (`THIRD_PARTY_NOTICES.md`, packaging); bridge-client and MCP server hints
+      still say "npm run panel:install in the motion-mcp repository"; no way
+      to turn expressions on without the repository (a settings row or
+      `/expressions`, mock-up first).
 
 **Checkpoint 19:** on this PC, with the development panel removed and
 `PlayerDebugMode` off: install the signed release like a user, enter a
