@@ -54,8 +54,8 @@ a prompt), 9 (recreating a scene from an image), 10 (token efficiency), 11
 (chat panel), 12 (owner actions) and 14 (shape, text and effect features)
 passed in real After Effects; Stage 8 (hardening: build check, cancel,
 large-comp inspection, log retention and the uninstaller) is done, and the
-chat panel inside AE works with your Claude subscription or an optional
-Anthropic API key.
+chat panel inside AE works with your Claude subscription or an optional API
+key (Anthropic, OpenAI, Mistral, Gemini, local servers, and more).
 See [PLAN.md](PLAN.md) for scope and checkpoints.
 
 ## Requirements
@@ -97,15 +97,20 @@ npm run settings -- expressions on    # or off; no argument prints the state
 Writes `~/.config/ae-motion-agent/settings.json`; restart the MCP client or the
 panel chat afterwards. While off, `setExpression` is refused and unlisted.
 
-### Using an Anthropic API key instead of the subscription
+### Using an API key instead of the subscription
 
 ```sh
-npm run panel:api-key          # paste the key; input is hidden
+npm run panel:api-key          # choose provider, paste key (hidden), pick model
 npm run panel:api-key -- --remove
 ```
 
-The key is stored in `~/.config/ae-motion-agent/anthropic-api-key`, readable
-only by you, never in the repository, logs or panel files. Then choose
+Supports Anthropic, OpenAI, Mistral, Google Gemini, DeepSeek, xAI, Groq,
+OpenRouter, Ollama, LM Studio, or another OpenAI-compatible server (local
+servers must use `http://127.0.0.1` or `localhost`; remote servers use
+`https://`). The config and key are stored in
+`~/.config/ae-motion-agent/api-key.json` (`0600`, readable only by you), never
+in the repository, logs or panel files; an existing
+`~/.config/ae-motion-agent/anthropic-api-key` file keeps working. Then choose
 **API key** in the panel's settings menu. Requests are billed to that key;
 switching between Subscription and API key starts a new chat.
 

@@ -1,0 +1,207 @@
+import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import { currentKeyFile } from "../../scripts/api-key-path.mjs";
+import { setupApiKey } from "../../scripts/api-key-setup.mjs";
+import { PROVIDERS } from "../../scripts/api-providers.mjs";
+
+const FAKE_ANTHROPIC_KEY = "sk-ant-FAKEKEY0123456789abcdef012345";
+const FAKE_OTHER_KEY = "sk-FAKEOTHERKEY0123456789abcdef";
+
+function providerNumber(id: string): string {
+  const idx = Object.keys(PROVIDERS).indexOf(id);
+  assert.ok(idx >= 0, "unknown provider " + id);
+  return String(idx + 1);
+}
+
+function runScripted({
+  answers,
+  hiddenAnswers,
+  fetchImpl
+}: {
+  answers: string[];
+  hiddenAnswers: string[];
+  fetchImpl?: typeof globalThis.fetch;
+}) {
+  const printed: string[] = [];
+  const asked: string[] = [];
+  let written: string | null = null;
+  const next = (list: string[]) => async (q: string) => {
+    asked.push(q);
+    const val = list.shift();
+    if (val === undefined) throw new Error("Ran out of scripted answers at: " + q);
+    return val;
+  };
+  const promise = setupApiKey({
+    ask: next(answers),
+    askHidden: next(hiddenAnswers),
+    print: (text) => printed.push(text),
+    fetch:
+      fetchImpl ??
+      ((async () => {
+        throw new Error("unexpected fetch");
+      }) as typeof globalThis.fetch),
+    writeKeyFile: (text) => {
+      written = text;
+      return "/tmp/test-api-key.json";
+    }
+  });
+  return {
+    promise,
+    getPrinted: () => printed.join(""),
+    getAsked: () => asked,
+    getWritten: () => written
+  };
+}
+
+test("setupApiKey configures Mistral from a fetched model list and never prints the key", async () => {
+  const fetchImpl = (async () =>
+    new Response(
+      JSON.stringify({
+        data: [
+          { id: "mistral-small-latest", capabilities: { function_calling: true } },
+          { id: "mistral-large-latest", capabilities: { function_calling: true } }
+        ]
+      }),
+      { status: 200, headers: { "content-type": "application/json" } }
+    )) as typeof globalThis.fetch;
+
+  const run = runScripted({
+    answers: [providerNumber("mistral"), "1"],
+    hiddenAnswers: [FAKE_OTHER_KEY],
+    fetchImpl
+  });
+  await run.promise;
+  const saved = JSON.parse(run.getWritten()!);
+  assert.deepEqual(saved, {
+    schemaVersion: 1,
+    provider: "mistral",
+    baseUrl: PROVIDERS.mistral.baseUrl,
+    key: FAKE_OTHER_KEY,
+    model: "mistral-large-latest"
+  });
+  const out = run.getPrinted();
+  assert.ok(out.includes("Mistral"));
+  assert.ok(out.includes("mistral-large-latest"));
+  assert.ok(out.includes("/tmp/test-api-key.json"));
+  assert.equal(out.includes(FAKE_OTHER_KEY), false);
+});
+
+test("setupApiKey configures Anthropic with default model on Enter", async () => {
+  const run = runScripted({
+    answers: [providerNumber("anthropic"), ""],
+    hiddenAnswers: [FAKE_ANTHROPIC_KEY]
+  });
+  await run.promise;
+  const saved = JSON.parse(run.getWritten()!);
+  assert.deepEqual(saved, {
+    schemaVersion: 1,
+    provider: "anthropic",
+    baseUrl: PROVIDERS.anthropic.baseUrl,
+    key: FAKE_ANTHROPIC_KEY,
+    model: "claude-opus-5-5"
+  });
+  const out = run.getPrinted();
+  assert.ok(out.includes("Anthropic"));
+  assert.ok(out.includes("claude-opus-5-5"));
+  assert.equal(out.includes(FAKE_ANTHROPIC_KEY), false);
+});
+
+test("setupApiKey re-asks custom base URL on error and stores images override only when changed", async () => {
+  const fetchImpl = (async () =>
+    new Response(JSON.stringify({ data: [{ id: "local-vision-model" }] }), {
+      status: 200,
+      headers: { "content-type": "application/json" }
+    })) as typeof globalThis.fetch;
+
+  const run = runScripted({
+    answers: [
+      providerNumber("custom"),
+      "http://example.com/v1",
+      "http://127.0.0.1:8080/v1/",
+      "1",
+      "y"
+    ],
+    hiddenAnswers: [FAKE_OTHER_KEY],
+    fetchImpl
+  });
+  await run.promise;
+  const saved = JSON.parse(run.getWritten()!);
+  assert.deepEqual(saved, {
+    schemaVersion: 1,
+    provider: "custom",
+    baseUrl: "http://127.0.0.1:8080/v1",
+    key: FAKE_OTHER_KEY,
+    model: "local-vision-model",
+    images: true
+  });
+  assert.ok(run.getPrinted().includes("Plain http is allowed only"));
+  assert.equal(run.getPrinted().includes(FAKE_OTHER_KEY), false);
+});
+
+test("setupApiKey configures Ollama with no key and omits images when matching preset", async () => {
+  const fetchImpl = (async () =>
+    new Response(JSON.stringify({ data: [{ id: "qwen2.5:14b" }] }), {
+      status: 200,
+      headers: { "content-type": "application/json" }
+    })) as typeof globalThis.fetch;
+
+  const run = runScripted({
+    answers: [providerNumber("ollama"), "1", ""],
+    hiddenAnswers: [""],
+    fetchImpl
+  });
+  await run.promise;
+  const saved = JSON.parse(run.getWritten()!);
+  assert.deepEqual(saved, {
+    schemaVersion: 1,
+    provider: "ollama",
+    baseUrl: PROVIDERS.ollama.baseUrl,
+    key: "",
+    model: "qwen2.5:14b"
+  });
+  assert.equal("images" in saved, false);
+  assert.ok(run.getAsked().some((q) => q.includes("Enter for none")));
+});
+
+test("setupApiKey falls back to typed model id when fetching models fails", async () => {
+  const fetchImpl = (async () => new Response("nope", { status: 401 })) as typeof globalThis.fetch;
+  const run = runScripted({
+    answers: [providerNumber("openai"), "gpt-4o"],
+    hiddenAnswers: [FAKE_OTHER_KEY],
+    fetchImpl
+  });
+  await run.promise;
+  const saved = JSON.parse(run.getWritten()!);
+  assert.equal(saved.model, "gpt-4o");
+  const out = run.getPrinted();
+  assert.ok(out.includes("HTTP 401"));
+  assert.equal(out.includes(FAKE_OTHER_KEY), false);
+});
+
+test("setupApiKey fails without writing after three bad provider answers", async () => {
+  const run = runScripted({
+    answers: ["0", "abc", "999"],
+    hiddenAnswers: []
+  });
+  await assert.rejects(() => run.promise, /Too many invalid provider choices/);
+  assert.equal(run.getWritten(), null);
+});
+
+test("currentKeyFile prefers api-key.json over legacy anthropic-api-key", () => {
+  const home = mkdtempSync(join(tmpdir(), "ae-key-home-"));
+  const dir = join(home, ".config/ae-motion-agent");
+  const nextPath = join(dir, "api-key.json");
+  const legacyPath = join(dir, "anthropic-api-key");
+
+  assert.equal(currentKeyFile(home), nextPath);
+
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(legacyPath, FAKE_ANTHROPIC_KEY);
+  assert.equal(currentKeyFile(home), legacyPath);
+
+  writeFileSync(nextPath, "{}");
+  assert.equal(currentKeyFile(home), nextPath);
+});

@@ -1,0 +1,124 @@
+// Interactive API-key setup flow (Stage 18, D37), separated from terminal
+// stdio so unit tests can drive it with scripted answers and a fake fetch.
+import { API_KEY_FILE } from "./api-key-path.mjs";
+import {
+  PROVIDERS,
+  fetchModels,
+  normalizeBaseUrl,
+  serializeKeyFile,
+  validKey,
+  validModelId
+} from "./api-providers.mjs";
+
+// Mirrors PANEL_MODELS in apps/ae-panel/src/agent/runner.ts (plain .mjs cannot
+// import the TypeScript module directly).
+const ANTHROPIC_MODELS = [
+  "claude-fable-5-1",
+  "claude-opus-5-5",
+  "claude-sonnet-5-5",
+  "claude-haiku-5-5"
+];
+const DEFAULT_ANTHROPIC_MODEL = "claude-opus-5-5";
+const IMAGE_OVERRIDE_PROVIDERS = new Set(["custom", "ollama", "lmstudio"]);
+
+async function chooseProvider(ask, print) {
+  const ids = Object.keys(PROVIDERS);
+  for (let i = 0; i < ids.length; i++) {
+    print(`${i + 1}. ${PROVIDERS[ids[i]].label}\n`);
+  }
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const answer = (await ask(`Choose a provider (1-${ids.length}): `)).trim();
+    const index = /^\d+$/.test(answer) ? Number(answer) - 1 : -1;
+    if (index >= 0 && index < ids.length) return ids[index];
+    print(`Enter a number from 1 to ${ids.length}.\n`);
+  }
+  throw new Error("Too many invalid provider choices. Nothing was saved.");
+}
+
+async function askBaseUrl(ask, print) {
+  for (let attempt = 0; attempt < 10; attempt++) {
+    const raw = await ask("Base URL (https://..., or http://127.0.0.1:... for local): ");
+    try {
+      return normalizeBaseUrl(raw);
+    } catch (error) {
+      print((error instanceof Error ? error.message : String(error)) + "\n");
+    }
+  }
+  throw new Error("Invalid base URL. Nothing was saved.");
+}
+
+async function chooseAnthropicModel(ask, print) {
+  for (let i = 0; i < ANTHROPIC_MODELS.length; i++) {
+    print(`${i + 1}. ${ANTHROPIC_MODELS[i]}\n`);
+  }
+  const answer = (
+    await ask(
+      `Choose a model (1-${ANTHROPIC_MODELS.length}, Enter for ${DEFAULT_ANTHROPIC_MODEL}): `
+    )
+  ).trim();
+  if (answer === "") return DEFAULT_ANTHROPIC_MODEL;
+  if (/^\d+$/.test(answer)) {
+    const index = Number(answer) - 1;
+    if (index >= 0 && index < ANTHROPIC_MODELS.length) return ANTHROPIC_MODELS[index];
+  }
+  if (validModelId(answer)) return answer;
+  throw new Error("That does not look like a valid model id. Nothing was saved.");
+}
+
+async function chooseFetchedModel(ask, print, fetch, baseUrl, key, provider) {
+  let models = [];
+  try {
+    models = await fetchModels({ fetch, baseUrl, key, provider });
+  } catch (error) {
+    print((error instanceof Error ? error.message : String(error)) + "\n");
+  }
+  let answer;
+  if (models.length > 0) {
+    for (let i = 0; i < models.length; i++) {
+      print(`${i + 1}. ${models[i]}\n`);
+    }
+    answer = (await ask(`Choose a model (1-${models.length}) or type a model id: `)).trim();
+    if (/^\d+$/.test(answer)) {
+      const index = Number(answer) - 1;
+      if (index >= 0 && index < models.length) return models[index];
+    }
+  } else {
+    answer = (await ask("Type a model id: ")).trim();
+  }
+  if (validModelId(answer)) return answer;
+  throw new Error("That does not look like a valid model id. Nothing was saved.");
+}
+
+export async function setupApiKey({
+  ask,
+  askHidden,
+  print,
+  fetch,
+  writeKeyFile,
+  keyFilePath = API_KEY_FILE
+}) {
+  const provider = await chooseProvider(ask, print);
+  const preset = PROVIDERS[provider];
+  const baseUrl = preset.baseUrl ?? (await askBaseUrl(ask, print));
+  const keyPrompt = preset.keyOptional
+    ? `Paste the ${preset.label} API key and press Enter (Enter for none): `
+    : `Paste the ${preset.label} API key and press Enter: `;
+  const key = (await askHidden(keyPrompt)).trim();
+  if (!validKey(provider, key)) {
+    throw new Error(`That does not look like a valid ${preset.label} API key. Nothing was saved.`);
+  }
+  const model =
+    provider === "anthropic"
+      ? await chooseAnthropicModel(ask, print)
+      : await chooseFetchedModel(ask, print, fetch, baseUrl, key, provider);
+  let images;
+  if (IMAGE_OVERRIDE_PROVIDERS.has(provider)) {
+    const answer = (await ask("Can this model see images? [y/N] ")).trim();
+    const canSeeImages = /^y(es)?$/i.test(answer);
+    if (canSeeImages !== preset.images) images = canSeeImages;
+  }
+  const serialized = serializeKeyFile({ provider, baseUrl, key, model, images });
+  const savedPath = (await writeKeyFile(serialized)) || keyFilePath;
+  print(`Saved to ${savedPath} (${preset.label}, ${model}, readable only by you).\n`);
+  return { provider, baseUrl, model, images, savedPath };
+}
