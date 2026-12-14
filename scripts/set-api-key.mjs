@@ -2,10 +2,9 @@
 // backend. Reads the key from stdin without echo; prints only where it was
 // saved, the provider label and the model.
 // npm run panel:api-key -- --remove deletes both the current and legacy files.
-import { chmodSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
+import { rmSync } from "node:fs";
 import { createInterface } from "node:readline";
-import { API_KEY_FILE, LEGACY_API_KEY_FILE } from "./api-key-path.mjs";
+import { API_KEY_FILE, LEGACY_API_KEY_FILE, writeKeyFileAtomically } from "./api-key-path.mjs";
 import { setupApiKey } from "./api-key-setup.mjs";
 
 if (process.argv.includes("--remove")) {
@@ -46,11 +45,7 @@ try {
     print: (text) => process.stdout.write(text),
     fetch: globalThis.fetch,
     writeKeyFile(text) {
-      mkdirSync(dirname(API_KEY_FILE), { recursive: true, mode: 0o700 });
-      writeFileSync(API_KEY_FILE, text, { mode: 0o600 });
-      chmodSync(API_KEY_FILE, 0o600);
-      rmSync(LEGACY_API_KEY_FILE, { force: true });
-      return API_KEY_FILE;
+      return writeKeyFileAtomically(text);
     }
   });
 } catch (error) {

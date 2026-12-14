@@ -47,22 +47,33 @@ async function askBaseUrl(ask, print) {
   throw new Error("Invalid base URL. Nothing was saved.");
 }
 
+async function askNumberedModel(ask, print, models, prompt, defaultModel = null) {
+  for (let i = 0; i < models.length; i++) {
+    print(`${i + 1}. ${models[i]}\n`);
+  }
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const answer = (await ask(prompt)).trim();
+    if (defaultModel !== null && answer === "") return defaultModel;
+    if (/^\d+$/.test(answer)) {
+      const index = Number(answer) - 1;
+      if (index >= 0 && index < models.length) return models[index];
+      print(`Enter a number from 1 to ${models.length}.\n`);
+      continue;
+    }
+    if (validModelId(answer)) return answer;
+    throw new Error("That does not look like a valid model id. Nothing was saved.");
+  }
+  throw new Error("Too many invalid model choices. Nothing was saved.");
+}
+
 async function chooseAnthropicModel(ask, print) {
-  for (let i = 0; i < ANTHROPIC_MODELS.length; i++) {
-    print(`${i + 1}. ${ANTHROPIC_MODELS[i]}\n`);
-  }
-  const answer = (
-    await ask(
-      `Choose a model (1-${ANTHROPIC_MODELS.length}, Enter for ${DEFAULT_ANTHROPIC_MODEL}): `
-    )
-  ).trim();
-  if (answer === "") return DEFAULT_ANTHROPIC_MODEL;
-  if (/^\d+$/.test(answer)) {
-    const index = Number(answer) - 1;
-    if (index >= 0 && index < ANTHROPIC_MODELS.length) return ANTHROPIC_MODELS[index];
-  }
-  if (validModelId(answer)) return answer;
-  throw new Error("That does not look like a valid model id. Nothing was saved.");
+  return askNumberedModel(
+    ask,
+    print,
+    ANTHROPIC_MODELS,
+    `Choose a model (1-${ANTHROPIC_MODELS.length}, Enter for ${DEFAULT_ANTHROPIC_MODEL}): `,
+    DEFAULT_ANTHROPIC_MODEL
+  );
 }
 
 async function chooseFetchedModel(ask, print, fetch, baseUrl, key, provider) {
@@ -72,19 +83,15 @@ async function chooseFetchedModel(ask, print, fetch, baseUrl, key, provider) {
   } catch (error) {
     print((error instanceof Error ? error.message : String(error)) + "\n");
   }
-  let answer;
   if (models.length > 0) {
-    for (let i = 0; i < models.length; i++) {
-      print(`${i + 1}. ${models[i]}\n`);
-    }
-    answer = (await ask(`Choose a model (1-${models.length}) or type a model id: `)).trim();
-    if (/^\d+$/.test(answer)) {
-      const index = Number(answer) - 1;
-      if (index >= 0 && index < models.length) return models[index];
-    }
-  } else {
-    answer = (await ask("Type a model id: ")).trim();
+    return askNumberedModel(
+      ask,
+      print,
+      models,
+      `Choose a model (1-${models.length}) or type a model id: `
+    );
   }
+  const answer = (await ask("Type a model id: ")).trim();
   if (validModelId(answer)) return answer;
   throw new Error("That does not look like a valid model id. Nothing was saved.");
 }

@@ -3,7 +3,11 @@ import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { createOpenAiApi, mapToolCallId } from "../../apps/ae-panel/src/agent/api-openai";
+import {
+  createOpenAiApi,
+  mapToolCallId,
+  toChatMessages
+} from "../../apps/ae-panel/src/agent/api-openai";
 import {
   DEFAULT_API_MODEL,
   INVALID_JSON_ARGS,
@@ -544,6 +548,46 @@ test("missing finish_reason at [DONE] infers end_turn or tool_use", async () => 
   await s.session.send("hi");
   assert.equal(result(s.lines).is_error, false);
   assert.equal(s.requests[0]!.headers["authorization"], undefined);
+
+  const noFinishTool = sse([
+    {
+      choices: [
+        {
+          delta: {
+            tool_calls: [
+              {
+                index: 0,
+                id: "call_nofinish",
+                type: "function",
+                function: { name: "ae_status", arguments: "{}" }
+              }
+            ]
+          },
+          finish_reason: null
+        }
+      ]
+    },
+    "data: [DONE]"
+  ]);
+  const doneTurn = sse([
+    { choices: [{ delta: { content: "Done." }, finish_reason: "stop" }] },
+    "data: [DONE]"
+  ]);
+  let toolCalled = 0;
+  const sTool = setupSession(
+    makeConfig({ provider: "ollama", label: "Ollama (local)", key: "" }),
+    [() => sseResponse(noFinishTool), () => sseResponse(doneTurn)],
+    {
+      hostHandler: async (name) => {
+        toolCalled++;
+        assert.equal(name, "ae_status");
+        return { content: [{ type: "text", text: "ok" }], isError: false };
+      }
+    }
+  );
+  await sTool.session.send("run status");
+  assert.equal(toolCalled, 1);
+  assert.equal(result(sTool.lines).is_error, false);
 });
 
 test("reasoning_content and reasoning emit thinking once and are not stored", async () => {
@@ -698,10 +742,13 @@ test("stored Anthropic session with thinking, toolu_ ids and image result conver
   assert.equal(sent[3].role, "tool");
   assert.equal(sent[3].tool_call_id, mappedId);
   assert.equal(sent[3].content, "Error: warning");
+  assert.equal(sent.length, 5);
   assert.equal(sent[4].role, "user");
-  assert.equal(sent[4].content[1].image_url.url, "data:image/png;base64,PNGDATA");
-  assert.equal(sent[5].role, "user");
-  assert.equal(sent[5].content, "continue");
+  assert.deepEqual(sent[4].content, [
+    { type: "text", text: "Frames from the tool results above." },
+    { type: "image_url", image_url: { url: "data:image/png;base64,PNGDATA" } },
+    { type: "text", text: "continue" }
+  ]);
   assert.equal(result(s.lines).is_error, false);
 });
 
@@ -838,4 +885,95 @@ test("listModelsForKeyFile covers missing file, Anthropic, OpenAI-compatible and
   assert.deepEqual(failed.models, ["mistral-custom-pinned"]);
   assert.ok(failed.error && !failed.error.includes(FAKE_KEY));
   assert.equal(parseKeyFile(readFileSync(mistralPath, "utf8")).provider, "mistral");
+});
+
+test("toChatMessages coalesces consecutive user text messages with a blank line", () => {
+  const out = toChatMessages(
+    "sys",
+    [
+      { role: "user", content: [{ type: "text", text: "first attempt" }] },
+      { role: "user", content: [{ type: "text", text: "second attempt" }] }
+    ],
+    true
+  );
+  assert.equal(out.length, 2);
+  assert.equal(out[1]!.role, "user");
+  assert.equal(out[1]!.content, "first attempt\n\nsecond attempt");
+});
+
+test("non-SSE 200 replies and empty end_turn replies fail without retrying", async () => {
+  // 200 JSON error body throws like a stream error and does not retry.
+  const sErr = setupSession(makeConfig({ provider: "openrouter", label: "OpenRouter" }), [
+    () =>
+      new Response(JSON.stringify({ error: { code: 502, message: `Bad gateway ${FAKE_KEY}` } }), {
+        status: 200,
+        headers: { "content-type": "application/json" }
+      })
+  ]);
+  await sErr.session.send("hi");
+  assert.equal(sErr.requests.length, 1);
+  const rErr = result(sErr.lines);
+  assert.equal(rErr.is_error, true);
+  assert.match(rErr.result, /OpenRouter is overloaded/);
+  assert.ok(!JSON.stringify(sErr.lines).includes(FAKE_KEY));
+
+  // 200 non-SSE JSON body without error throws unreadable reply without retrying.
+  const sJson = setupSession(makeConfig({ label: "LM Studio (local)" }), [
+    () =>
+      new Response(JSON.stringify({ choices: [{ message: { content: "ignored" } }] }), {
+        status: 200,
+        headers: { "content-type": "application/json" }
+      })
+  ]);
+  await sJson.session.send("hi");
+  assert.equal(sJson.requests.length, 1);
+  const rJson = result(sJson.lines);
+  assert.equal(rJson.is_error, true);
+  assert.match(rJson.result, /LM Studio \(local\) sent a reply this panel could not read\./);
+
+  // 200 SSE stream with stop and no text/tool calls throws empty reply without retrying.
+  const emptySse = sse([{ choices: [{ delta: {}, finish_reason: "stop" }] }, "data: [DONE]"]);
+  const sEmpty = setupSession(makeConfig({ label: "OpenAI" }), [() => sseResponse(emptySse)]);
+  await sEmpty.session.send("hi");
+  assert.equal(sEmpty.requests.length, 1);
+  const rEmpty = result(sEmpty.lines);
+  assert.equal(rEmpty.is_error, true);
+  assert.match(rEmpty.result, /OpenAI sent an empty reply\./);
+});
+
+test("reasoning_effort 400 fallback drops the field for the adapter's lifetime without using retries", async () => {
+  const okSse = sse([
+    { choices: [{ delta: { content: "Recovered." }, finish_reason: "stop" }] },
+    "data: [DONE]"
+  ]);
+  const s = setupSession(
+    makeConfig(),
+    [
+      () => new Response("rate limit", { status: 429 }),
+      () => new Response("rate limit", { status: 429 }),
+      () =>
+        new Response(
+          JSON.stringify({
+            error: {
+              message: "Unsupported parameter: 'reasoning_effort' is not supported with this model."
+            }
+          }),
+          { status: 400, headers: { "content-type": "application/json" } }
+        ),
+      () => sseResponse(okSse),
+      () => sseResponse(okSse)
+    ],
+    { effort: "high" }
+  );
+
+  await s.session.send("first");
+  assert.equal(result(s.lines).is_error, false);
+  // 2x 429 + 1x 400 (with reasoning_effort) + 1x 200 (without reasoning_effort)
+  assert.equal(s.requests.length, 4);
+  assert.equal(s.requests[0]!.body.reasoning_effort, "high");
+  assert.equal("reasoning_effort" in s.requests[3]!.body, false);
+
+  await s.session.send("second");
+  assert.equal(s.requests.length, 5);
+  assert.equal("reasoning_effort" in s.requests[4]!.body, false);
 });

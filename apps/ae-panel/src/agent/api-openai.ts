@@ -72,6 +72,29 @@ function dataUrl(image: ImagePart): string {
   return `data:${image.mediaType};base64,${image.data}`;
 }
 
+function toParts(content: string | Record<string, unknown>[]): Record<string, unknown>[] {
+  return typeof content === "string" ? [{ type: "text", text: content }] : content;
+}
+
+// Strict-alternation providers (Mistral, llama.cpp/vLLM) reject consecutive
+// user messages, so coalesce adjacent user turns into one.
+function pushUserMessage(
+  out: Record<string, unknown>[],
+  content: string | Record<string, unknown>[]
+): void {
+  const prev = out[out.length - 1];
+  if (!prev || prev.role !== "user") {
+    out.push({ role: "user", content });
+    return;
+  }
+  const prevContent = prev.content as string | Record<string, unknown>[];
+  if (typeof prevContent === "string" && typeof content === "string") {
+    prev.content = prevContent && content ? `${prevContent}\n\n${content}` : prevContent || content;
+    return;
+  }
+  prev.content = [...toParts(prevContent), ...toParts(content)];
+}
+
 export function toChatMessages(
   system: string,
   messages: MessageParam[],
@@ -81,7 +104,7 @@ export function toChatMessages(
   for (const msg of messages) {
     if (msg.role === "user") {
       if (typeof msg.content === "string") {
-        out.push({ role: "user", content: msg.content });
+        pushUserMessage(out, msg.content);
         continue;
       }
       const blocks = msg.content as unknown as Record<string, unknown>[];
@@ -117,16 +140,13 @@ export function toChatMessages(
           });
         }
         if (images && pendingImages.length > 0) {
-          out.push({
-            role: "user",
-            content: [
-              { type: "text", text: "Frames from the tool results above." },
-              ...pendingImages.map((img) => ({
-                type: "image_url",
-                image_url: { url: dataUrl(img) }
-              }))
-            ]
-          });
+          pushUserMessage(out, [
+            { type: "text", text: "Frames from the tool results above." },
+            ...pendingImages.map((img) => ({
+              type: "image_url",
+              image_url: { url: dataUrl(img) }
+            }))
+          ]);
         }
       }
 
@@ -137,7 +157,7 @@ export function toChatMessages(
             .filter((b) => b.type === "text" && typeof b.text === "string")
             .map((b) => b.text as string)
             .join("\n");
-          out.push({ role: "user", content: text });
+          pushUserMessage(out, text);
         } else if (images) {
           const parts: Record<string, unknown>[] = [];
           for (const b of otherBlocks) {
@@ -148,14 +168,14 @@ export function toChatMessages(
               if (img) parts.push({ type: "image_url", image_url: { url: dataUrl(img) } });
             }
           }
-          out.push({ role: "user", content: parts });
+          pushUserMessage(out, parts);
         } else {
           const texts: string[] = [];
           for (const b of otherBlocks) {
             if (b.type === "text" && typeof b.text === "string") texts.push(b.text);
             else if (extractBase64Image(b) !== null) texts.push(NO_IMAGE_USER_NOTE);
           }
-          out.push({ role: "user", content: texts.join("\n") });
+          pushUserMessage(out, texts.join("\n"));
         }
       }
     } else if (msg.role === "assistant") {
@@ -196,7 +216,11 @@ export function toChatMessages(
   return out;
 }
 
-function buildRequestBody(config: KeyConfig, request: ModelRequest): Record<string, unknown> {
+function buildRequestBody(
+  config: KeyConfig,
+  request: ModelRequest,
+  includeReasoningEffort: boolean
+): Record<string, unknown> {
   const tools = request.tools.map((tool) => ({
     type: "function",
     function: {
@@ -212,7 +236,7 @@ function buildRequestBody(config: KeyConfig, request: ModelRequest): Record<stri
     stream: true
   };
   if (config.streamUsage) body.stream_options = { include_usage: true };
-  if (config.effort) {
+  if (includeReasoningEffort && config.effort) {
     const mapped = mapReasoningEffort(request.effort);
     if (mapped !== null) body.reasoning_effort = mapped;
   }
@@ -296,6 +320,7 @@ export function createOpenAiApi(config: KeyConfig, options?: OpenAiApiOptions): 
   const fetchFn = options?.fetch ?? globalThis.fetch;
   const sleep = options?.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
   const idleTimeoutMs = options?.idleTimeoutMs ?? DEFAULT_IDLE_TIMEOUT_MS;
+  let dropReasoningEffort = false;
 
   return {
     provider: config.provider,
@@ -305,7 +330,10 @@ export function createOpenAiApi(config: KeyConfig, options?: OpenAiApiOptions): 
       const url = config.baseUrl + "/chat/completions";
       const headers: Record<string, string> = { "content-type": "application/json" };
       if (config.key) headers.authorization = "Bearer " + config.key;
-      const bodyJson = JSON.stringify(buildRequestBody(config, request));
+      const body = buildRequestBody(config, request, !dropReasoningEffort);
+      let hasReasoningEffort = "reasoning_effort" in body;
+      let retriedWithoutReasoning = false;
+      let bodyJson = JSON.stringify(body);
 
       emit({ type: "message_start", message: {} });
 
@@ -364,7 +392,24 @@ export function createOpenAiApi(config: KeyConfig, options?: OpenAiApiOptions): 
               await sleep(delay);
               continue;
             }
-            throw await httpError(response, config.key);
+            const err = await httpError(response, config.key);
+            if (
+              response.status === 400 &&
+              hasReasoningEffort &&
+              !retriedWithoutReasoning &&
+              /reasoning/i.test(err.message)
+            ) {
+              dropReasoningEffort = true;
+              hasReasoningEffort = false;
+              retriedWithoutReasoning = true;
+              const withoutReasoning = { ...body };
+              delete withoutReasoning.reasoning_effort;
+              bodyJson = JSON.stringify(withoutReasoning);
+              clearTimer();
+              attempt--;
+              continue;
+            }
+            throw err;
           }
 
           if (!response.body) throw new Error("The provider returned an empty response.");
@@ -504,6 +549,8 @@ export function createOpenAiApi(config: KeyConfig, options?: OpenAiApiOptions): 
           activeReader = reader;
           const decoder = new TextDecoder("utf-8");
           let buffer = "";
+          let rawBody = "";
+          const rawBodyCap = 64 * 1024;
           let doneStream = false;
 
           try {
@@ -512,7 +559,9 @@ export function createOpenAiApi(config: KeyConfig, options?: OpenAiApiOptions): 
               const { value, done } = await reader.read();
               if (timedOut) throw new Error("The provider stopped responding.");
               if (done) break;
-              buffer += decoder.decode(value, { stream: true });
+              const chunkText = decoder.decode(value, { stream: true });
+              if (!streamedData && rawBody.length < rawBodyCap) rawBody += chunkText;
+              buffer += chunkText;
               let nl = buffer.indexOf("\n");
               while (nl >= 0) {
                 const line = buffer.slice(0, nl);
@@ -525,7 +574,9 @@ export function createOpenAiApi(config: KeyConfig, options?: OpenAiApiOptions): 
               }
             }
             if (!doneStream) {
-              buffer += decoder.decode();
+              const tailText = decoder.decode();
+              if (!streamedData && rawBody.length < rawBodyCap) rawBody += tailText;
+              buffer += tailText;
               if (buffer.length > 0) {
                 for (const line of buffer.split("\n")) {
                   if (processLine(line)) break;
@@ -551,6 +602,25 @@ export function createOpenAiApi(config: KeyConfig, options?: OpenAiApiOptions): 
             } catch {
               // Ignore release failure.
             }
+          }
+
+          if (!streamedData) {
+            const trimmed = rawBody.trim();
+            if (trimmed.startsWith("{")) {
+              let parsed: unknown = null;
+              try {
+                parsed = JSON.parse(trimmed);
+              } catch {
+                // Not valid JSON.
+              }
+              if (parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)) {
+                const obj = parsed as Record<string, unknown>;
+                if (obj.error !== undefined && obj.error !== null) {
+                  throw streamError(obj.error, config.key);
+                }
+              }
+            }
+            throw new Error(`${config.label} sent a reply this panel could not read.`);
           }
 
           if (usage !== null) {
@@ -590,6 +660,10 @@ export function createOpenAiApi(config: KeyConfig, options?: OpenAiApiOptions): 
           else if (sortedCalls.length > 0) stopReason = "tool_use";
           else if (finishReason === "stop" || finishReason === null) stopReason = "end_turn";
           else stopReason = finishReason;
+
+          if (content.length === 0 && stopReason === "end_turn") {
+            throw new Error(`${config.label} sent an empty reply.`);
+          }
 
           return {
             content,

@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { currentKeyFile } from "../../scripts/api-key-path.mjs";
+import { currentKeyFile, writeKeyFileAtomically } from "../../scripts/api-key-path.mjs";
 import { setupApiKey } from "../../scripts/api-key-setup.mjs";
 import { PROVIDERS } from "../../scripts/api-providers.mjs";
 
@@ -204,4 +204,67 @@ test("currentKeyFile prefers api-key.json over legacy anthropic-api-key", () => 
 
   writeFileSync(nextPath, "{}");
   assert.equal(currentKeyFile(home), nextPath);
+});
+
+test("setupApiKey re-asks out-of-range numeric model choices and fails after three tries", async () => {
+  const fetchImpl = (async () =>
+    new Response(
+      JSON.stringify({
+        data: [{ id: "gpt-4o" }, { id: "gpt-4o-mini" }]
+      }),
+      { status: 200, headers: { "content-type": "application/json" } }
+    )) as typeof globalThis.fetch;
+
+  // Fetched menu: out-of-range "9" re-asks, then "2" succeeds.
+  const okRun = runScripted({
+    answers: [providerNumber("openai"), "9", "2"],
+    hiddenAnswers: [FAKE_OTHER_KEY],
+    fetchImpl
+  });
+  await okRun.promise;
+  assert.equal(JSON.parse(okRun.getWritten()!).model, "gpt-4o-mini");
+  assert.ok(okRun.getPrinted().includes("Enter a number from 1 to 2."));
+
+  // Fetched menu: three out-of-range numbers fail without writing.
+  const failFetched = runScripted({
+    answers: [providerNumber("openai"), "0", "9", "99"],
+    hiddenAnswers: [FAKE_OTHER_KEY],
+    fetchImpl
+  });
+  await assert.rejects(() => failFetched.promise, /Too many invalid model choices/);
+  assert.equal(failFetched.getWritten(), null);
+
+  // Anthropic menu: three out-of-range numbers fail without writing; valid non-digit id works.
+  const failAnt = runScripted({
+    answers: [providerNumber("anthropic"), "0", "99", "5"],
+    hiddenAnswers: [FAKE_ANTHROPIC_KEY]
+  });
+  await assert.rejects(() => failAnt.promise, /Too many invalid model choices/);
+  assert.equal(failAnt.getWritten(), null);
+
+  const customAnt = runScripted({
+    answers: [providerNumber("anthropic"), "claude-sonnet-5-5"],
+    hiddenAnswers: [FAKE_ANTHROPIC_KEY]
+  });
+  await customAnt.promise;
+  assert.equal(JSON.parse(customAnt.getWritten()!).model, "claude-sonnet-5-5");
+});
+
+test("writeKeyFileAtomically writes 0600, leaves no tmp file, and removes legacy file", () => {
+  const home = mkdtempSync(join(tmpdir(), "ae-key-atomic-"));
+  const dir = join(home, ".config/ae-motion-agent");
+  const keyFile = join(dir, "api-key.json");
+  const legacyFile = join(dir, "anthropic-api-key");
+
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(legacyFile, FAKE_ANTHROPIC_KEY);
+
+  const out = writeKeyFileAtomically('{"provider":"openai"}', keyFile, legacyFile);
+  assert.equal(out, keyFile);
+  assert.equal(existsSync(keyFile), true);
+  assert.equal(existsSync(keyFile + ".tmp"), false);
+  assert.equal(existsSync(legacyFile), false);
+  if (process.platform !== "win32") {
+    assert.equal(statSync(keyFile).mode & 0o777, 0o600);
+  }
 });
