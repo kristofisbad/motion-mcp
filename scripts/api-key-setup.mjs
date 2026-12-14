@@ -109,7 +109,7 @@ export async function setupApiKey({
     const modelNote = fallbackKeyConfig.model ? `, ${fallbackKeyConfig.model}` : "";
     print(`Found an existing ${label} key in WSL${modelNote}.\n`);
     const keep = (
-      await ask("Keep the current key and copy it to the Windows folder? [Y/n] ")
+      await ask("Keep the current key and copy it to the per-user data folder? [Y/n] ")
     ).trim();
     if (keep === "" || /^y(es)?$/i.test(keep)) {
       const preset = PROVIDERS[fallbackKeyConfig.provider];

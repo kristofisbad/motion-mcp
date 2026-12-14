@@ -52,7 +52,7 @@ import { describeRevisionMismatch } from "./stale-state";
 import { expressionsEnabled } from "./settings";
 
 export const EXPRESSIONS_OFF_HINT =
-  "Expressions are off. The owner enables them with `npm run settings -- expressions on` in the motion-mcp repository (or AE_MOTION_EXPRESSIONS=1), then restarts the MCP server.";
+  "Expressions are off. Only the owner can turn them on (`npm run settings -- expressions on` or AE_MOTION_EXPRESSIONS=1), then restart the panel or MCP server.";
 
 export function layerIdentity(target: LayerTarget): string {
   return "id" in target ? "id:" + target.id : "ref:" + target.ref;

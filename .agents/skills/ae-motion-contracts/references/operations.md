@@ -686,11 +686,12 @@ overlapFrames?: integer |·| ≤ 1000000, startFrame?: integer}` is the Keyframe
   (`INVALID_VALUE` when there is none). Separated Position refuses
   `UNSUPPORTED` (use its X/Y). Keys stay; the expression overrides them.
 - **Off by default.** The operation exists only while the owner enabled it with
-  `npm run settings -- expressions on` (writes `~/.config/ae-motion-agent/settings.json`
-  `{"expressions": true}`; `AE_MOTION_EXPRESSIONS=1|0` overrides). The WSL
-  launchers read the file and pass `--expressions` when on or `--expressions=off`
-  when off (which forces the override false so a Windows-side settings file
-  cannot enable expressions). While
+  `npm run settings -- expressions on`, which writes `{"expressions": true}` to
+  `settings.json` in the per-user data folder (`%APPDATA%\ae-motion-agent` on
+  Windows, `~/Library/Application Support/ae-motion-agent` on macOS) that the
+  in-panel agent, the HTTP endpoint and the stdio server all read;
+  `AE_MOTION_EXPRESSIONS=1|0` and the launchers' `--expressions` /
+  `--expressions=off` override it. While
   off, the core refuses `setExpression` and `copyAnimation expressions: true`
   `UNSUPPORTED` with that hint, and `ae_apply_plan`'s description omits
   `setExpression` while `ae_capabilities` omits it from its list and refuses it
