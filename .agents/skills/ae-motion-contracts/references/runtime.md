@@ -80,6 +80,12 @@ Read the section for the feature you change.
   fence; actual callback or host disconnect does. Correlation/replay fences never
   evict mutation IDs (capacity refuses new mutations); read IDs roll over. Reconnect only before a **new** call.
   Dispatched mutation uncertainty reports unknown changes and never retries.
+- Heartbeat (every 5 s): a peer is dropped only after `HEARTBEAT_MISSES` (3)
+  silent checks in a row, and a check that itself ran over twice late (stalled
+  event loop) counts no miss. The bridge remembers why and when the panel was
+  lost (no heartbeat reply, close code, socket error) and names it in the next
+  `AE_NOT_CONNECTED` message; a client that cannot reach the bridge at all
+  reports that the panel is closed or reloading or AE restarted.
 - JSON-only `$.global.AEMotionAgent.execute` rejects raw/unknown methods,
   duplicate/prototype keys, non-finite values and excessive nesting. No received
   code is evaluated. Explicit branches and ES3 lint prohibit nested ternaries.

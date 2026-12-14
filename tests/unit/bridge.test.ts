@@ -65,9 +65,10 @@ function receive(socket: WebSocket, predicate: (message: Envelope) => boolean): 
 async function panel(
   t: TestContext,
   bridge: BridgeHandle,
-  instanceId = "panel-1"
+  instanceId = "panel-1",
+  socketOptions: WebSocket.ClientOptions = {}
 ): Promise<WebSocket> {
-  const socket = new WebSocket("ws://127.0.0.1:" + bridge.port);
+  const socket = new WebSocket("ws://127.0.0.1:" + bridge.port, socketOptions);
   t.after(() => socket.terminate());
   await once(socket, "open");
   const response = receive(
@@ -733,5 +734,31 @@ test("bridge client reconnects and re-reads pairing after bridge restart with ne
   await assert.rejects(
     core.call("applyBatch", { batch: mutation }, "panel-old"),
     code("STALE_STATE")
+  );
+});
+test("a panel that misses one heartbeat stays; one silent for three checks is dropped with the reason", async (t) => {
+  const bridge = await setup(t, { heartbeatMs: 40 });
+  // Answers no ping until the third: two misses in a row must not drop it.
+  const late = await panel(t, bridge, "panel-1", { autoPong: false });
+  let pings = 0;
+  late.on("ping", () => {
+    pings += 1;
+    if (pings >= 3) late.pong();
+  });
+  responds(late);
+  await new Promise((resolve) => setTimeout(resolve, 400));
+  assert.ok(pings >= 5, "heartbeats ran");
+  const core = client(t, bridge);
+  assert.equal((await core.call("status", {})).result.status, "ok");
+  // A panel that never answers is dropped, and the next request says why.
+  late.removeAllListeners("ping");
+  await new Promise((resolve) => setTimeout(resolve, 400));
+  await assert.rejects(
+    core.call("status", {}),
+    (error) =>
+      code("AE_NOT_CONNECTED")(error) &&
+      /disconnected \d+ s ago \(no heartbeat reply for 3 checks\)/.test(
+        (error as MotionAgentError).detail.message
+      )
   );
 });

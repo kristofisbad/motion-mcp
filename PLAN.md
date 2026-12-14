@@ -473,21 +473,11 @@ that includes the measurement tool), park, or drop.
   1–2 through the panel. Waived Stage 8 desktop checks: panel restart and
   bridge loss, AE kill mid-plan, the panel Cancel click, a 1-hour 50-plan
   session.
-- Field report (owner's agents, 2026-12-14):
-  - `AE_NOT_CONNECTED` about 12 times while AE stayed open. Both ends
-    already reconnect, so the drop itself is unexplained: either the panel
-    page unloaded or the 5 s heartbeat terminated a panel that missed one
-    pong while AE was busy. Log the close reason (code, missed heartbeat,
-    page unload) before changing anything, then consider allowing several
-    missed pongs for the panel peer.
-  - `applyPreset` with a `generated:` file and `keep: null` applies the whole
-    patched `CD Back` stack (about 10 effects). Refuse `generated:` unless
-    `keep` is `["APC Colorama"]`, and point the error and the guide at
-    `addEffect` `outputCycle`, which agents did not find. The generated
-    folder is still `%LOCALAPPDATA%/ae-motion-agent/presets`.
-  - AutoCarousel's `AC_FFX_ROOT` check fails as `HOST_EXCEPTION` at execute
-    time, after earlier operations ran (partial change): move it to
-    preflight as `UNSUPPORTED`.
+- Field report (owner's agents, 2026-12-14). Fixed in code, waiting for a
+  real-AE run (panel reinstall, then `test:ae:batch` and `test:ae:plans`):
+  heartbeat tolerance and loss reasons for `AE_NOT_CONNECTED`, the
+  `generated:` preset refusal, and AutoCarousel's folder check in preflight.
+  Open:
   - (needs a repro) `ae_status` once threw `HOST_EXCEPTION` "Object is
     invalid".
   - Any change invalidates every comp's revision (`STALE_STATE`), so edits

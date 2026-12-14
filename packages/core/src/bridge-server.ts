@@ -38,7 +38,14 @@ interface Peer {
   role: "client" | "panel";
   instanceId: string;
   alive: boolean;
+  // Consecutive heartbeats without a pong; the peer is dropped at HEARTBEAT_MISSES.
+  missed: number;
 }
+// A peer is dropped only after this many silent heartbeats in a row, and a
+// heartbeat that itself ran late (the event loop stalled, for example while
+// CEP was busy) counts no miss: a pong queued behind the stall arrives after
+// the timer callback. A single late pong used to drop a live panel.
+export const HEARTBEAT_MISSES = 3;
 interface ActiveRequest {
   message: Extract<Envelope, { kind: "request" }>;
   client: Peer;
@@ -107,6 +114,8 @@ export async function startBridge(options: BridgeOptions): Promise<BridgeHandle>
   let active: ActiveRequest | undefined;
   let closing: Promise<void> | undefined;
   let heartbeat: ReturnType<typeof setInterval> | undefined;
+  // Why and when the panel was last lost, for the AE_NOT_CONNECTED message.
+  let panelLoss: { reason: string; at: number } | undefined;
   const server = new WebSocketServer({ host: BRIDGE_HOST, port, maxPayload: LIMITS.jsonBytes });
 
   function error(socket: WebSocket, detail: AgentError, replyTo?: string): void {
@@ -116,16 +125,17 @@ export async function startBridge(options: BridgeOptions): Promise<BridgeHandle>
     if (active !== undefined) clearTimeout(active.timer);
     active = undefined;
   }
-  function remove(peer: Peer): void {
+  function remove(peer: Peer, reason: string): void {
     peers.delete(peer.socket);
     if (panel === peer) {
       panel = undefined;
+      panelLoss = { reason, at: Date.now() };
       if (active !== undefined) {
         error(
           active.client.socket,
           failure(
             "AE_NOT_CONNECTED",
-            "The AE panel disconnected while a request was in flight.",
+            "The AE panel disconnected while a request was in flight (" + reason + ").",
             active.message.payload.request
           ),
           active.message.id
@@ -173,14 +183,14 @@ export async function startBridge(options: BridgeOptions): Promise<BridgeHandle>
       options.handshakeTimeoutMs ?? LIMITS.handshakeTimeoutMs
     );
     registration.unref();
-    socket.on("error", () => {
+    socket.on("error", (cause) => {
       const peer = peers.get(socket);
-      if (peer !== undefined) remove(peer);
+      if (peer !== undefined) remove(peer, "socket error: " + cause.message);
     });
-    socket.on("close", () => {
+    socket.on("close", (code) => {
       clearTimeout(registration);
       const peer = peers.get(socket);
-      if (peer !== undefined) remove(peer);
+      if (peer !== undefined) remove(peer, "connection closed, code " + code);
     });
     socket.on("pong", () => {
       const peer = peers.get(socket);
@@ -264,7 +274,8 @@ export async function startBridge(options: BridgeOptions): Promise<BridgeHandle>
           socket,
           role: message.payload.role,
           instanceId: message.payload.instanceId,
-          alive: true
+          alive: true,
+          missed: 0
         };
         peers.set(socket, peer);
         if (peer.role === "panel") panel = peer;
@@ -291,7 +302,16 @@ export async function startBridge(options: BridgeOptions): Promise<BridgeHandle>
         if (panel === undefined) {
           error(
             socket,
-            failure("AE_NOT_CONNECTED", "Open the Motion MCP panel in AE."),
+            failure(
+              "AE_NOT_CONNECTED",
+              panelLoss === undefined
+                ? "Open the Motion MCP panel in AE."
+                : "The Motion MCP panel disconnected " +
+                    Math.round((Date.now() - panelLoss.at) / 1000) +
+                    " s ago (" +
+                    panelLoss.reason +
+                    ") and has not reconnected yet."
+            ),
             message.id
           );
           return;
@@ -415,17 +435,24 @@ export async function startBridge(options: BridgeOptions): Promise<BridgeHandle>
     server.once("error", failed);
     server.once("listening", ready);
   });
+  const heartbeatMs = options.heartbeatMs ?? 5000;
+  let lastBeat = Date.now();
   heartbeat = setInterval(() => {
+    const now = Date.now();
+    const stalled = now - lastBeat > heartbeatMs * 2;
+    lastBeat = now;
     for (const peer of peers.values()) {
-      if (!peer.alive) {
-        remove(peer);
+      if (peer.alive) peer.missed = 0;
+      else if (!stalled) peer.missed += 1;
+      if (peer.missed >= HEARTBEAT_MISSES) {
+        remove(peer, "no heartbeat reply for " + HEARTBEAT_MISSES + " checks");
         peer.socket.terminate();
-      } else {
-        peer.alive = false;
-        peer.socket.ping();
+        continue;
       }
+      peer.alive = false;
+      peer.socket.ping();
     }
-  }, options.heartbeatMs ?? 5000);
+  }, heartbeatMs);
   heartbeat.unref();
   server.on("error", () => {
     void close();

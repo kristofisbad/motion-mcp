@@ -121,9 +121,13 @@ export class AeBridgeClient {
       if (this.socket === socket)
         this.failPending(
           new MotionAgentError(
-            agentError("AE_NOT_CONNECTED", "The loopback bridge is unavailable.", {
-              hint: AE_NOT_CONNECTED_HINT
-            })
+            agentError(
+              "AE_NOT_CONNECTED",
+              "The panel's bridge is not running: the Motion MCP panel is closed or reloading, or After Effects restarted.",
+              {
+                hint: AE_NOT_CONNECTED_HINT
+              }
+            )
           )
         );
     });

@@ -1974,6 +1974,8 @@ function validateEffectOperation(op, refs, effectRefs, index) {
     );
 }
 var ownerActionHandlers = {};
+var AC_FFX_MISSING =
+  "AutoCarousel's preset folder (the panel's ffx folder) was not found; reinstall the Motion MCP panel.";
 // Why a target cannot be an AutoCarousel card, or "". The pinned core only
 // says "Select at least four unlocked visual layers" for every cause.
 function carouselCardProblem(layer, mode) {
@@ -2003,8 +2005,7 @@ ownerActionHandlers["autocarousel.create"] = function (comp, targets, op) {
     fail("INVALID_VALUE", "AutoCarousel sphere shape requires 3D mode.");
   if (mode === "2D" && typeof params.autoOrient === "number" && params.autoOrient > 2)
     fail("INVALID_VALUE", "AutoCarousel 2D mode only supports autoOrient 1 (Off) or 2 (Path).");
-  if (!AC_FFX_ROOT)
-    fail("HOST_EXCEPTION", "AutoCarousel preset folder (AC_FFX_ROOT) is unavailable.");
+  if (!AC_FFX_ROOT) fail("UNSUPPORTED", AC_FFX_MISSING);
   for (i = 0; i < targets.length; i += 1) {
     problem = carouselCardProblem(targets[i], mode);
     if (problem !== "")
@@ -2457,6 +2458,18 @@ function validateBatch(batch) {
         batchFail(
           "INVALID_VALUE",
           "applyPreset names, refs or sets params of one kept effect: keep must list exactly one matchName.",
+          i
+        );
+      if (
+        op.file.substr(0, contract.batch.presets.generated.length) ===
+          contract.batch.presets.generated &&
+        (op.keep === null ||
+          op.keep.length !== 1 ||
+          op.keep[0] !== contract.batch.presets.generatedKeep)
+      )
+        batchFail(
+          "UNSUPPORTED",
+          'A generated preset holds a whole effect stack: apply it only with keep ["APC Colorama"].',
           i
         );
     }
@@ -6001,6 +6014,10 @@ function preflightBatch(batch) {
       if (op.op === "ownerAction") {
         if (!own(ownerActionHandlers, op.action))
           fail("UNSUPPORTED", 'Owner action "' + op.action + '" has no host handler.');
+        // Checked before any write: a missing folder at execute time left
+        // the plan's earlier operations applied.
+        if (op.action === "autocarousel.create" && !AC_FFX_ROOT)
+          fail("UNSUPPORTED", AC_FFX_MISSING);
         for (j = 0; j < op.targets.length; j += 1) resolve(op.targets[j]);
         layerCount += 1;
         if (layerCount > contract.limits.inspectLayers)

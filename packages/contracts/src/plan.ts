@@ -2055,8 +2055,25 @@ export function planProblem(
           index
         );
     }
+    if (
+      op.op === "applyPreset" &&
+      typeof op.file === "string" &&
+      op.file.startsWith(BATCH_CONTRACT.presets.generated)
+    )
+      return {
+        ...issue(
+          "UNSUPPORTED",
+          "applyPreset cannot load a generated preset: it holds a whole effect stack, not one Colorama.",
+          index
+        ),
+        hint: 'For a Colorama palette use addEffect "APC Colorama" with outputCycle (guide motion-mcp://guides/effects).'
+      };
     if (op.op === "applyPreset" && !presetFile(op.file))
-      return issue("INVALID_VALUE", "applyPreset file is an absolute .ffx path.", index);
+      return issue(
+        "INVALID_VALUE",
+        "applyPreset file is an absolute Windows .ffx path (C:\\...\\name.ffx) inside After Effects' Presets folder or the user's Adobe/After Effects <year>/User Presets folder.",
+        index
+      );
     if (creation && own(op, "name") && !text(op.name, 256))
       return issue("INVALID_VALUE", "Invalid layer name.", index);
     if (

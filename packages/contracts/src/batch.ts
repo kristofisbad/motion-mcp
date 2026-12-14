@@ -366,6 +366,9 @@ export const BATCH_CONTRACT = {
     generated: "generated:",
     generatedPattern: "^generated:[0-9a-f]{26}$",
     generatedFolder: "ae-motion-agent/presets",
+    // The generated file is a patched copy of AE's "CD Back" preset (a whole
+    // stack); only its Colorama may stay.
+    generatedKeep: "APC Colorama",
     // Support Files/<this> of the running AE, and Documents/Adobe/After Effects <year>/<this>.
     installFolder: "Presets",
     userFolder: "User Presets",
@@ -3663,6 +3666,17 @@ export function batchProblem(
         );
       if (op.keep === null && op.effectRef !== null)
         return problem("INVALID_VALUE", "applyPreset effectRef needs keep.", index);
+      if (
+        typeof op.file === "string" &&
+        op.file.startsWith(BATCH_CONTRACT.presets.generated) &&
+        ((op.keep as string[] | null)?.length !== 1 ||
+          (op.keep as string[])[0] !== BATCH_CONTRACT.presets.generatedKeep)
+      )
+        return problem(
+          "UNSUPPORTED",
+          'A generated preset holds a whole effect stack: apply it only with keep ["APC Colorama"].',
+          index
+        );
     }
     if (
       op.op === "addShapeModifier" ||

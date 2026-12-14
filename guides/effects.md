@@ -206,7 +206,9 @@ Hide the map layer in the follow-up `EditPlan` (or build both in `ae_apply_plan`
 
 `addEffect` for `APC Colorama` takes `outputCycle`: 2-64 stops sorted by `pos`
 (0-1), each `{pos, color, alpha?}`. The cycle cannot be set by a parameter, so
-the server bakes it into a copy of AE's own preset; the effect arrives with
+the server bakes it into a copy of AE's own preset (a whole effect stack, so
+`applyPreset` refuses that file; only this route keeps just the Colorama); the
+effect arrives with
 default-like values plus your `params`. It cannot be read back (inspect shows
 no cycle): render a frame to check, and to change the cycle remove the effect
 and add it again.

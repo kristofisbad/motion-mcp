@@ -932,7 +932,7 @@ test("ES3 host applies a preset, keeps one catalog effect, removes the rest and 
   assert.equal(f.evaluate("layerB.effects.numProperties"), 0);
   // The generated-preset token resolves to the LOCALAPPDATA folder.
   const token = generatedPresetFile(CYCLE);
-  const generated = f.apply([preset(token, null)]);
+  const generated = f.apply([preset(token, [COLORAMA])]);
   assert.equal(
     generated.error?.code,
     "PROPERTY_NOT_FOUND",
@@ -1273,4 +1273,46 @@ test("Colorama dropdown names pass the MCP pre-check; bad values name the param 
   );
   assert.equal(wrong?.code, "INVALID_VALUE");
   assert.match(wrong!.message, /Use Preset Palette .* one of: .*Sunset/);
+});
+test("a generated preset is refused as a plan applyPreset and needs keep APC Colorama at the batch level", async () => {
+  const hash = outputCycleHash(CYCLE);
+  const plan = planProblem(
+    opPlan([{ op: "applyPreset", layer: { id: 1 }, file: "generated:" + hash }])
+  );
+  assert.equal(plan?.code, "UNSUPPORTED");
+  assert.match(plan?.hint ?? "", /outputCycle/);
+  const path = planProblem(
+    opPlan([{ op: "applyPreset", layer: { id: 1 }, file: "presets/a.ffx" }])
+  );
+  assert.equal(path?.code, "INVALID_VALUE");
+  assert.match(path?.message ?? "", /absolute Windows \.ffx path/);
+
+  const ae = new FakeAe();
+  const layer = ae.addLayerTo(12, "shape", "Gradient");
+  const { plan: valid, context } = await planFor(ae, [
+    { op: "addEffect", layer: { id: layer.id }, effect: "Colorama", outputCycle: CYCLE }
+  ]);
+  const compiled = compilePlan(valid, context);
+  const presetOp = compiled.batch.operations[0]!;
+  for (const keep of [null, ["ADBE Ramp"]]) {
+    const batch = {
+      ...compiled.batch,
+      operations: [{ ...presetOp, keep, effectRef: null, name: null, params: [] }]
+    };
+    assert.equal(batchProblem(batch)?.code, "UNSUPPORTED", JSON.stringify(keep));
+    const vm = createContext({});
+    runInContext(nativeStub, vm);
+    runInContext(hostSource(), vm);
+    const json = JSON.stringify({
+      schemaVersion: 1,
+      requestId: "preset_keep",
+      method: "applyBatch",
+      params: { batch }
+    });
+    const reply = JSON.parse(
+      runInContext("$.global.AEMotionAgent.execute(" + JSON.stringify(json) + ")", vm) as string
+    ) as { status: string; error?: { code: string; message: string } };
+    assert.equal(reply.error?.code, "UNSUPPORTED", JSON.stringify(reply));
+    assert.match(reply.error?.message ?? "", /whole effect stack/);
+  }
 });

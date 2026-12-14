@@ -417,8 +417,10 @@ an orbit or pivot, driven by Expression Controls that typed operations create
 Plain JavaScript only: no `system`, `eval`, `File`, `app`, `$`, template or regex
 literals; at most 4000 characters. If AE reports an error the expression is
 removed again and the plan fails with AE's message. `applyPreset {layer, file}`
-loads an `.ffx` from AE's own Presets folder, the user's User Presets or the
-generated folder; presets with effects outside `ae_list_effects` are refused.
+loads an `.ffx` (absolute Windows path) from AE's own Presets folder or the
+user's User Presets; presets with effects outside `ae_list_effects` are refused.
+For a Colorama palette use `addEffect` with `outputCycle` (effects guide), never
+the generated file.
 Apply presets last on a layer and inspect it again before editing the effects
 they added (`data.presets[].added` lists their indices).
 

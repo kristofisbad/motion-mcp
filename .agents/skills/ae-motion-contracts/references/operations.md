@@ -722,7 +722,11 @@ __proto__ constructor` refuse `UNSUPPORTED`; so do `#`/`@` directives outside
   `..`, `%` (URI-decoded by ExtendScript `File`), aliases/links, other roots
   (re-checked on `file.fsName` after `new File(path)`) and non-FFX content
   refuse `UNSUPPORTED` or `INVALID_VALUE` in preflight, a missing file
-  `PROPERTY_NOT_FOUND`.
+  `PROPERTY_NOT_FOUND`. A plan `applyPreset` naming `generated:<hash>`
+  refuses `UNSUPPORTED` with a hint to `addEffect` `outputCycle`: the file is
+  a patched copy of AE's whole `CD Back` stack. At the batch level (Node and
+  host) a generated file needs `keep: ["APC Colorama"]`
+  (`BATCH_CONTRACT.presets.generatedKeep`).
 - Preset readback: the host records the layer's effect stack and the layer's
   expression-driven properties before, then compares. Effects the preset added
   whose matchName is outside the effect catalog are removed again together with
