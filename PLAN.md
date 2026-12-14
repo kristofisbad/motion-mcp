@@ -497,14 +497,14 @@ Design (D37, decided 2026-12-14):
   panel menu shows them in place of the four Claude models (the key file's
   model first). The effort row is disabled where the provider takes none.
 
-- [ ] Shared provider presets and key file (`scripts/api-providers.mjs`).
-- [ ] Adapter split in `api-session.ts`; OpenAI-compatible adapter;
+- [x] Shared provider presets and key file (`scripts/api-providers.mjs`).
+- [x] Adapter split in `api-session.ts`; OpenAI-compatible adapter;
       `api-agent` reads the key file and lists models; adapter tests.
-- [ ] `npm run panel:api-key`: provider, base URL (custom), hidden key,
+- [x] `npm run panel:api-key`: provider, base URL (custom), hidden key,
       model picked from the provider's list; launcher passes `--list-models`.
-- [ ] Runner and settings menu: provider models, model ids beyond Claude's,
+- [x] Runner and settings menu: provider models, model ids beyond Claude's,
       effort only where supported.
-- [ ] Docs: `ae-motion-contracts` panel section, D37, README.
+- [x] Docs: `ae-motion-contracts` panel section, D37, README.
 - [ ] Real runs with the owner's Mistral key; Anthropic and Claude Code
       still work.
 
