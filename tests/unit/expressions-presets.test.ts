@@ -961,6 +961,8 @@ test("presetFile and ES3 host refuse %XX escapes and re-check resolved file.fsNa
     "C:\\Users\\test\\Documents\\Adobe\\After Effects 2027\\User Presets\\100%glow.ffx",
     "~/Presets/a.ffx",
     "//server/share/a.ffx",
+    "/\\server\\share\\a.ffx",
+    "/\\\\?\\C:\\a.ffx",
     "/Applications/Adobe After Effects 2026/Presets/../evil.ffx",
     "/Applications/Adobe After Effects 2026/Presets/./evil.ffx",
     "/Applications/Adobe After Effects 2026/Presets/100%glow.ffx",
@@ -996,20 +998,26 @@ test("presetFile and ES3 host refuse %XX escapes and re-check resolved file.fsNa
     var layerBId = layerB.id;
   `);
   const id = f.evaluate("layerBId") as number;
-  // % in preset path is refused by validPresetFile (INVALID_VALUE).
-  const pct = f.apply([
-    {
-      op: "applyPreset",
-      layer: { id },
-      file: "C:\\Program Files\\Adobe\\Adobe After Effects 2027\\Support Files\\Presets\\%2e%2e\\evil.ffx",
-      keep: null,
-      expressions: false,
-      effectRef: null,
-      name: null,
-      params: []
-    }
-  ]);
-  assert.equal(pct.error?.code, "INVALID_VALUE");
+  // % and POSIX backslash in preset path are refused by validPresetFile (INVALID_VALUE).
+  for (const badHostPath of [
+    "C:\\Program Files\\Adobe\\Adobe After Effects 2027\\Support Files\\Presets\\%2e%2e\\evil.ffx",
+    "/\\server\\share\\a.ffx",
+    "/\\\\?\\C:\\a.ffx"
+  ]) {
+    const refused = f.apply([
+      {
+        op: "applyPreset",
+        layer: { id },
+        file: badHostPath,
+        keep: null,
+        expressions: false,
+        effectRef: null,
+        name: null,
+        params: []
+      }
+    ]);
+    assert.equal(refused.error?.code, "INVALID_VALUE", badHostPath);
+  }
   // Resolved file.fsName outside roots is refused by resolvePresetFile (UNSUPPORTED).
   const escaped = f.apply([
     {
@@ -1196,7 +1204,11 @@ test("generatedPresetFolder resolves per platform and ES3 host accepts macOS pre
   );
   assert.throws(() => generatedPresetFolder({}, "win32"), /LOCALAPPDATA/);
   assert.equal(
-    generatedPresetFolder({}, "darwin", "/Users/you"),
+    generatedPresetFolder(
+      { LOCALAPPDATA: "C:\\Users\\you\\AppData\\Local" },
+      "darwin",
+      "/Users/you"
+    ),
     "/Users/you/Library/Application Support/ae-motion-agent/presets"
   );
   assert.equal(
@@ -1211,7 +1223,8 @@ test("generatedPresetFolder resolves per platform and ES3 host accepts macOS pre
     var macUser = "/Users/test/Documents/Adobe/After Effects 2027/User Presets/glow.ffx";
     var macGen = "/Users/test/Library/Application Support/ae-motion-agent/presets/colorama-0123456789abcdef0123456789.ffx";
     $.os = "Macintosh OS 14.0";
-    $.getenv = function () { return ""; };
+    // Even if LOCALAPPDATA is set, Mac must check $.os before LOCALAPPDATA.
+    $.getenv = function (name) { return name === "LOCALAPPDATA" ? "C:/Users/test/AppData/Local" : ""; };
     Folder.appPackage = {
       fsName: "/Applications/Adobe After Effects 2026/Adobe After Effects 2026.app",
       parent: { fsName: "/Applications/Adobe After Effects 2026" }

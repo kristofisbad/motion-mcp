@@ -100,6 +100,14 @@ test("importFilePath validates absolute local drive paths and extension whitelis
   // Refused paths: UNC, relative, ~, traversal, double slash, control chars, bad extensions, too long
   assert.equal(importFilePath("\\\\server\\share\\a.mp4"), false);
   assert.equal(importFilePath("//server/share/a.mp4"), false);
+  assert.equal(importFilePath("/\\server\\share\\a.mp4"), false);
+  assert.equal(importFilePath("/\\\\?\\C:\\a.mp4"), false);
+  assert.equal(importFilePath("C:\\assets\\%2e%2e\\a.mp4"), false);
+  assert.equal(importFilePath("C:\\assets\\a%2fb.mp4"), false);
+  assert.equal(importFilePath("C:\\assets\\a%5cb.mp4"), false);
+  assert.equal(importFilePath("/tmp/%2e%2e/a.mp4"), false);
+  assert.equal(importFilePath("/tmp/a%2fb.mp4"), false);
+  assert.equal(importFilePath("/tmp/a%5cb.mp4"), false);
   assert.equal(importFilePath("assets\\a.mp4"), false);
   assert.equal(importFilePath("~/a.mp4"), false);
   assert.equal(importFilePath("/tmp/a.mp4"), true);
@@ -470,7 +478,13 @@ test("D34 review: the JSON-schema file pattern accepts any case of whitelisted e
     assert.ok(schemaPattern.test(file), `${file} matches the schema pattern`);
     assert.ok(importFilePath(file), `${file} passes the TS validator`);
   }
-  for (const file of ["C:\\media\\a.jsx", "C:\\media\\a.AEP", "C:\\media\\noext"]) {
+  for (const file of [
+    "C:\\media\\a.jsx",
+    "C:\\media\\a.AEP",
+    "C:\\media\\noext",
+    "/\\server\\share\\a.mp4",
+    "/tmp/%2e%2e/a.mp4"
+  ]) {
     assert.ok(!schemaPattern.test(file), `${file} rejected by the schema pattern`);
     assert.ok(!importFilePath(file), `${file} rejected by the TS validator`);
   }

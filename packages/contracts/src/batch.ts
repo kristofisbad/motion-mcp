@@ -75,7 +75,7 @@ function importFilePathPattern(): string {
     .flat()
     .sort((a, b) => b.length - a.length);
   return (
-    '^(?:[A-Za-z]:\\\\(?:[^<>:"/\\\\|?*\\u0000-\\u001f]+\\\\)*[^<>:"/\\\\|?*\\u0000-\\u001f]+|\\/(?:[^\\/\\u0000-\\u001f]+\\/)*[^\\/\\u0000-\\u001f]+)\\.(?:' +
+    '^(?:[A-Za-z]:\\\\(?:[^<>:"/\\\\|?*%\\u0000-\\u001f]+\\\\)*[^<>:"/\\\\|?*%\\u0000-\\u001f]+|\\/(?:[^\\/\\\\%\\u0000-\\u001f]+\\/)*[^\\/\\\\%\\u0000-\\u001f]+)\\.(?:' +
     all.map(caseInsensitiveExtension).join("|") +
     ")$"
   );
@@ -334,7 +334,7 @@ export const BATCH_CONTRACT = {
   // existence and size.
   imageFile: {
     pattern:
-      '^(?:[A-Za-z]:\\\\(?:[^<>:"/\\\\|?*\\u0000-\\u001f]+\\\\)*[^<>:"/\\\\|?*\\u0000-\\u001f]+|\\/(?:[^\\/\\u0000-\\u001f]+\\/)*[^\\/\\u0000-\\u001f]+)\\.(?:png|jpe?g)$',
+      '^(?:[A-Za-z]:\\\\(?:[^<>:"/\\\\|?*%\\u0000-\\u001f]+\\\\)*[^<>:"/\\\\|?*%\\u0000-\\u001f]+|\\/(?:[^\\/\\\\%\\u0000-\\u001f]+\\/)*[^\\/\\\\%\\u0000-\\u001f]+)\\.(?:png|jpe?g)$',
     maxLength: 260,
     maxBytes: 50 * 1024 * 1024
   },
@@ -2262,8 +2262,8 @@ export function presetFile(value: unknown): value is string {
   if (value.startsWith("/")) {
     return (
       !value.includes("//") &&
-      !/[%\u0000-\u001f]/.test(value) &&
-      !value.split(/[\\/]/).some((part) => part === ".." || part === ".")
+      !/[\\%\u0000-\u001f]/.test(value) &&
+      !value.split("/").some((part) => part === ".." || part === ".")
     );
   }
   return false;

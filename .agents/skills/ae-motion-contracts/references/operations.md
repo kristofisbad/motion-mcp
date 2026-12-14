@@ -1599,7 +1599,7 @@ layers: [{layerId, oldSize, newSize, oldWidth, newWidth}]}`.
 ### Import and assets (D34)
 
 - `importFile {ref, file, as?, sequence?, frameRate?, folder?}` (project-targeted
-  plans only; comp plans refuse `VALIDATION_FAILED`): imports a local Windows
+  plans only; comp plans refuse `VALIDATION_FAILED`): imports a local
   file into the project via `ImportOptions`.
   - `file` must be an absolute local path (`C:\...` or `/...`, no UNC/device paths, no `.`/`..`
     traversal, max 260 chars, max 4 GB) whose extension is in the whitelist

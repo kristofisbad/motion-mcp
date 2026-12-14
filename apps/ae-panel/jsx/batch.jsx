@@ -155,8 +155,8 @@ function validPresetFile(value) {
     return true;
   }
   if (value.charAt(0) === "/") {
-    if (value.indexOf("//") !== -1 || /[%\u0000-\u001f]/.test(value)) return false;
-    parts = value.split(/[\\\/]/);
+    if (value.indexOf("//") !== -1 || /[\\%\u0000-\u001f]/.test(value)) return false;
+    parts = value.split("/");
     for (i = 0; i < parts.length; i += 1) if (parts[i] === ".." || parts[i] === ".") return false;
     return true;
   }
@@ -10175,14 +10175,14 @@ function sealedEffectsMessage() {
 }
 // ---- presets ----
 function generatedPresetBase() {
-  var base = $.getenv("LOCALAPPDATA");
-  if (base) return base;
+  var base;
   if ($.os && $.os.indexOf("Mac") !== -1) {
     if (Folder.userData && Folder.userData.fsName) return Folder.userData.fsName;
     base = $.getenv("HOME");
-    if (base) return base + "/Library/Application Support";
+    return base ? base + "/Library/Application Support" : "";
   }
-  return "";
+  base = $.getenv("LOCALAPPDATA");
+  return base || "";
 }
 function presetRoots() {
   var presets = contract.batch.presets,

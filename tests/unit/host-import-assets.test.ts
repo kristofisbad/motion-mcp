@@ -634,6 +634,14 @@ test("ES3 host importFile accepts macOS POSIX paths and refuses traversal or ~",
     "~/media/clip.mp4",
     "/Users/k/../clip.mp4",
     "//server/clip.mp4",
+    "/\\server\\share\\clip.mp4",
+    "/\\\\?\\C:\\clip.mp4",
+    "C:\\media\\%2e%2e\\clip.mp4",
+    "C:\\media\\a%2fb.mp4",
+    "C:\\media\\a%5cb.mp4",
+    "/Users/k/%2e%2e/clip.mp4",
+    "/Users/k/a%2fb.mp4",
+    "/Users/k/a%5cb.mp4",
     "/Users/k/a.jsx"
   ]) {
     const res = h.applyProject([
