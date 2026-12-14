@@ -1264,7 +1264,8 @@ animator, selector? (default 1), patch}`: `animator` is `{ref}` of an earlier
   `{id}` layer; inspected indices need an inspected layer id (`VALIDATION_FAILED`
   otherwise), refs are plan-wide unique and layer-bound (`VALIDATION_FAILED`).
   A removed or unknown animator refuses `PROPERTY_NOT_FOUND`; a selector index
-  past the animator's selector count refuses `PROPERTY_NOT_FOUND`; `patch` must
+  past the animator's selector count refuses `PROPERTY_NOT_FOUND`; an Expression
+  or Wiggly selector refuses `UNSUPPORTED` (only Range selectors are writable); `patch` must
   be nonempty (`INVALID_VALUE`). Removing shifts later animator indices, simulated
   in plan order like paint additions.
 - `setTextKeys {layer, keys: [{frame, text}]}` replaces every existing Source
@@ -1303,9 +1304,15 @@ selectors: [{index, basedOn, units, shape, start, end, offset}]}` (enums by
   name, `null` when unreadable; `units` is `percentage` or `index` and says
   which Start/End/Offset family is visible; `properties` lists only added
   properties, those with `canSetExpression` true, with `fillColor` as RGB);
-  every non-text layer reports `textAnimators: null`.
+  every non-text layer reports `textAnimators: null`. An Expression or Wiggly
+  selector has no percent Start/End/Offset: all three read
+  `{value: null, keyed: false, expressionEnabled: false}` together, which the
+  completeness check accepts (a rig with one once made a whole comp
+  uneditable); a selector with only some of them absent is malformed.
   The field is required: an older host that omits it fails the inspection
-  completeness check with `PROTOCOL_MISMATCH`. Beyond 16 animators the state is
+  completeness check with `PROTOCOL_MISMATCH`. That refusal names the failing
+  part (`layer <id>: text animators`, `shape contents`, `effects`, `masks`,
+  a property's keys, the parent chain, the comp settings, ...). Beyond 16 animators the state is
   `complete: false` and animator edits refuse `LIMIT_EXCEEDED`.
 - Native facts asserted by `tests/host/TextAnimators-SelfTest.jsx` in real AE
   2026/2027: all matchNames above resolve on a fresh text layer; `addProperty`

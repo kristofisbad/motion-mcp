@@ -10,6 +10,7 @@ import {
   TEXT_DOCUMENT_PATH,
   agentError,
   contextProblem,
+  isRangeSelector,
   findOwnerAction,
   keyedDashes,
   planProblem,
@@ -186,7 +187,7 @@ function maskToken(target: MaskTarget): string {
 interface AnimatorSlot {
   token: string;
   name: string;
-  selectors: { keyed: boolean; expressionEnabled: boolean }[];
+  selectors: { range: boolean; keyed: boolean; expressionEnabled: boolean }[];
 }
 export function animatorSlots(state: TextAnimatorsState | null): Model["animators"] {
   if (state === null) return null;
@@ -195,6 +196,7 @@ export function animatorSlots(state: TextAnimatorsState | null): Model["animator
     token: "i:" + item.index,
     name: item.name,
     selectors: item.selectors.map((selector) => ({
+      range: isRangeSelector(selector),
       keyed: selector.start.keyed || selector.end.keyed || selector.offset.keyed,
       expressionEnabled:
         selector.start.expressionEnabled ||
@@ -2262,7 +2264,7 @@ export function validatePlan(
           slots.push({
             token: op.ref === undefined ? "added" : "r:" + op.ref,
             name: op.name ?? "",
-            selectors: [{ keyed: false, expressionEnabled: false }]
+            selectors: [{ range: true, keyed: false, expressionEnabled: false }]
           });
           continue;
         }
@@ -2281,6 +2283,11 @@ export function validatePlan(
         if (selectorIndex > slot.selectors.length)
           reject("PROPERTY_NOT_FOUND", "The animator has no selector at that index.");
         const selector = slot.selectors[selectorIndex - 1]!;
+        if (!selector.range)
+          reject(
+            "UNSUPPORTED",
+            "Only Range selectors are writable; this selector is an Expression or Wiggly selector."
+          );
         if (selector.expressionEnabled)
           reject("UNSUPPORTED", "Expression-driven selector properties are not writable.");
         for (const field of ["start", "end", "offset"] as const) {
