@@ -113,8 +113,15 @@ install stays a manual step.
   following `PLAN.md` "Reuse from figma-to-ae". Rename namespaces, port, CEP
   bundle ID and ownership tags so both tools install side by side, and note
   the source commit in the commit message. Do not copy Figma-specific packages.
-- Third-party projects (Higgsfield, open-source AE MCP servers) are reference
-  only; never copy their code. Do not edit `figma-to-ae` from this repository's tasks.
+- Open-source code (for example other AE MCP servers) may be copied when its
+  licence allows it (MIT, BSD, Apache-2.0; owner decision 2026-12-14). Check
+  the repository's own LICENSE file first; no licence means no copying. Keep
+  its copyright and licence text in `THIRD_PARTY_NOTICES.md`, name the source
+  repository and commit in the commit message, and adapt the code to this
+  project's invariants (typed operations only, no raw-script tool, ES3 host,
+  one undo group per plan). Never copy closed or unlicensed code, decode or
+  extract installed tools, or bypass a licence. Do not edit `figma-to-ae`
+  from this repository's tasks.
 
 ## Skills
 
