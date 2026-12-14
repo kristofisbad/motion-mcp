@@ -7,6 +7,8 @@ permissions:
 jobs:
   check:
     strategy:
+      # One OS failing (or a macOS runner never arriving) must not cancel the others.
+      fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}

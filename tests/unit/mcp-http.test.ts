@@ -323,8 +323,8 @@ test("works when Request.prototype.body is undefined (Chromium 99) and invalid J
   assert.equal(JSON.parse(status.content[0]!.text).connected, true);
 });
 
-test("stateful sessions: per-session state, max 8 cap, unknown session 404, and idle timeout", async (t) => {
-  const handle = await setup(t, new FakeAe(), { sessionIdleMs: 50 });
+test("stateful sessions: per-session state, max 8 cap, unknown session 404", async (t) => {
+  const handle = await setup(t, new FakeAe());
 
   // Unknown session ID gets 404.
   const unknown = await raw(handle, {
@@ -393,11 +393,16 @@ test("stateful sessions: per-session state, max 8 cap, unknown session 404, and 
   assert.equal(del.status, 200);
   const replacement = await initSession(handle);
   assert.ok(replacement.length > 0);
+});
 
-  // Idle timeout closes sessions after sessionIdleMs.
-  await new Promise((resolve) => setTimeout(resolve, 150));
+// Own handle with a short idle time: a slow CI runner must not expire the
+// sessions the test above still uses between its calls.
+test("stateful sessions: an idle session is closed after sessionIdleMs", async (t) => {
+  const handle = await setup(t, new FakeAe(), { sessionIdleMs: 50 });
+  const session = await initSession(handle);
+  await new Promise((resolve) => setTimeout(resolve, 400));
   const expired = await raw(handle, {
-    headers: authHeaders({ "mcp-session-id": replacement }),
+    headers: authHeaders({ "mcp-session-id": session }),
     body: listToolsBody
   });
   assert.equal(expired.status, 404);
