@@ -1,11 +1,18 @@
 // Startup/reuse pattern adapted from verified figma-to-ae 1e6e178.
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { WebSocket } from "ws";
-import { BRIDGE_PORT, isId, isRecord, isToken, LIMITS } from "@motion-mcp/contracts";
-import { AeBridgeClient, startBridge, type BridgeHandle } from "@motion-mcp/core";
+import { BRIDGE_PORT, MCP_HTTP_PORT, isId, isRecord, isToken, LIMITS } from "@motion-mcp/contracts";
+import {
+  AeBridgeClient,
+  createAuditLog,
+  startBridge,
+  userPaths,
+  type BridgeHandle
+} from "@motion-mcp/core";
+import { startMcpHttp, type McpHttpHandle } from "./mcp-http";
 
 export interface Pairing {
   schemaVersion: 1;
@@ -19,6 +26,17 @@ export interface Startup {
 let owned: BridgeHandle | undefined;
 let ownedToken: string | undefined;
 let starting: Promise<Startup> | undefined;
+// Stage 19: the loopback MCP HTTP endpoint served by the panel itself. Same
+// ownership rules as the bridge: one owner per process; a taken port is
+// reported, never crashed over and never sent the token.
+export interface McpHttpStartup {
+  state: "STARTED" | "OWNED_RUNNING";
+  port: number;
+}
+let ownedHttp: McpHttpHandle | undefined;
+let ownedHttpToken: string | undefined;
+let ownedHttpClient: AeBridgeClient | undefined;
+let startingHttp: Promise<McpHttpStartup> | undefined;
 
 export function readPairing(extensionPath: string): Pairing {
   const raw: unknown = JSON.parse(readFileSync(join(extensionPath, "pairing.json"), "utf8"));
@@ -78,6 +96,53 @@ export async function shutdownOwnedBridge(): Promise<void> {
   owned = undefined;
   ownedToken = undefined;
   if (active?.isListening()) await active.close();
+}
+
+// The MCP HTTP endpoint shares one AeBridgeClient to the panel's own bridge
+// (loopback, pairing token) and one audit log in the per-user data folder.
+export async function ensureMcpHttp(pairing: Pairing): Promise<McpHttpStartup> {
+  if (ownedHttp?.isListening()) {
+    if (ownedHttpToken !== pairing.token)
+      throw new Error("Close the old panel before changing pairing.");
+    return { state: "OWNED_RUNNING", port: ownedHttp.port };
+  }
+  if (startingHttp !== undefined) return startingHttp;
+  const client = new AeBridgeClient({ port: pairing.port, token: pairing.token });
+  const audit = createAuditLog(userPaths().auditDir, randomUUID());
+  const attempt = startMcpHttp({
+    port: MCP_HTTP_PORT,
+    token: pairing.token,
+    host: client,
+    audit: audit.write,
+    panelBuild: () => client.panelBuild
+  })
+    .then((handle) => {
+      ownedHttp = handle;
+      ownedHttpToken = pairing.token;
+      ownedHttpClient = client;
+      return { state: "STARTED" as const, port: handle.port };
+    })
+    .catch((error: unknown) => {
+      if (!isRecord(error) || error.code !== "EADDRINUSE") throw error;
+      // Never send the token to whatever holds the port (it may be another
+      // program waiting for it); a second AE or another app is reported alike.
+      throw new Error("The MCP HTTP port is in use (another After Effects or app).");
+    });
+  startingHttp = attempt;
+  try {
+    return await attempt;
+  } finally {
+    if (startingHttp === attempt) startingHttp = undefined;
+  }
+}
+export async function shutdownMcpHttp(): Promise<void> {
+  const active = ownedHttp;
+  const client = ownedHttpClient;
+  ownedHttp = undefined;
+  ownedHttpToken = undefined;
+  ownedHttpClient = undefined;
+  if (active?.isListening()) await active.close();
+  if (client !== undefined) await client.close();
 }
 
 // Cancel markers (Stage 8b): the host checks for this file between operations.

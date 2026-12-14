@@ -176,8 +176,19 @@ async function connect(): Promise<void> {
     });
     if (probe.status !== "ok") throw new Error(probe.error?.message ?? "AE host is not ready.");
     await bridge.ensureBridge(pairing);
+    // Stage 19: also serve the MCP tools on loopback HTTP. A failure here never
+    // breaks the chat or bridge; the status line says so instead.
+    let mcpHttp = "MCP HTTP not started";
+    try {
+      const http = await bridge.ensureMcpHttp(pairing);
+      mcpHttp = "MCP HTTP http://127.0.0.1:" + http.port + "/mcp";
+    } catch (error) {
+      mcpHttp =
+        "MCP HTTP unavailable (" + (error instanceof Error ? error.message : "unknown") + ")";
+    }
     if (disposed) {
       await bridge.shutdownOwnedBridge();
+      await bridge.shutdownMcpHttp();
       return;
     }
     const sessionId = bridge.instanceId();
@@ -208,7 +219,7 @@ async function connect(): Promise<void> {
         if (message.kind === "registered" && message.replyTo === registrationId) {
           clearTimeout(handshake);
           attempt = 0;
-          status("● Connected · v" + VERSION, "ok", "Build " + BUILD_ID);
+          status("● Connected · v" + VERSION, "ok", "Build " + BUILD_ID + " · " + mcpHttp);
         } else if (message.kind === "request") {
           void dispatch(current, sessionId, message.payload.request);
         } else if (message.kind === "cancel") {
@@ -246,6 +257,7 @@ window.addEventListener("beforeunload", () => {
   if (reconnectTimer !== undefined) clearTimeout(reconnectTimer);
   socket?.terminate();
   void bridge?.shutdownOwnedBridge();
+  void bridge?.shutdownMcpHttp();
 });
 cancelNode?.addEventListener("click", () => {
   if (applying !== undefined) cancelApply(applying);

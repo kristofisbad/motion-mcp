@@ -41,6 +41,7 @@ async function fixture() {
   let serial = 0,
     closed = 0,
     shutdown = 0,
+    shutdownHttp = 0,
     hostCalls = 0;
   let release: (() => void) | undefined;
   const lifecycle = new Map<string, () => void>();
@@ -79,12 +80,18 @@ async function fixture() {
     async ensureBridge() {
       return { state: "STARTED", port: 38422 };
     },
+    async ensureMcpHttp() {
+      return { state: "STARTED", port: 38423 };
+    },
     createSocket() {
       queueMicrotask(() => socket.emit("open"));
       return socket;
     },
     async shutdownOwnedBridge() {
       shutdown++;
+    },
+    async shutdownMcpHttp() {
+      shutdownHttp++;
     },
     requestCancel(requestId: string) {
       cancelled.push(requestId);
@@ -200,17 +207,19 @@ async function fixture() {
     release: () => release?.(),
     calls: () => hostCalls,
     dispose: () => lifecycle.get("beforeunload")?.(),
-    counts: () => ({ closed, shutdown })
+    counts: () => ({ closed, shutdown, shutdownHttp })
   };
 }
 test("actual browser bundle pairs, shows Connected, and shuts down only its owned bridge", async () => {
   const f = await fixture();
   assert.equal(f.status.textContent, "● Connected · v" + VERSION);
   assert.equal(f.status.dataset.kind, "ok");
+  // Stage 19: the connected status detail names the loopback MCP HTTP endpoint.
+  assert.match(f.status.title, /MCP HTTP http:\/\/127\.0\.0\.1:38423\/mcp/);
   assert.equal(f.sent[0]!.kind, "register");
   f.dispose();
   await nextTick();
-  assert.deepEqual(f.counts(), { closed: 1, shutdown: 1 });
+  assert.deepEqual(f.counts(), { closed: 1, shutdown: 1, shutdownHttp: 1 });
 });
 test("panel forwards the actual fixed host call and reports last task", async () => {
   const f = await fixture();

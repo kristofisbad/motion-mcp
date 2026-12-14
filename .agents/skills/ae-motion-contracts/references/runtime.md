@@ -181,6 +181,27 @@ Read the section for the feature you change.
   arguments, status, error code, duration and the result's text size and
   image count (`resultChars`, `images`); `ae_apply_plan` also records its
   result; read results are not logged. Write failures never hide a result.
+- Loopback MCP HTTP endpoint (Stage 19): while the panel is connected it also
+  serves the same tools at `http://127.0.0.1:38423/mcp` (`MCP_HTTP_PORT`), MCP
+  Streamable HTTP, so other apps connect by URL with no stdio server. The
+  panel's bridge module (`apps/ae-panel/src/bridge/mcp-http.ts`, bundled into
+  `bridge/embedded.cjs`) adapts Node `http` to the SDK's
+  `WebStandardStreamableHTTPServerTransport` (CEP Node 17 has no
+  `@hono/node-server`; the web-standard transport uses only Chromium 99
+  Request/Response/ReadableStream APIs). Stateless
+  (`sessionIdGenerator` unset): the SDK requires a fresh transport per
+  request, so each request gets its own `createAeMcpServer` over one shared
+  `AeBridgeClient` to the panel's own bridge plus one audit log in
+  `userPaths().auditDir`; per-session conveniences (`ae_undo_last`'s lastPlan,
+  rendered-frame dedup) are per request. Security on every request: loopback
+  bind only; `Authorization: Bearer <pairing token>` compared with
+  `crypto.timingSafeEqual` (401, no detail, token never in responses or logs);
+  `Host` must be `127.0.0.1:38423`/`localhost:38423` and a present `Origin`
+  must be the matching `http://…` (403); bodies capped at `LIMITS.jsonBytes`
+  (413); only POST/GET/DELETE on `/mcp` (404/405). One owner per process: a
+  taken port (a second AE or another app) is a startup failure that leaves the
+  chat and bridge working, shown in the status line; the token is never sent
+  to whatever holds the port.
 
 ## Editing, explain and comp listing
 
