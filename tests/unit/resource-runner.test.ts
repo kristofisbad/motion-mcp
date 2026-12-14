@@ -55,6 +55,7 @@ const convertShapesReport =
   "PASS CompiledConvertShapes-SelfTest.jsx: 20 passed, 0 failed; AE 27.0\n";
 const shapeGeometryReport =
   "PASS CompiledShapeGeometry-SelfTest.jsx: 40 passed, 0 failed; AE 27.0\n";
+const gradientsReport = "PASS CompiledGradients-SelfTest.jsx: 30 passed, 0 failed; AE 27.0\n";
 const allReports =
   planReport +
   resourceReport +
@@ -89,7 +90,8 @@ const allReports =
   dashKeysReport +
   importReport +
   convertShapesReport +
-  shapeGeometryReport;
+  shapeGeometryReport +
+  gradientsReport;
 for (const [label, output, complete, failed] of [
   ["all complete", allReports, true, false],
   ["only baseline", planReport, false, true],
@@ -203,6 +205,13 @@ for (const [label, output, complete, failed] of [
   [
     "trusted shapeGeometry FAIL",
     allReports.replace("PASS CompiledShapeGeometry", "FAIL CompiledShapeGeometry"),
+    true,
+    true
+  ],
+  ["missing gradients", allReports.replace(gradientsReport, ""), false, true],
+  [
+    "trusted gradients FAIL",
+    allReports.replace("PASS CompiledGradients", "FAIL CompiledGradients"),
     true,
     true
   ],
@@ -373,7 +382,7 @@ for (const [label, output, complete, failed] of [
     assert.equal(released, complete);
     assert.equal(launched, true);
     assert.equal(dispatched.length, 1);
-    assert.equal(dispatched[0]!.filter((arg) => arg.endsWith("-SelfTest.jsx")).length, 34);
+    assert.equal(dispatched[0]!.filter((arg) => arg.endsWith("-SelfTest.jsx")).length, 35);
     assert.deepEqual(JSON.parse(writes.get("/fixture/.local/stage-2/selftest-owner.json")!), owner);
     const review = JSON.parse(writes.get("/fixture/.local/stage-2/native-session.json")!) as {
       knownHostCompletion: boolean;

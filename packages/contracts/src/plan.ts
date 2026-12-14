@@ -5,8 +5,10 @@ import {
   TEXT_JUSTIFICATIONS,
   batchProblem,
   contoursProblem,
+  gradientPatchProblem,
   shapeGeometryPatchProblem,
   shapeModifierParamsProblem,
+  strokeCapJoinMiterProblem,
   maskFieldsValid,
   maskKeyValueValid,
   maskShapeClosed,
@@ -41,6 +43,8 @@ import {
   type StrokeDashes,
   type StrokeLineCap,
   type StrokeLineJoin,
+  type GradientKind,
+  type GradientPatch,
   type LayerStyleName,
   type LayerStyleStrokePosition,
   type LayerStyleParams,
@@ -158,6 +162,16 @@ export interface PlanStrokePatch extends PlanFillPatch {
   miterLimit?: number;
   // null removes every dash/gap/offset property; a pattern replaces the whole set.
   dashes?: StrokeDashes | null;
+}
+export interface PlanGradientColorStop {
+  offset: number;
+  color: string;
+  opacity?: number;
+}
+export interface PlanGradientPatch extends GradientPatch {
+  // D33: accepted by the schema only to refuse UNSUPPORTED (colour stops are
+  // a custom gradient value that scripts cannot set).
+  colors?: PlanGradientColorStop[];
 }
 export interface PlanTrimKey {
   frame: number;
@@ -362,6 +376,16 @@ export type PlanOperation =
   | { op: "setRoundness"; layer: LayerTarget; vector: VectorPath; roundness: number }
   // Stage 17 item 6 (D32): patch or key rect, ellipse, polystar or path geometry.
   | { op: "setShapeGeometry"; layer: LayerTarget; vector: VectorPath; geometry: ShapeGeometryPatch }
+  // Stage 17 item 8 (D33): patch or add shape gradient fills and strokes.
+  | { op: "setGradient"; layer: LayerTarget; vector: VectorPath; gradient: PlanGradientPatch }
+  | {
+      op: "setGradient";
+      layer: LayerTarget;
+      group: VectorPath;
+      index: number;
+      kind: GradientKind;
+      gradient: PlanGradientPatch;
+    }
   | { op: "setTrimPaths"; layer: LayerTarget; vector: VectorPath; trim: PlanTrimPatch }
   | {
       op: "setTrimPaths";
@@ -1447,6 +1471,18 @@ export function planOperations(
     if (op.op === "setRoundness") return { ...op };
     if (op.op === "setShapeGeometry")
       return { op: "setShapeGeometry", layer: op.layer, vector: op.vector, geometry: op.geometry };
+    if (op.op === "setGradient") {
+      const gradient = op.gradient as GradientPatch;
+      return "vector" in op
+        ? { op: "setGradient", layer: op.layer, vector: op.vector, gradient }
+        : {
+            op: op.kind === "fill" ? "addGradientFill" : "addGradientStroke",
+            layer: op.layer,
+            group: op.group,
+            index: op.index,
+            gradient
+          };
+    }
     if (op.op === "setTrimPaths") {
       const trim = op.trim as TrimPatch;
       return "vector" in op
@@ -1767,6 +1803,9 @@ export function planProblem(
         : ["layer", "vector", "stroke"],
       setRoundness: ["layer", "vector", "roundness"],
       setShapeGeometry: ["layer", "vector", "geometry"],
+      setGradient: own(op, "group")
+        ? ["layer", "group", "index", "kind", "gradient"]
+        : ["layer", "vector", "gradient"],
       setTrimPaths: own(op, "group")
         ? ["layer", "group", "index", "trim"]
         : ["layer", "vector", "trim"],
@@ -2171,43 +2210,9 @@ export function planProblem(
     }
     if (op.op === "setStroke" && record(op.stroke)) {
       const stroke = op.stroke;
-      if (
-        own(stroke, "lineCap") &&
-        !(typeof stroke.lineCap === "string" && own(BATCH_CONTRACT.strokeLineCaps, stroke.lineCap))
-      )
-        return issue(
-          "INVALID_VALUE",
-          'setStroke lineCap must be "butt", "round" or "projecting".',
-          index
-        );
-      if (
-        own(stroke, "lineJoin") &&
-        !(
-          typeof stroke.lineJoin === "string" &&
-          own(BATCH_CONTRACT.strokeLineJoins, stroke.lineJoin)
-        )
-      )
-        return issue(
-          "INVALID_VALUE",
-          'setStroke lineJoin must be "miter", "round" or "bevel".',
-          index
-        );
-      if (
-        own(stroke, "miterLimit") &&
-        !(
-          typeof stroke.miterLimit === "number" &&
-          Number.isFinite(stroke.miterLimit) &&
-          stroke.miterLimit >= 1 &&
-          stroke.miterLimit <= BATCH_CONTRACT.strokeMiterLimit
-        )
-      )
-        return issue(
-          "INVALID_VALUE",
-          "setStroke miterLimit must be a number 1-" + BATCH_CONTRACT.strokeMiterLimit + ".",
-          index
-        );
-      if (own(stroke, "miterLimit") && own(stroke, "lineJoin") && stroke.lineJoin !== "miter")
-        return issue("INVALID_VALUE", "setStroke miterLimit needs lineJoin miter.", index);
+      // The shared check speaks batch language; plans keep their own hint.
+      const capJoinIssue = strokeCapJoinMiterProblem(stroke, "setStroke", index);
+      if (capJoinIssue) return issue(capJoinIssue.code, capJoinIssue.message, index);
       if (own(stroke, "dashes")) {
         const dashProblem = strokeDashesProblem(stroke.dashes);
         if (dashProblem) return issue("INVALID_VALUE", dashProblem, index);
@@ -2228,6 +2233,17 @@ export function planProblem(
     if (op.op === "setShapeGeometry") {
       const geomIssue = shapeGeometryPatchProblem(op.geometry, index);
       if (geomIssue) return geomIssue;
+    }
+    if (op.op === "setGradient") {
+      const isAdd = own(op, "group");
+      if (isAdd && op.kind !== "fill" && op.kind !== "stroke")
+        return issue("INVALID_VALUE", 'setGradient kind must be "fill" or "stroke".', index);
+      const gradIssue = gradientPatchProblem(
+        op.gradient,
+        isAdd ? (op.kind as GradientKind) : undefined,
+        index
+      );
+      if (gradIssue) return gradIssue;
     }
     if (op.op === "setTrimPaths") {
       if (
@@ -4560,6 +4576,20 @@ const operationSchemas = [
     geometry: { type: "object", minProperties: 1, additionalProperties: true }
   }),
   objectSchema({
+    op: { const: "setGradient" },
+    layer: targetSchema,
+    vector: vectorPathSchema,
+    gradient: { type: "object", minProperties: 1, additionalProperties: true }
+  }),
+  objectSchema({
+    op: { const: "setGradient" },
+    layer: targetSchema,
+    group: groupPathSchema,
+    index: { type: "integer", minimum: 1, maximum: BATCH_CONTRACT.limits.vectorItems },
+    kind: { type: "string", enum: ["fill", "stroke"] },
+    gradient: { type: "object", minProperties: 1, additionalProperties: true }
+  }),
+  objectSchema({
     op: { const: "stagger" },
     layers: {
       type: "array",
@@ -4683,6 +4713,7 @@ export const DETAIL_OPERATIONS = [
   "replaceSource",
   "replaceFootage",
   "convertToShapes",
-  "setShapeGeometry"
+  "setShapeGeometry",
+  "setGradient"
 ] as const;
 export type DetailOperation = (typeof DETAIL_OPERATIONS)[number];

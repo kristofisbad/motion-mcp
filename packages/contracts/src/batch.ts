@@ -489,7 +489,44 @@ export const BATCH_CONTRACT = {
     strokeLineJoin: "ADBE Vector Stroke Line Join",
     strokeMiterLimit: "ADBE Vector Stroke Miter Limit",
     gradientFill: "ADBE Vector Graphic - G-Fill",
-    gradientStroke: "ADBE Vector Graphic - G-Stroke"
+    gradientStroke: "ADBE Vector Graphic - G-Stroke",
+    // Stage 17 item 8 (D33): gradient fill/stroke child matchNames (asserted in Gradients-SelfTest).
+    gradientType: "ADBE Vector Grad Type",
+    gradientStart: "ADBE Vector Grad Start Pt",
+    gradientEnd: "ADBE Vector Grad End Pt",
+    gradientHighlightLength: "ADBE Vector Grad HiLite Length",
+    gradientHighlightAngle: "ADBE Vector Grad HiLite Angle",
+    gradientColors: "ADBE Vector Grad Colors"
+  },
+  // Stage 17 item 8 (D33): native gradient type enum numbers (1 = linear, 2 = radial).
+  gradientTypes: { linear: 1, radial: 2 },
+  gradient: {
+    highlightLengthMin: -100,
+    highlightLengthMax: 100,
+    highlightAngleBound: 360000,
+    fillFields: ["type", "start", "end", "highlightLength", "highlightAngle", "opacity"] as const,
+    strokeFields: [
+      "type",
+      "start",
+      "end",
+      "highlightLength",
+      "highlightAngle",
+      "opacity",
+      "width",
+      "lineCap",
+      "lineJoin",
+      "miterLimit"
+    ] as const,
+    strokeOnlyFields: ["width", "lineCap", "lineJoin", "miterLimit"] as const,
+    keyableFields: [
+      "start",
+      "end",
+      "highlightLength",
+      "highlightAngle",
+      "opacity",
+      "width"
+    ] as const,
+    pairFields: ["start", "end"] as const
   },
   // Dashes are a replaceable set: the group is emptied, then pairs are added in
   // order (Dash 1, Gap 1, Dash 2, ...) and Offset last when requested.
@@ -1120,7 +1157,21 @@ export const BATCH_CONTRACT = {
     // (optional) names the created shape layer for later operations.
     convertToShapes: { layer: "layer", ref: "optionalRef" },
     // Stage 17 item 6 (D32): patch/key rect, ellipse, polystar or path geometry.
-    setShapeGeometry: { layer: "layer", vector: "vectorPath", geometry: "shapeGeometryPatch" }
+    setShapeGeometry: { layer: "layer", vector: "vectorPath", geometry: "shapeGeometryPatch" },
+    // Stage 17 item 8 (D33): patch or add shape gradient fills and strokes.
+    setGradient: { layer: "layer", vector: "vectorPath", gradient: "gradientPatch" },
+    addGradientFill: {
+      layer: "layer",
+      group: "groupPath",
+      index: "index",
+      gradient: "gradientPatch"
+    },
+    addGradientStroke: {
+      layer: "layer",
+      group: "groupPath",
+      index: "index",
+      gradient: "gradientPatch"
+    }
   },
   projectOperations: [
     "createComp",
@@ -1224,7 +1275,11 @@ export const BATCH_CONTRACT = {
     // layer retimed earlier in the same batch cannot be converted.
     "convertToShapes",
     // Keyed shape geometry replaces keys, like keyed paint or trim (D32).
-    "setShapeGeometry"
+    "setShapeGeometry",
+    // Keyed gradient properties replace keys, like keyed paint or trim (D33).
+    "setGradient",
+    "addGradientFill",
+    "addGradientStroke"
   ],
   timeFactor: { min: 0.01, max: 100 },
   // Marker operations: markers per operation, comment length, AE label colours
@@ -1776,6 +1831,21 @@ export type BatchOperation =
     }
   | { op: "setRoundness"; layer: LayerTarget; vector: VectorPath; roundness: number }
   | { op: "setShapeGeometry"; layer: LayerTarget; vector: VectorPath; geometry: ShapeGeometryPatch }
+  | { op: "setGradient"; layer: LayerTarget; vector: VectorPath; gradient: GradientPatch }
+  | {
+      op: "addGradientFill";
+      layer: LayerTarget;
+      group: VectorPath;
+      index: number;
+      gradient: GradientPatch;
+    }
+  | {
+      op: "addGradientStroke";
+      layer: LayerTarget;
+      group: VectorPath;
+      index: number;
+      gradient: GradientPatch;
+    }
   | { op: "setTrimPaths"; layer: LayerTarget; vector: VectorPath; trim: TrimPatch }
   | { op: "addTrimPaths"; layer: LayerTarget; group: VectorPath; index: number; trim: TrimPatch }
   // Stage 17 item 7 (D29): one shape path modifier, appended at the end of the
@@ -2053,6 +2123,31 @@ export interface LayerSwitchesPatch {
 }
 export type StrokeLineCap = keyof typeof BATCH_CONTRACT.strokeLineCaps;
 export type StrokeLineJoin = keyof typeof BATCH_CONTRACT.strokeLineJoins;
+export type GradientType = keyof typeof BATCH_CONTRACT.gradientTypes;
+export type GradientKind = "fill" | "stroke";
+export type GradientKeyEase = "linear" | "hold" | "ease" | "easeIn" | "easeOut";
+export interface GradientNumberKey {
+  frame: number;
+  value: number;
+  ease: GradientKeyEase;
+}
+export interface GradientPairKey {
+  frame: number;
+  value: Pair;
+  ease: GradientKeyEase;
+}
+export interface GradientPatch {
+  type?: GradientType;
+  start?: Pair | GradientPairKey[];
+  end?: Pair | GradientPairKey[];
+  highlightLength?: number | GradientNumberKey[];
+  highlightAngle?: number | GradientNumberKey[];
+  opacity?: number | GradientNumberKey[];
+  width?: number | GradientNumberKey[];
+  lineCap?: StrokeLineCap;
+  lineJoin?: StrokeLineJoin;
+  miterLimit?: number;
+}
 export type LayerStyleName = keyof typeof BATCH_CONTRACT.layerStyles.writable;
 export type LayerStyleStrokePosition = keyof typeof BATCH_CONTRACT.layerStyles.strokePositions;
 export interface LayerStyleParams {
@@ -2241,6 +2336,8 @@ function field(value: unknown, kind: string): boolean {
     case "fillRule":
       return typeof value === "string" && own(BATCH_CONTRACT.fillRules, value);
     case "shapeGeometryPatch":
+      return record(value) && Object.keys(value).length > 0;
+    case "gradientPatch":
       return record(value) && Object.keys(value).length > 0;
     case "geometry":
       return (
@@ -3230,6 +3327,41 @@ export function keyedDashes(dashes: StrokeDashes | null | undefined): boolean {
   if (Array.isArray(dashes.offset)) return true;
   return dashes.pattern.some((pair) => Array.isArray(pair.dash) || Array.isArray(pair.gap));
 }
+// Shared stroke cap/join/miter validator reused by setStroke and setGradient (D20, D33).
+export function strokeCapJoinMiterProblem(
+  value: Record<string, unknown>,
+  opName: string,
+  index?: number
+): AgentError | undefined {
+  if (
+    own(value, "lineCap") &&
+    !(typeof value.lineCap === "string" && own(BATCH_CONTRACT.strokeLineCaps, value.lineCap))
+  )
+    return problem(
+      "INVALID_VALUE",
+      opName + ' lineCap must be "butt", "round" or "projecting".',
+      index
+    );
+  if (
+    own(value, "lineJoin") &&
+    !(typeof value.lineJoin === "string" && own(BATCH_CONTRACT.strokeLineJoins, value.lineJoin))
+  )
+    return problem(
+      "INVALID_VALUE",
+      opName + ' lineJoin must be "miter", "round" or "bevel".',
+      index
+    );
+  if (own(value, "miterLimit") && !number(value.miterLimit, 1, BATCH_CONTRACT.strokeMiterLimit))
+    return problem(
+      "INVALID_VALUE",
+      opName + " miterLimit must be a number 1-" + BATCH_CONTRACT.strokeMiterLimit + ".",
+      index
+    );
+  // AE hides and resets Miter Limit under non-miter joins, so pairing them is invalid.
+  if (own(value, "miterLimit") && own(value, "lineJoin") && value.lineJoin !== "miter")
+    return problem("INVALID_VALUE", opName + " miterLimit needs lineJoin miter.", index);
+  return undefined;
+}
 function paint(value: unknown, kind: string): boolean {
   const stroke = kind === "strokePatch" || kind === "strokeStyle";
   const isPatch = kind === "fillPatch" || kind === "strokePatch";
@@ -3253,21 +3385,13 @@ function paint(value: unknown, kind: string): boolean {
   )
     return false;
   if (isPatch && own(value, "color") && own(value, "colorKeys")) return false;
-  // AE hides and resets Miter Limit under non-miter joins, so pairing them is invalid.
-  if (stroke && own(value, "miterLimit") && own(value, "lineJoin") && value.lineJoin !== "miter")
-    return false;
+  if (stroke && strokeCapJoinMiterProblem(value, "setStroke") !== undefined) return false;
   return (
     Object.keys(value).every((key) => names.includes(key)) &&
     (!own(value, "color") || vector(value.color, 3, 0, 1)) &&
     (!own(value, "colorKeys") || namedKeys(value.colorKeys, (v) => vector(v, 3, 0, 1))) &&
     (!own(value, "opacity") || number(value.opacity, 0, 100)) &&
     (!own(value, "width") || number(value.width, 0, BATCH_CONTRACT.strokeWidth)) &&
-    (!own(value, "lineCap") ||
-      (typeof value.lineCap === "string" && own(BATCH_CONTRACT.strokeLineCaps, value.lineCap))) &&
-    (!own(value, "lineJoin") ||
-      (typeof value.lineJoin === "string" &&
-        own(BATCH_CONTRACT.strokeLineJoins, value.lineJoin))) &&
-    (!own(value, "miterLimit") || number(value.miterLimit, 1, BATCH_CONTRACT.strokeMiterLimit)) &&
     (!own(value, "dashes") || strokeDashesValue(value.dashes))
   );
 }
@@ -3604,6 +3728,14 @@ export function batchProblem(
     if (op.op === "setShapeGeometry") {
       const geomIssue = shapeGeometryPatchProblem(op.geometry, index);
       if (geomIssue) return geomIssue;
+    }
+    if (op.op === "setGradient" || op.op === "addGradientFill" || op.op === "addGradientStroke") {
+      const gradIssue = gradientPatchProblem(
+        op.gradient,
+        op.op === "addGradientFill" ? "fill" : op.op === "addGradientStroke" ? "stroke" : undefined,
+        index
+      );
+      if (gradIssue) return gradIssue;
     }
     if (op.op === "precompose" && own(op, "moveAttributes") && !field(op.moveAttributes, "boolean"))
       return problem("INVALID_VALUE", "Invalid moveAttributes for precompose.", index);
@@ -4179,7 +4311,10 @@ export function batchProblem(
           "setAutoOrient",
           "setTimeRemap",
           "freezeFrame",
-          "setTimeStretch"
+          "setTimeStretch",
+          "setGradient",
+          "addGradientFill",
+          "addGradientStroke"
         ].includes(op.op)
       )
         continue;
@@ -4697,6 +4832,11 @@ function keyRetimeConflict(operations: BatchOperation[]): AgentError | undefined
     )
       continue;
     if (op.op === "setShapeGeometry" && !isShapeGeometryKeyed(op.geometry)) continue;
+    if (
+      (op.op === "setGradient" || op.op === "addGradientFill" || op.op === "addGradientStroke") &&
+      !isGradientPatchKeyed(op.gradient)
+    )
+      continue;
     if ((op.op === "copyAnimation" || op.op === "copyEffects") && !Array.isArray(op.to))
       return problem(
         "VALIDATION_FAILED",
@@ -4863,5 +5003,112 @@ export function shapeGeometryPatchProblem(value: unknown, index?: number): Agent
       "setShapeGeometry star innerRadius cannot exceed outerRadius.",
       index
     );
+  return undefined;
+}
+// Stage 17 item 8 (D33): gradient fill/stroke patch validation (reuses strokeCapJoinMiterProblem).
+export function isGradientPatchKeyed(patch: GradientPatch): boolean {
+  for (const [key, value] of Object.entries(patch)) {
+    if (!Array.isArray(value)) continue;
+    if (key === "start" || key === "end") {
+      if (value.length > 0 && typeof value[0] === "object" && value[0] !== null) return true;
+    } else return true;
+  }
+  return false;
+}
+function gradientValueValid(key: string, value: unknown): boolean {
+  const G = BATCH_CONTRACT.gradient;
+  switch (key) {
+    case "start":
+    case "end":
+      return vector(
+        value,
+        2,
+        -BATCH_CONTRACT.geometryCoordinate,
+        BATCH_CONTRACT.geometryCoordinate
+      );
+    case "highlightLength":
+      return number(value, G.highlightLengthMin, G.highlightLengthMax);
+    case "highlightAngle":
+      return number(value, -G.highlightAngleBound, G.highlightAngleBound);
+    case "opacity":
+      return number(value, 0, 100);
+    case "width":
+      return number(value, 0, BATCH_CONTRACT.strokeWidth);
+    default:
+      return false;
+  }
+}
+export const GRADIENT_COLORS_UNSUPPORTED_HINT =
+  "Use a Gradient Ramp effect (ADBE Ramp) for two-colour gradients, or let the user set the gradient colours in After Effects.";
+export function gradientPatchProblem(
+  value: unknown,
+  kind?: GradientKind,
+  index?: number
+): AgentError | undefined {
+  const G = BATCH_CONTRACT.gradient;
+  if (record(value) && own(value, "colors"))
+    return {
+      ...problem(
+        "UNSUPPORTED",
+        "Shape gradient colour stops (colors) are a custom gradient value that scripts cannot set.",
+        index
+      ),
+      hint: GRADIENT_COLORS_UNSUPPORTED_HINT
+    };
+  if (!record(value) || Object.keys(value).length === 0)
+    return problem("INVALID_VALUE", "setGradient gradient must be a nonempty patch.", index);
+  const allowed = (kind === "fill" ? G.fillFields : G.strokeFields) as readonly string[];
+  for (const [key, raw] of Object.entries(value)) {
+    if (!allowed.includes(key)) {
+      if (kind === "fill" && (G.strokeOnlyFields as readonly string[]).includes(key))
+        return problem(
+          "INVALID_VALUE",
+          "Stroke field '" + key + "' does not apply to a gradient fill.",
+          index
+        );
+      return problem("INVALID_VALUE", "Unknown setGradient field '" + key + "'.", index);
+    }
+    if (key === "lineCap" || key === "lineJoin" || key === "miterLimit") continue;
+    if (key === "type") {
+      if (!(typeof raw === "string" && own(BATCH_CONTRACT.gradientTypes, raw)))
+        return problem("INVALID_VALUE", 'setGradient type must be "linear" or "radial".', index);
+      continue;
+    }
+    const isPairField = (G.pairFields as readonly string[]).includes(key);
+    const isKeysArray =
+      Array.isArray(raw) && (!isPairField || raw.length === 0 || typeof raw[0] !== "number");
+    if (!isKeysArray) {
+      if (!gradientValueValid(key, raw))
+        return problem("INVALID_VALUE", "Invalid " + key + " for setGradient.", index);
+      continue;
+    }
+    if (raw.length < 1 || raw.length > BATCH_CONTRACT.limits.keys)
+      return problem(
+        "INVALID_VALUE",
+        "setGradient " + key + " keys must contain 1-" + BATCH_CONTRACT.limits.keys + " keys.",
+        index
+      );
+    let prevFrame = -1;
+    for (let i = 0; i < raw.length; i += 1) {
+      const entry = raw[i];
+      if (
+        !record(entry) ||
+        !exact(entry, ["frame", "value", "ease"]) ||
+        !integer(entry.frame, 0) ||
+        entry.frame <= prevFrame ||
+        typeof entry.ease !== "string" ||
+        !SHAPE_GEOMETRY_EASES.includes(entry.ease) ||
+        !gradientValueValid(key, entry.value)
+      )
+        return problem(
+          "INVALID_VALUE",
+          "Invalid key " + i + " for setGradient " + key + ".",
+          index
+        );
+      prevFrame = entry.frame;
+    }
+  }
+  const strokeIssue = strokeCapJoinMiterProblem(value, "setGradient", index);
+  if (strokeIssue) return strokeIssue;
   return undefined;
 }

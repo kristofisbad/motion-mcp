@@ -63,7 +63,16 @@ function userVectors(): VectorItemState[] {
     { path: [1, 3], matchName: S.fill, color: paint([0, 0, 1]), opacity: paint(100) },
     { path: [1, 4], matchName: S.group },
     { path: [1, 4, 1], matchName: S.fill, color: paint([0, 1, 0]), opacity: paint(50) },
-    { path: [2], matchName: S.gradientFill },
+    {
+      path: [2],
+      matchName: S.gradientFill,
+      type: { value: "linear" as const, keyed: false, expressionEnabled: false },
+      start: paint([0, 0]),
+      end: paint([100, 0]),
+      highlightLength: { value: 0, keyed: false, expressionEnabled: false },
+      highlightAngle: { value: 0, keyed: false, expressionEnabled: false },
+      opacity: paint(100)
+    },
     { path: [3], matchName: S.fill, color: paint([1, 0, 0], true), opacity: paint(100) },
     {
       path: [4],
@@ -2027,4 +2036,36 @@ test("ES3 paint write failure reports an indexed partial change in one closed gr
   assert.equal(result.error?.partialChanges, true);
   assert.equal((result.data as { completedOperations: number }).completedOperations, 1);
   assert.equal(f.evaluate<number>("groupDepth"), 0);
+});
+
+// D33 review: the plan validator models a same-plan added paint item with
+// ONE flag object shared by its fields, exactly like the host's
+// paintVectorNode, so a static write after keys on that item refuses in the
+// validator, not later in AE. Shared stroke checks keep the plan's hint.
+test("same-plan added paint shares keyed flags with the host model; setStroke hints stay plan-level", () => {
+  const context = shapeContext(),
+    plan = editPlan(context, [
+      { op: "setFill", layer: user, group: [], index: 1, fill: { color: "#0000FF" } },
+      {
+        op: "setFill",
+        layer: user,
+        vector: [1],
+        fill: {
+          colorKeys: [
+            { frame: 0, value: "#000000", ease: "linear" },
+            { frame: 10, value: "#FFFFFF", ease: "linear" }
+          ]
+        }
+      },
+      { op: "setFill", layer: user, vector: [1], fill: { opacity: 50 } }
+    ]);
+  assert.equal(validatePlan(plan, context)?.code, "INVALID_VALUE");
+  const issue = planProblem({
+    ...editPlan(planContext()),
+    operations: [
+      { op: "setStroke", layer: { id: 431 }, vector: [1], stroke: { lineCap: "square" } }
+    ]
+  } as never);
+  assert.equal(issue?.code, "INVALID_VALUE");
+  assert.match(issue!.hint, /plan/);
 });

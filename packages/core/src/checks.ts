@@ -53,7 +53,11 @@ const VISUAL = new Set<string>([
   // D35: convertToShapes creates a visible shape layer from the source.
   "convertToShapes",
   // D32: shape geometry changes or morphs what the layer draws.
-  "setShapeGeometry"
+  "setShapeGeometry",
+  // D33: shape gradient fills and strokes change what the layer draws.
+  "setGradient",
+  "addGradientFill",
+  "addGradientStroke"
 ]);
 // Evenly samples sorted distinct frames down to the render/check frame limit.
 export function sampleFrames(frames: Iterable<number>): number[] {
@@ -173,6 +177,14 @@ export function checkFrames(
       for (const val of Object.values(op.geometry))
         if (Array.isArray(val) && val.length > 0 && typeof val[0] === "object" && val[0] !== null)
           for (const key of val as { frame: number }[]) frames.push(key.frame);
+    if (op.op === "setGradient" || op.op === "addGradientFill" || op.op === "addGradientStroke")
+      for (const [key, val] of Object.entries(op.gradient))
+        if (
+          Array.isArray(val) &&
+          ((key !== "start" && key !== "end") ||
+            (val.length > 0 && typeof val[0] === "object" && val[0] !== null))
+        )
+          for (const entry of val as { frame: number }[]) frames.push(entry.frame);
     if (op.op === "setTiming")
       for (const frame of [op.timing.startFrame, op.timing.inFrame])
         if (frame !== undefined) frames.push(frame);

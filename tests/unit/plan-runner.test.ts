@@ -160,6 +160,10 @@ test("fixture preparation uses the real compiler and writes only ignored trusted
       "tests/host/ShapeGeometry-SelfTest.jsx",
       resolve(directory, "tests/host/ShapeGeometry-SelfTest.jsx")
     );
+    await cp(
+      "tests/host/Gradients-SelfTest.jsx",
+      resolve(directory, "tests/host/Gradients-SelfTest.jsx")
+    );
     await mkdir(resolve(directory, "dist/ae-panel/jsx"), { recursive: true });
     await writeFile(resolve(directory, "dist/ae-panel/jsx/host.jsx"), hostSource());
     await build({
@@ -405,6 +409,14 @@ test("fixture preparation uses the real compiler and writes only ignored trusted
     assert.ok(!shapeGeometry.includes("/* @SHAPE_GEOMETRY_PLANS@ */ []"));
     assert.match(shapeGeometry, /"name":"starAndContours"/);
     assert.match(shapeGeometry, /"op":"setShapeGeometry"/);
+    const gradients = await readFile(
+      resolve(directory, ".local/stage-2/CompiledGradients-SelfTest.jsx"),
+      "utf8"
+    );
+    assert.ok(!gradients.includes("/* @GRADIENT_PLANS@ */ []"));
+    assert.match(gradients, /"name":"gradientFillAndStroke"/);
+    assert.match(gradients, /"op":"addGradientFill"/);
+    assert.match(gradients, /"op":"addGradientStroke"/);
     const projectHousekeeping = await readFile(
       resolve(directory, ".local/stage-2/CompiledProjectHousekeeping-SelfTest.jsx"),
       "utf8"

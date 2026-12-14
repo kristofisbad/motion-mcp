@@ -1949,3 +1949,90 @@ export function shapeGeometryPlans(context: PlanContext): Record<string, EditPla
     ])
   };
 }
+// Stage 17 item 8 (D33): gradient fill and stroke additions, same-plan follow-up
+// patches, radial highlight, stroke cap/join/miter and keyed gradient properties.
+export function gradientPlans(context: PlanContext): Record<string, EditPlan> {
+  const plan = (intent: string, operations: EditPlan["operations"]): EditPlan => ({
+    schemaVersion: 1,
+    target: { compId: context.comp.id, expectRevision: context.revision },
+    intent,
+    assumptions: ["Using inspected scratch comp"],
+    operations
+  });
+  return {
+    gradientFillAndStroke: plan("Add and edit gradient fill and stroke with keys", [
+      {
+        op: "createShape",
+        ref: "gFillShape",
+        name: "Gradient Fill Shape",
+        shape: "rect",
+        size: [320, 200],
+        fill: "#112233",
+        position: [640, 540]
+      },
+      {
+        op: "setGradient",
+        layer: { ref: "gFillShape" },
+        group: [1],
+        index: 2,
+        kind: "fill",
+        gradient: {
+          type: "linear",
+          start: [-120, 0],
+          end: [120, 0],
+          opacity: 85
+        }
+      },
+      {
+        op: "setGradient",
+        layer: { ref: "gFillShape" },
+        vector: [1, 2],
+        gradient: {
+          type: "radial",
+          highlightLength: 45,
+          highlightAngle: 30,
+          start: [
+            { frame: 0, value: [-100, -20], ease: "linear" },
+            { frame: 15, value: [60, 40], ease: "easeOut" }
+          ],
+          end: [
+            { frame: 0, value: [100, 20], ease: "easeIn" },
+            { frame: 15, value: [180, -40], ease: "ease" }
+          ]
+        }
+      },
+      {
+        op: "createShape",
+        ref: "gStrokeShape",
+        name: "Gradient Stroke Shape",
+        shape: "ellipse",
+        size: [280, 280],
+        fill: "#223344",
+        position: [1280, 540]
+      },
+      {
+        op: "setGradient",
+        layer: { ref: "gStrokeShape" },
+        group: [1],
+        index: 2,
+        kind: "stroke",
+        gradient: {
+          type: "linear",
+          start: [0, -140],
+          end: [0, 140],
+          opacity: [
+            { frame: 0, value: 40, ease: "linear" },
+            { frame: 15, value: 100, ease: "easeOut" }
+          ],
+          width: [
+            { frame: 0, value: 8, ease: "easeIn" },
+            { frame: 15, value: 24, ease: "ease" }
+          ],
+          lineCap: "round",
+          lineJoin: "miter",
+          miterLimit: 12
+        }
+      }
+    ])
+  };
+}

@@ -836,7 +836,12 @@ test("schema exposes only current operations and shares alias/ease/budget data",
     // macros exist only in plans and expand into ordinary batch operations.
     [
       ...Object.keys(BATCH_CONTRACT.operations).filter(
-        (op) => op !== "addFill" && op !== "addStroke" && op !== "addTrimPaths"
+        (op) =>
+          op !== "addFill" &&
+          op !== "addStroke" &&
+          op !== "addTrimPaths" &&
+          op !== "addGradientFill" &&
+          op !== "addGradientStroke"
       ),
       ...MACRO_OPERATIONS
     ]

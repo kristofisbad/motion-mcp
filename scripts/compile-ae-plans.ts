@@ -22,6 +22,7 @@ import {
   compSettingsPlans,
   shapeModifierPlans,
   shapeGeometryPlans,
+  gradientPlans,
   textAnimatorPlans,
   timeOpsPlans,
   shapeTextPlans,
@@ -1227,6 +1228,19 @@ if (shapeGeometrySource.split(shapeGeometryMarker).length !== 2)
 writeFileSync(
   ".local/stage-2/CompiledShapeGeometry-SelfTest.jsx",
   shapeGeometrySource.replace(shapeGeometryMarker, () => JSON.stringify(shapeGeometryFixtures)),
+  "utf8"
+);
+const gradientFixtures = Object.entries(gradientPlans(context)).map(([name, plan]) => ({
+  name,
+  batch: compilePlan(plan, context).batch
+}));
+const gradientSource = readFileSync("tests/host/Gradients-SelfTest.jsx", "utf8"),
+  gradientMarker = "/* @GRADIENT_PLANS@ */ []";
+if (gradientSource.split(gradientMarker).length !== 2)
+  throw new Error("Expected one Gradients fixture marker.");
+writeFileSync(
+  ".local/stage-2/CompiledGradients-SelfTest.jsx",
+  gradientSource.replace(gradientMarker, () => JSON.stringify(gradientFixtures)),
   "utf8"
 );
 process.stdout.write(

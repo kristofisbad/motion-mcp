@@ -502,6 +502,7 @@ function batchField(value, type) {
     return boundedNumber(value, -contract.batch.shapeAngle, contract.batch.shapeAngle);
   if (type === "fillRule") return typeof value === "string" && own(contract.batch.fillRules, value);
   if (type === "shapeGeometryPatch") return record(value) && objectHasAnyKey(value);
+  if (type === "gradientPatch") return record(value) && objectHasAnyKey(value);
   if (type === "geometry") return validShapeGeometry(value);
   if (type === "style") return validTextStyle(value, true);
   if (type === "roundness") return boundedNumber(value, 0, contract.batch.geometryCoordinate);
@@ -1755,11 +1756,24 @@ function dashSetKeys(dashes) {
   if (dashes.offset instanceof Array) keys = keys.concat(dashes.offset);
   return keys;
 }
+// Shared stroke cap/join/miter validator reused by setStroke and setGradient (D20, D33).
+function validStrokeCapJoinMiter(value) {
+  var caps = contract.batch.strokeLineCaps,
+    joins = contract.batch.strokeLineJoins;
+  // AE keeps a miter limit only under a Miter join.
+  if (own(value, "miterLimit") && own(value, "lineJoin") && value.lineJoin !== "miter")
+    return false;
+  return (
+    (!own(value, "lineCap") || (typeof value.lineCap === "string" && own(caps, value.lineCap))) &&
+    (!own(value, "lineJoin") ||
+      (typeof value.lineJoin === "string" && own(joins, value.lineJoin))) &&
+    (!own(value, "miterLimit") ||
+      boundedNumber(value.miterLimit, 1, contract.batch.strokeMiterLimit))
+  );
+}
 function validPaint(value, type) {
   var isStroke = type === "strokePatch" || type === "strokeStyle",
     isPatch = type === "fillPatch" || type === "strokePatch",
-    caps = contract.batch.strokeLineCaps,
-    joins = contract.batch.strokeLineJoins,
     names = ["color", "opacity"],
     required = ["color", "opacity"],
     key,
@@ -1788,19 +1802,12 @@ function validPaint(value, type) {
     for (i = 0; i < required.length; i += 1) if (!own(value, required[i])) return false;
   } else if (count === 0) return false;
   if (isPatch && own(value, "color") && own(value, "colorKeys")) return false;
-  // AE keeps a miter limit only under a Miter join.
-  if (own(value, "miterLimit") && own(value, "lineJoin") && value.lineJoin !== "miter")
-    return false;
+  if (isStroke && !validStrokeCapJoinMiter(value)) return false;
   return (
     (!own(value, "color") || vectorMatches(value.color, 3, 0, 1)) &&
     (!own(value, "colorKeys") || validNamedKeys(value.colorKeys, validRgb)) &&
     (!own(value, "opacity") || boundedNumber(value.opacity, 0, 100)) &&
     (!own(value, "width") || boundedNumber(value.width, 0, contract.batch.strokeWidth)) &&
-    (!own(value, "lineCap") || (typeof value.lineCap === "string" && own(caps, value.lineCap))) &&
-    (!own(value, "lineJoin") ||
-      (typeof value.lineJoin === "string" && own(joins, value.lineJoin))) &&
-    (!own(value, "miterLimit") ||
-      boundedNumber(value.miterLimit, 1, contract.batch.strokeMiterLimit)) &&
     (!own(value, "dashes") || validStrokeDashes(value.dashes))
   );
 }
@@ -2430,6 +2437,8 @@ function validateBatch(batch) {
         batchFail("INVALID_VALUE", "Invalid fillRule for createShape.", i);
     }
     if (op.op === "setShapeGeometry") validateShapeGeometryPatch(op.geometry, i);
+    if (op.op === "setGradient" || op.op === "addGradientFill" || op.op === "addGradientStroke")
+      validateGradientPatch(op.gradient, gradientAddKind(op.op), i);
     if (op.op === "setExpression") {
       if ((op.effect === null) !== op.property instanceof Array)
         batchFail(
@@ -2807,6 +2816,8 @@ function validateBatch(batch) {
           batchFail("INVALID_VALUE", "Invalid fillRule for createShape.", i);
       }
       if (op.op === "setShapeGeometry") validateShapeGeometryPatch(op.geometry, i);
+      if (op.op === "setGradient" || op.op === "addGradientFill" || op.op === "addGradientStroke")
+        validateGradientPatch(op.gradient, gradientAddKind(op.op), i);
       if (op.op === "setExpression") {
         if (op.effect !== null) validateEffectOperation(op, refs, effectRefs, i);
         continue;
@@ -2869,6 +2880,9 @@ function validateBatch(batch) {
         op.op === "addStroke" ||
         op.op === "setRoundness" ||
         op.op === "setShapeGeometry" ||
+        op.op === "setGradient" ||
+        op.op === "addGradientFill" ||
+        op.op === "addGradientStroke" ||
         op.op === "setTrimPaths" ||
         op.op === "addTrimPaths" ||
         op.op === "addShapeModifier" ||
@@ -2969,6 +2983,11 @@ function validateKeyRetimeConflicts(operations) {
       continue;
     if (op.op === "setShapeModifier" && !hasKeyedModifierParam(op.params)) continue;
     if (op.op === "setShapeGeometry" && !hasKeyedShapeGeometry(op.geometry)) continue;
+    if (
+      (op.op === "setGradient" || op.op === "addGradientFill" || op.op === "addGradientStroke") &&
+      !hasKeyedGradientPatch(op.gradient)
+    )
+      continue;
     if ((op.op === "copyAnimation" || op.op === "copyEffects") && !(op.to instanceof Array))
       batchFail(
         "VALIDATION_FAILED",
@@ -3748,6 +3767,27 @@ function nativeVectorNodes(layer) {
           miterLimit: flags(item, shapes.strokeMiterLimit),
           dashes: dashesFlags(item)
         };
+      if (item.matchName === shapes.gradientFill || item.matchName === shapes.gradientStroke) {
+        var isGStroke = item.matchName === shapes.gradientStroke,
+          joinProp;
+        node.paint = {
+          type: flags(item, shapes.gradientType),
+          start: flags(item, shapes.gradientStart),
+          end: flags(item, shapes.gradientEnd),
+          highlightLength: flags(item, shapes.gradientHighlightLength),
+          highlightAngle: flags(item, shapes.gradientHighlightAngle),
+          opacity: flags(item, isGStroke ? shapes.strokeOpacity : shapes.fillOpacity)
+        };
+        if (isGStroke) {
+          node.paint.width = flags(item, shapes.strokeWidth);
+          node.paint.lineCap = flags(item, shapes.strokeLineCap);
+          node.paint.lineJoin = flags(item, shapes.strokeLineJoin);
+          node.paint.miterLimit = flags(item, shapes.strokeMiterLimit);
+          joinProp = item.property(shapes.strokeLineJoin);
+          node.lineJoinValue =
+            joinProp && typeof joinProp.value === "number" ? joinProp.value : null;
+        }
+      }
       if (item.matchName === shapes.rect)
         node.paint = {
           roundness: flags(item, shapes.rectRoundness),
@@ -4011,7 +4051,8 @@ function preflightPaint(nodes, op, comp) {
   group = vectorGroupNodes(nodes, op.vector.slice(0, op.vector.length - 1));
   node = group[op.vector[op.vector.length - 1] - 1];
   if (!node) fail("PROPERTY_NOT_FOUND", "The vector item does not exist.");
-  if (node.matchName === gradient) fail("UNSUPPORTED", "Gradient paint is not writable.");
+  if (node.matchName === gradient)
+    fail("UNSUPPORTED", "Gradient paint is not writable with " + op.op + "; use setGradient.");
   if (node.matchName !== shapes[kind])
     fail("INVALID_VALUE", "The addressed vector item is not a solid " + kind + ".");
   for (key in style)
@@ -6358,6 +6399,8 @@ function preflightBatch(batch) {
           batchFail("INVALID_VALUE", "Invalid fillRule for createShape.", i);
       }
       if (op.op === "setShapeGeometry") validateShapeGeometryPatch(op.geometry, i);
+      if (op.op === "setGradient" || op.op === "addGradientFill" || op.op === "addGradientStroke")
+        validateGradientPatch(op.gradient, gradientAddKind(op.op), i);
       if (op.op === "setExpression") {
         if (op.effect === null && hasCopiedProp(copiedProps, identity, op.property.join("/")))
           fail(
@@ -6620,6 +6663,9 @@ function preflightBatch(batch) {
         op.op === "addStroke" ||
         op.op === "setRoundness" ||
         op.op === "setShapeGeometry" ||
+        op.op === "setGradient" ||
+        op.op === "addGradientFill" ||
+        op.op === "addGradientStroke" ||
         op.op === "setTrimPaths" ||
         op.op === "addTrimPaths" ||
         op.op === "addShapeModifier" ||
@@ -6635,6 +6681,12 @@ function preflightBatch(batch) {
         if (op.op === "setRoundness") preflightRoundness(vectorModels[identity], op);
         else if (op.op === "setShapeGeometry")
           preflightShapeGeometry(vectorModels[identity], op, comp);
+        else if (
+          op.op === "setGradient" ||
+          op.op === "addGradientFill" ||
+          op.op === "addGradientStroke"
+        )
+          preflightGradient(vectorModels[identity], op, comp);
         else if (op.op === "setTrimPaths" || op.op === "addTrimPaths")
           preflightTrim(vectorModels[identity], op, comp);
         else if (listed(contract.batch.shapeModifierOperations, op.op))
@@ -7769,6 +7821,12 @@ function editBatchPaint(layer, op, comp) {
     vectorItem(layer, path, name).property(opacity).setValue(style.opacity);
   if (own(style, "width"))
     vectorItem(layer, path, name).property(shapes.strokeWidth).setValue(style.width);
+  writeStrokeCapJoinMiter(layer, path, name, style);
+  if (own(style, "dashes")) setStrokeDashes(layer, path, style.dashes, comp);
+}
+// Shared stroke cap/join/miter writer reused by setStroke and setGradient (D20, D33).
+function writeStrokeCapJoinMiter(layer, path, name, style) {
+  var shapes = contract.batch.shapes;
   if (own(style, "lineCap"))
     vectorItem(layer, path, name)
       .property(shapes.strokeLineCap)
@@ -7787,7 +7845,6 @@ function editBatchPaint(layer, op, comp) {
       fail("INVALID_VALUE", "A miter limit needs a Miter line join.");
     vectorItem(layer, path, name).property(shapes.strokeMiterLimit).setValue(style.miterLimit);
   }
-  if (own(style, "dashes")) setStrokeDashes(layer, path, style.dashes, comp);
 }
 // The dashes group always holds seven slots (Dash 1, Gap 1 .. Gap 3, Offset);
 // addProperty activates a slot, remove() deactivates it, and only an active
@@ -8149,6 +8206,275 @@ function editBatchShapeGeometry(layer, op, comp) {
     }
 }
 // --- End Stage 17 item 6 (D32) ---
+// --- Stage 17 item 8 (D33): gradient fills and strokes ---
+function gradientAddKind(opName) {
+  if (opName === "addGradientFill") return "fill";
+  if (opName === "addGradientStroke") return "stroke";
+  return null;
+}
+function isGradientKeyArray(key, val) {
+  if (!(val instanceof Array)) return false;
+  if (key === "start" || key === "end") return val.length === 0 || typeof val[0] !== "number";
+  return true;
+}
+function hasKeyedGradientPatch(patch) {
+  var key;
+  for (key in patch) if (own(patch, key) && isGradientKeyArray(key, patch[key])) return true;
+  return false;
+}
+function gradientValueValid(key, value) {
+  var G = contract.batch.gradient;
+  if (key === "start" || key === "end")
+    return vectorMatches(
+      value,
+      2,
+      -contract.batch.geometryCoordinate,
+      contract.batch.geometryCoordinate
+    );
+  if (key === "highlightLength")
+    return boundedNumber(value, G.highlightLengthMin, G.highlightLengthMax);
+  if (key === "highlightAngle")
+    return boundedNumber(value, -G.highlightAngleBound, G.highlightAngleBound);
+  if (key === "opacity") return boundedNumber(value, 0, 100);
+  if (key === "width") return boundedNumber(value, 0, contract.batch.strokeWidth);
+  return false;
+}
+function validateGradientPatch(patch, kind, opIndex) {
+  var G = contract.batch.gradient,
+    allowed = kind === "fill" ? G.fillFields : G.strokeFields,
+    eases = ["linear", "hold", "ease", "easeIn", "easeOut"],
+    key,
+    val,
+    k,
+    entry,
+    prevFrame;
+  if (record(patch) && own(patch, "colors"))
+    batchFail(
+      "UNSUPPORTED",
+      "Shape gradient colour stops (colors) are a custom gradient value that scripts cannot set.",
+      opIndex
+    );
+  if (!record(patch) || !objectHasAnyKey(patch))
+    batchFail("INVALID_VALUE", "setGradient gradient must be a nonempty patch.", opIndex);
+  for (key in patch)
+    if (own(patch, key)) {
+      if (!listed(allowed, key)) {
+        if (kind === "fill" && listed(G.strokeOnlyFields, key))
+          batchFail(
+            "INVALID_VALUE",
+            "Stroke field '" + key + "' does not apply to a gradient fill.",
+            opIndex
+          );
+        batchFail("INVALID_VALUE", "Unknown setGradient field '" + key + "'.", opIndex);
+      }
+      if (key === "lineCap" || key === "lineJoin" || key === "miterLimit") continue;
+      val = patch[key];
+      if (key === "type") {
+        if (!(typeof val === "string" && own(contract.batch.gradientTypes, val)))
+          batchFail("INVALID_VALUE", 'setGradient type must be "linear" or "radial".', opIndex);
+        continue;
+      }
+      if (!isGradientKeyArray(key, val)) {
+        if (!gradientValueValid(key, val))
+          batchFail("INVALID_VALUE", "Invalid " + key + " for setGradient.", opIndex);
+        continue;
+      }
+      if (val.length < 1 || val.length > contract.batch.limits.keys)
+        batchFail(
+          "INVALID_VALUE",
+          "setGradient " + key + " keys must contain 1-" + contract.batch.limits.keys + " keys.",
+          opIndex
+        );
+      prevFrame = -1;
+      for (k = 0; k < val.length; k += 1) {
+        entry = val[k];
+        if (
+          !record(entry) ||
+          !exactFields(entry, ["frame", "value", "ease"]) ||
+          !integer(entry.frame, 0) ||
+          entry.frame <= prevFrame ||
+          typeof entry.ease !== "string" ||
+          !listed(eases, entry.ease) ||
+          !gradientValueValid(key, entry.value)
+        )
+          batchFail("INVALID_VALUE", "Invalid key " + k + " for setGradient " + key + ".", opIndex);
+        prevFrame = entry.frame;
+      }
+    }
+  if (!validStrokeCapJoinMiter(patch))
+    batchFail("INVALID_VALUE", "Invalid stroke cap/join/miterLimit for setGradient.", opIndex);
+}
+function gradientVectorNode(kind, patch) {
+  var shapes = contract.batch.shapes,
+    matchName = kind === "stroke" ? shapes.gradientStroke : shapes.gradientFill,
+    node = {
+      matchName: matchName,
+      children: null,
+      paint: {
+        type: { keyed: false, expressionEnabled: false },
+        start: { keyed: isGradientKeyArray("start", patch.start), expressionEnabled: false },
+        end: { keyed: isGradientKeyArray("end", patch.end), expressionEnabled: false },
+        highlightLength: {
+          keyed: isGradientKeyArray("highlightLength", patch.highlightLength),
+          expressionEnabled: false
+        },
+        highlightAngle: {
+          keyed: isGradientKeyArray("highlightAngle", patch.highlightAngle),
+          expressionEnabled: false
+        },
+        opacity: { keyed: isGradientKeyArray("opacity", patch.opacity), expressionEnabled: false }
+      }
+    };
+  if (kind === "stroke") {
+    node.paint.width = {
+      keyed: isGradientKeyArray("width", patch.width),
+      expressionEnabled: false
+    };
+    node.paint.lineCap = { keyed: false, expressionEnabled: false };
+    node.paint.lineJoin = { keyed: false, expressionEnabled: false };
+    node.paint.miterLimit = { keyed: false, expressionEnabled: false };
+    node.lineJoinValue = own(patch, "lineJoin")
+      ? contract.batch.strokeLineJoins[patch.lineJoin]
+      : contract.batch.strokeLineJoins.miter;
+  }
+  return node;
+}
+function preflightGradient(nodes, op, comp) {
+  var shapes = contract.batch.shapes,
+    G = contract.batch.gradient,
+    grad = op.gradient,
+    group,
+    node,
+    isFill,
+    isStroke,
+    key,
+    val,
+    k,
+    propState,
+    miterErr;
+  for (key in grad)
+    if (own(grad, key) && isGradientKeyArray(key, grad[key]))
+      for (k = 0; k < grad[key].length; k += 1) frameTime(comp, grad[key][k].frame);
+  if (op.op === "addGradientFill" || op.op === "addGradientStroke") {
+    group = vectorGroupNodes(nodes, op.group);
+    if (op.index > group.length + 1)
+      fail("INVALID_VALUE", "The added item's index exceeds the group's item count.");
+    group.splice(op.index - 1, 0, gradientVectorNode(gradientAddKind(op.op), grad));
+    return;
+  }
+  group = vectorGroupNodes(nodes, op.vector.slice(0, op.vector.length - 1));
+  node = group[op.vector[op.vector.length - 1] - 1];
+  if (!node) fail("PROPERTY_NOT_FOUND", "The vector item does not exist.");
+  isFill = node.matchName === shapes.gradientFill;
+  isStroke = node.matchName === shapes.gradientStroke;
+  if (!isFill && !isStroke)
+    fail("INVALID_VALUE", "The addressed vector item is not a gradient fill or stroke.");
+  if (isFill) {
+    for (key in grad)
+      if (own(grad, key) && listed(G.strokeOnlyFields, key))
+        fail("INVALID_VALUE", "Stroke field '" + key + "' does not apply to a gradient fill.");
+  } else if (own(grad, "miterLimit")) {
+    miterErr = modifierMiterProblem(grad, own(node, "lineJoinValue") ? node.lineJoinValue : null);
+    if (miterErr) fail("INVALID_VALUE", miterErr);
+    if (
+      !own(grad, "lineJoin") &&
+      (!node.paint.lineJoin || node.paint.lineJoin.keyed || node.paint.lineJoin.expressionEnabled)
+    )
+      fail("INVALID_VALUE", "miterLimit needs a static miter lineJoin.");
+  }
+  for (key in grad)
+    if (own(grad, key)) {
+      if (!node.paint || !node.paint[key])
+        fail("PROPERTY_NOT_FOUND", "The gradient property '" + key + "' is unavailable.");
+      propState = node.paint[key];
+      if (propState.expressionEnabled)
+        fail("UNSUPPORTED", "Expression-driven gradient properties are not writable.");
+      val = grad[key];
+      if (isGradientKeyArray(key, val)) propState.keyed = true;
+      else if (propState.keyed)
+        fail("INVALID_VALUE", "Static gradient edits refuse keyed gradient properties.");
+    }
+  if (isStroke && own(grad, "lineJoin"))
+    node.lineJoinValue = contract.batch.strokeLineJoins[grad.lineJoin];
+}
+function editBatchGradient(layer, op, comp) {
+  var shapes = contract.batch.shapes,
+    grad = op.gradient,
+    path = op.vector,
+    name = null,
+    group,
+    count,
+    item,
+    isStroke,
+    opacityName,
+    prop;
+  if (op.op === "addGradientFill" || op.op === "addGradientStroke") {
+    name = op.op === "addGradientStroke" ? shapes.gradientStroke : shapes.gradientFill;
+    group = vectorContents(layer, op.group);
+    if (typeof group.canAddProperty !== "function" || !group.canAddProperty(name))
+      fail("UNSUPPORTED", "The target vector group cannot hold this gradient item.");
+    count = group.numProperties;
+    group.addProperty(name);
+    group = vectorContents(layer, op.group);
+    if (group.numProperties !== count + 1 || group.property(count + 1).matchName !== name)
+      fail("HOST_EXCEPTION", "Native gradient addition did not append exactly one item.");
+    if (op.index !== count + 1) group.property(count + 1).moveTo(op.index);
+    path = op.group.concat([op.index]);
+  } else {
+    group = vectorContents(layer, path.slice(0, path.length - 1));
+    if (path[path.length - 1] > group.numProperties)
+      fail("PROPERTY_NOT_FOUND", "A vector item changed after preflight.");
+    item = group.property(path[path.length - 1]);
+    if (
+      !item ||
+      (item.matchName !== shapes.gradientFill && item.matchName !== shapes.gradientStroke)
+    )
+      fail("INVALID_VALUE", "A vector item changed after preflight.");
+    name = item.matchName;
+  }
+  isStroke = name === shapes.gradientStroke;
+  opacityName = isStroke ? shapes.strokeOpacity : shapes.fillOpacity;
+  if (own(grad, "type"))
+    vectorItem(layer, path, name)
+      .property(shapes.gradientType)
+      .setValue(contract.batch.gradientTypes[grad.type]);
+  if (own(grad, "start")) {
+    prop = vectorItem(layer, path, name).property(shapes.gradientStart);
+    if (isGradientKeyArray("start", grad.start)) writeNamedKeys(prop, grad.start, comp);
+    else prop.setValue(grad.start);
+  }
+  if (own(grad, "end")) {
+    prop = vectorItem(layer, path, name).property(shapes.gradientEnd);
+    if (isGradientKeyArray("end", grad.end)) writeNamedKeys(prop, grad.end, comp);
+    else prop.setValue(grad.end);
+  }
+  if (own(grad, "highlightLength")) {
+    prop = vectorItem(layer, path, name).property(shapes.gradientHighlightLength);
+    if (isGradientKeyArray("highlightLength", grad.highlightLength))
+      writeNamedKeys(prop, grad.highlightLength, comp);
+    else prop.setValue(grad.highlightLength);
+  }
+  if (own(grad, "highlightAngle")) {
+    prop = vectorItem(layer, path, name).property(shapes.gradientHighlightAngle);
+    if (isGradientKeyArray("highlightAngle", grad.highlightAngle))
+      writeNamedKeys(prop, grad.highlightAngle, comp);
+    else prop.setValue(grad.highlightAngle);
+  }
+  if (own(grad, "opacity")) {
+    prop = vectorItem(layer, path, name).property(opacityName);
+    if (isGradientKeyArray("opacity", grad.opacity)) writeNamedKeys(prop, grad.opacity, comp);
+    else prop.setValue(grad.opacity);
+  }
+  if (isStroke) {
+    if (own(grad, "width")) {
+      prop = vectorItem(layer, path, name).property(shapes.strokeWidth);
+      if (isGradientKeyArray("width", grad.width)) writeNamedKeys(prop, grad.width, comp);
+      else prop.setValue(grad.width);
+    }
+    writeStrokeCapJoinMiter(layer, path, name, grad);
+  }
+}
+// --- End Stage 17 item 8 (D33) ---
 function editBatchTrim(layer, op, comp) {
   var shapes = contract.batch.shapes,
     trimPatch = op["trim"],
@@ -12381,6 +12707,12 @@ function applyBatch(batch, result) {
           editBatchPaint(layer, op, comp);
         else if (op.op === "setRoundness") editBatchRoundness(layer, op);
         else if (op.op === "setShapeGeometry") editBatchShapeGeometry(layer, op, comp);
+        else if (
+          op.op === "setGradient" ||
+          op.op === "addGradientFill" ||
+          op.op === "addGradientStroke"
+        )
+          editBatchGradient(layer, op, comp);
         else if (op.op === "setTrimPaths" || op.op === "addTrimPaths")
           editBatchTrim(layer, op, comp);
         else if (listed(contract.batch.shapeModifierOperations, op.op))

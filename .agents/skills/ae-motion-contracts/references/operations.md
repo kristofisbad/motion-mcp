@@ -290,7 +290,7 @@ vector, trim}`) or adds one (`{layer, group, index, trim}` -> batch
   cannot share a layer with `offsetKeys`/`scaleKeyTiming` in one plan.
 - Paint writes only requested fields: native alpha, blend/composite/fill-rule,
   taper, names and visibility are preserved (cap/join/miter/dashes change only
-  when the patch names them); hidden items remain writable. Gradient fills/strokes refuse `UNSUPPORTED`, another kind or a
+  when the patch names them); hidden items remain writable. Gradient fills/strokes refuse `UNSUPPORTED` in `setFill`/`setStroke` (naming `setGradient` in the hint), another kind or a
   group `INVALID_VALUE`, keyed properties `INVALID_VALUE` (AE throws on static
   writes), expression-driven properties `UNSUPPORTED`, missing paths
   `PROPERTY_NOT_FOUND` and non-shape layers `UNSUPPORTED`; only the patched
@@ -1181,6 +1181,44 @@ inTangents, outTangents, closed}`, same bounds as `createShape`). Every field
   `outerRoundness`, plus `innerRadius`/`innerRoundness` in star mode), and a
   bounded `shape: {vertexCount, closed, keyed, keys?, expressionEnabled}`
   summary on path items (never full vertex arrays).
+
+### Gradients (D33)
+
+- `setGradient {layer, vector, gradient}` patches an existing
+  `ADBE Vector Graphic - G-Fill` or `ADBE Vector Graphic - G-Stroke`;
+  `{layer, group, index, kind: "fill" | "stroke", gradient}` adds one at
+  one-based `index` in `group` (`[]` is root contents), compiling to batch
+  `addGradientFill` or `addGradientStroke`. A same-plan created gradient is
+  addressable by later ops in the plan (with sibling index shifts simulated in
+  order), just like a same-plan created solid fill.
+- `gradient` is a nonempty patch of: `type` (`linear` | `radial`, native
+  `ADBE Vector Grad Type` 1 / 2), `start` and `end` (`[x, y]` in layer space
+  relative to the group's transform, ±16000 px), `highlightLength` (-100..100 %,
+  writable for both linear and radial, visible on radial), `highlightAngle`
+  (±360000 deg), `opacity` (0–100), plus stroke-only `width` (0–16000 px),
+  `lineCap` (`butt`/`round`/`projecting`), `lineJoin` (`miter`/`round`/`bevel`)
+  and `miterLimit` (1–100, reusing `setStroke`'s validation and static-miter-join
+  rule). `start`, `end`, `highlightLength`, `highlightAngle`, `opacity` and
+  `width` each accept a static value or 1–60 strictly increasing named-ease keys
+  `{frame, value, ease}` (`setTrimPaths` format and budget) that replace all
+  existing keys of that property.
+- `colors` (`[{offset, color, opacity?}]`) is accepted by the schema only to
+  refuse `UNSUPPORTED` with a hint to use a Gradient Ramp effect (`ADBE Ramp`)
+  for two-colour gradients or let the user set colours in AE (shape gradient
+  colour stops are a custom value). `setFill` and `setStroke` keep refusing
+  gradients (`UNSUPPORTED`) and now name `setGradient` in the hint.
+- Refusals: stroke-only fields on `G-Fill` or `kind: "fill"` (`INVALID_VALUE`),
+  static writes on keyed properties (`INVALID_VALUE`), expression-driven
+  properties (`UNSUPPORTED`), non-gradient targets (`INVALID_VALUE`), missing
+  paths (`PROPERTY_NOT_FOUND`), non-shape layers (`UNSUPPORTED`), incomplete
+  vectors (`LIMIT_EXCEEDED`). Keyed `setGradient`/`addGradientFill`/
+  `addGradientStroke` conflict with `offsetKeys`/`scaleKeyTiming` on the same
+  layer in one plan (`VALIDATION_FAILED`) and contribute their key frames to
+  `Check:`.
+- Inspection: `vectors` items for `G-Fill` and `G-Stroke` report `type`,
+  `start`, `end`, `highlightLength`, `highlightAngle`, `opacity` (and for
+  `G-Stroke`: `width`, `lineCap`, `lineJoin`, `miterLimit`), each with
+  `keyed`/`keys`/`expressionEnabled` flags like solid paint.
 
 ### Text animators and detail (D28)
 

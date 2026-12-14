@@ -226,7 +226,10 @@ type PaintField =
   | "path"
   | "start"
   | "end"
-  | "offset";
+  | "offset"
+  | "type"
+  | "highlightLength"
+  | "highlightAngle";
 interface VectorNode {
   matchName: string;
   children?: VectorNode[];
@@ -291,7 +294,10 @@ export function vectorTree(state: VectorState | null): Model["vectors"] {
       "innerRoundness",
       "start",
       "end",
-      "offset"
+      "offset",
+      "type",
+      "highlightLength",
+      "highlightAngle"
     ] as const) {
       const paint = item[field];
       // An empty dashes group is writable (setting dashes creates the pairs), so
@@ -382,6 +388,60 @@ function paintNode(kind: "fill" | "stroke", lineJoin?: StrokeLineJoin): VectorNo
             dashes: paint
           }
   };
+}
+function isGradientFieldKeyed(field: string, value: unknown): boolean {
+  if (!Array.isArray(value)) return false;
+  if (field === "start" || field === "end")
+    return value.length > 0 && typeof value[0] === "object" && value[0] !== null;
+  return true;
+}
+function gradientNode(kind: "fill" | "stroke", patch: Record<string, unknown>): VectorNode {
+  const state = (field: string) => ({
+    keyed: isGradientFieldKeyed(field, patch[field]),
+    expressionEnabled: false
+  });
+  return {
+    matchName: kind === "fill" ? SHAPES.gradientFill : SHAPES.gradientStroke,
+    ...(kind === "stroke"
+      ? { lineJoin: (patch.lineJoin as StrokeLineJoin | undefined) ?? "miter" }
+      : {}),
+    paint:
+      kind === "fill"
+        ? {
+            type: state("type"),
+            start: state("start"),
+            end: state("end"),
+            highlightLength: state("highlightLength"),
+            highlightAngle: state("highlightAngle"),
+            opacity: state("opacity")
+          }
+        : {
+            type: state("type"),
+            start: state("start"),
+            end: state("end"),
+            highlightLength: state("highlightLength"),
+            highlightAngle: state("highlightAngle"),
+            opacity: state("opacity"),
+            width: state("width"),
+            lineCap: state("lineCap"),
+            lineJoin: state("lineJoin"),
+            miterLimit: state("miterLimit")
+          }
+  };
+}
+// Shared miterLimit guard reused by setStroke and setGradient (D20, D33).
+function validateMiterLimitPatch(
+  patch: { lineJoin?: StrokeLineJoin; miterLimit?: number },
+  node: VectorNode,
+  reject: (code: AgentError["code"], message: string, hint?: string) => never
+): void {
+  if (patch.miterLimit === undefined) return;
+  const resultingJoin = patch.lineJoin ?? node.lineJoin;
+  if (resultingJoin !== "miter") reject("INVALID_VALUE", "miterLimit needs lineJoin miter.");
+  // A keyed or expression-driven join can leave Miter at another frame.
+  const join = node.paint?.lineJoin;
+  if (patch.lineJoin === undefined && (!join || join.keyed || join.expressionEnabled))
+    reject("INVALID_VALUE", "miterLimit needs a static miter lineJoin.");
 }
 export function defaultProperties(
   position: [number, number],
@@ -539,8 +599,8 @@ export function validatePlan(
     PropertyState,
     { timeSeconds: number; key: Extract<PlanKey, { ease: "custom" }> }[]
   >();
-  function reject(code: AgentError["code"], message: string): never {
-    throw new MotionAgentError(agentError(code, message));
+  function reject(code: AgentError["code"], message: string, hint?: string): never {
+    throw new MotionAgentError(agentError(code, message, hint ? { hint } : {}));
   }
   function resolveTarget(target: LayerTarget, allowThreeD = false): Model {
     const model = models.get(layerIdentity(target));
@@ -1585,20 +1645,16 @@ export function validatePlan(
         const node = contents(model, op.vector.slice(0, -1))[op.vector[op.vector.length - 1]! - 1];
         if (!node) reject("PROPERTY_NOT_FOUND", "The inspected vector item does not exist.");
         if (node.matchName === SHAPES[kind === "fill" ? "gradientFill" : "gradientStroke"])
-          reject("UNSUPPORTED", "Gradient paint is not writable.");
+          reject(
+            "UNSUPPORTED",
+            "Gradient paint is not writable with " + op.op + ".",
+            "Use setGradient to edit gradient fills and strokes."
+          );
         if (node.matchName !== SHAPES[kind])
           reject("INVALID_VALUE", "The addressed vector item is not a solid " + kind + ".");
         // AE keeps Miter Limit only under a Miter join: refuse if the resulting
         // join is non-miter or unknown (never guess when inspected lineJoin is absent).
-        if (op.op === "setStroke" && op.stroke.miterLimit !== undefined) {
-          const resultingJoin = op.stroke.lineJoin ?? node.lineJoin;
-          if (resultingJoin !== "miter")
-            reject("INVALID_VALUE", "miterLimit needs lineJoin miter.");
-          // A keyed or expression-driven join can leave Miter at another frame.
-          const join = node.paint?.lineJoin;
-          if (op.stroke.lineJoin === undefined && (!join || join.keyed || join.expressionEnabled))
-            reject("INVALID_VALUE", "miterLimit needs a static miter lineJoin.");
-        }
+        if (op.op === "setStroke") validateMiterLimitPatch(op.stroke, node, reject);
         const patch = op.op === "setFill" ? op.fill : op.stroke;
         // A dash set replaces all seven native slots, so keyed slots are
         // rewritable: the host clears their keys before writing (D20).
@@ -1713,6 +1769,60 @@ export function validatePlan(
           else if (trimProp.keyed)
             reject("INVALID_VALUE", "Static trim edits refuse keyed trim properties.");
         }
+        continue;
+      }
+      if (op.op === "setGradient") {
+        for (const [field, val] of Object.entries(op.gradient))
+          if (isGradientFieldKeyed(field, val))
+            for (const key of val as { frame: number }[]) time(key.frame);
+        if ("group" in op) {
+          const group = contents(model, op.group);
+          if (op.index > group.length + 1)
+            reject("INVALID_VALUE", "The added item's index exceeds the group's item count.");
+          if (
+            op.kind === "stroke" &&
+            op.gradient.miterLimit !== undefined &&
+            op.gradient.lineJoin !== undefined &&
+            op.gradient.lineJoin !== "miter"
+          )
+            reject("INVALID_VALUE", "miterLimit needs lineJoin miter.");
+          group.splice(
+            op.index - 1,
+            0,
+            gradientNode(op.kind, op.gradient as Record<string, unknown>)
+          );
+          continue;
+        }
+        const node = contents(model, op.vector.slice(0, -1))[op.vector[op.vector.length - 1]! - 1];
+        if (!node) reject("PROPERTY_NOT_FOUND", "The inspected vector item does not exist.");
+        const isFill = node.matchName === SHAPES.gradientFill;
+        const isStroke = node.matchName === SHAPES.gradientStroke;
+        if (!isFill && !isStroke)
+          reject("INVALID_VALUE", "The addressed vector item is not a gradient fill or stroke.");
+        if (isFill) {
+          for (const field of Object.keys(op.gradient))
+            if ((BATCH_CONTRACT.gradient.strokeOnlyFields as readonly string[]).includes(field))
+              reject(
+                "INVALID_VALUE",
+                "Stroke field '" + field + "' does not apply to a gradient fill."
+              );
+        } else {
+          validateMiterLimitPatch(op.gradient, node, reject);
+        }
+        for (const [field, val] of Object.entries(op.gradient)) {
+          const prop = node.paint?.[field as PaintField];
+          if (!prop)
+            reject(
+              "PROPERTY_NOT_FOUND",
+              "The inspected gradient property '" + field + "' is unavailable."
+            );
+          if (prop.expressionEnabled)
+            reject("UNSUPPORTED", "Expression-driven gradient properties are not writable.");
+          if (isGradientFieldKeyed(field, val)) prop.keyed = true;
+          else if (prop.keyed)
+            reject("INVALID_VALUE", "Static gradient edits refuse keyed gradient properties.");
+        }
+        if (isStroke && op.gradient.lineJoin !== undefined) node.lineJoin = op.gradient.lineJoin;
         continue;
       }
       if (op.op === "addShapeModifier") {

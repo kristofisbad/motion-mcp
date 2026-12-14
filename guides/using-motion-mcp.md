@@ -470,6 +470,17 @@ by?: "centers"|"gaps", frame?: int}` line layers up by their on-screen boxes
 {"op": "setShapeGeometry", "layer": {"ref": "morph"}, "vector": [1, 1], "geometry": {"path": [{"frame": 0, "value": {"vertices": [[-100,-100],[100,-100],[100,100],[-100,100]], "inTangents": [[0,0],[0,0],[0,0],[0,0]], "outTangents": [[0,0],[0,0],[0,0],[0,0]], "closed": true}, "ease": "easeOut"}, {"frame": 20, "value": {"vertices": [[0,-140],[140,0],[0,140],[-140,0]], "inTangents": [[0,0],[0,0],[0,0],[0,0]], "outTangents": [[0,0],[0,0],[0,0],[0,0]], "closed": true}, "ease": "easeIn"}]}}
 ```
 
+- `setGradient {layer, vector, gradient}` patches an existing shape gradient
+  fill or stroke; `{layer, group, index, kind: "fill"|"stroke", gradient}` adds
+  one (and is addressable by later ops in the same plan). Fields: `type`
+  (`linear`|`radial`), `start`/`end` (`[x, y]` ±16000), `highlightLength`
+  (-100..100 %), `highlightAngle` (deg), `opacity` (0–100), plus stroke-only
+  `width` (0–16000), `lineCap`, `lineJoin`, `miterLimit` (1–100 under `miter`
+  join). Numeric and point fields accept static values or 1–60 `{frame, value,
+ease}` keys. Gradient colour stops (`colors`) are not scriptable and refuse
+  `UNSUPPORTED` — use a Gradient Ramp effect (`ADBE Ramp`) for two-colour
+  gradients, or let the user set stops in AE.
+
 ## Results and failures
 
 - `status: "ok"` — applied as one undo step. `data.createdRefs` maps each

@@ -225,7 +225,10 @@ export async function capturePlanContext(host: PlanHost, compId: number): Promis
                     "innerRoundness",
                     "start",
                     "end",
-                    "offset"
+                    "offset",
+                    "type",
+                    "highlightLength",
+                    "highlightAngle"
                   ]);
                   return Object.fromEntries(
                     [
@@ -253,6 +256,9 @@ export async function capturePlanContext(host: PlanHost, compId: number): Promis
                       "start",
                       "end",
                       "offset",
+                      "type",
+                      "highlightLength",
+                      "highlightAngle",
                       "modifier"
                     ]
                       .filter((key) => Object.prototype.hasOwnProperty.call(item, key))

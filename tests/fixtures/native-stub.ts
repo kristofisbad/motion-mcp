@@ -188,7 +188,7 @@ function nativeProperty(initial, label) {
   };
   Object.defineProperty(p, "numKeys", { get: function () { return p.keys.length; } }); return p;
 }
-var verifiedVectors = ["ADBE Vector Group", "ADBE Vector Shape - Rect", "ADBE Vector Shape - Ellipse", "ADBE Vector Graphic - Fill", "ADBE Vector Graphic - Stroke", "ADBE Vector Shape - Star", "ADBE Vector Shape - Group", "ADBE Vector Filter - Trim"].concat(stubModifierNames);
+var verifiedVectors = ["ADBE Vector Group", "ADBE Vector Shape - Rect", "ADBE Vector Shape - Ellipse", "ADBE Vector Graphic - Fill", "ADBE Vector Graphic - Stroke", "ADBE Vector Graphic - G-Fill", "ADBE Vector Graphic - G-Stroke", "ADBE Vector Shape - Star", "ADBE Vector Shape - Group", "ADBE Vector Filter - Trim"].concat(stubModifierNames);
 // Shape modifiers come from the one contract table (D29), so the stub cannot
 // drift from what the host resolves.
 function stubModifierNode(node, name) {
@@ -325,8 +325,24 @@ function vectorNode(name) {
     wireStrokeMiter(node);
     // A stroke's dashes group always holds seven fixed slots, all inactive initially (AE 26.5).
     node.dashes = dashProperties.map(function (slotName) { return dashSlot(slotName, node); });
-  } else if (name === "ADBE Vector Graphic - G-Fill") node.properties["ADBE Vector Fill Opacity"] = nativeProperty(100, "gradient:opacity");
-  else if (name === "ADBE Vector Shape - Group") node.properties["ADBE Vector Shape"] = nativeProperty(new Shape(), "path");
+  } else if (name === "ADBE Vector Graphic - G-Fill" || name === "ADBE Vector Graphic - G-Stroke") {
+    node.properties["ADBE Vector Grad Type"] = nativeProperty(1, "gradient:type");
+    node.properties["ADBE Vector Grad Start Pt"] = nativeProperty([0,0], "gradient:start");
+    node.properties["ADBE Vector Grad End Pt"] = nativeProperty([100,0], "gradient:end");
+    node.properties["ADBE Vector Grad HiLite Length"] = nativeProperty(0, "gradient:highlightLength");
+    node.properties["ADBE Vector Grad HiLite Angle"] = nativeProperty(0, "gradient:highlightAngle");
+    node.properties["ADBE Vector Grad Colors"] = nativeProperty(null, "gradient:colors");
+    if (name === "ADBE Vector Graphic - G-Fill") {
+      node.properties["ADBE Vector Fill Opacity"] = nativeProperty(100, "gradient:opacity");
+    } else {
+      node.properties["ADBE Vector Stroke Opacity"] = nativeProperty(100, "gradient:opacity");
+      node.properties["ADBE Vector Stroke Width"] = nativeProperty(2, "gradient:width");
+      node.properties["ADBE Vector Stroke Line Cap"] = nativeProperty(1, "gradient:cap");
+      node.properties["ADBE Vector Stroke Line Join"] = nativeProperty(1, "gradient:join");
+      node.properties["ADBE Vector Stroke Miter Limit"] = nativeProperty(4, "gradient:miter");
+      wireStrokeMiter(node);
+    }
+  } else if (name === "ADBE Vector Shape - Group") node.properties["ADBE Vector Shape"] = nativeProperty(new Shape(), "path");
   else if (name === "ADBE Vector Shape - Star") {
     node.properties["ADBE Vector Star Type"] = nativeProperty(1, "polygon:type");
     node.properties["ADBE Vector Star Points"] = nativeProperty(5, "polygon:points");

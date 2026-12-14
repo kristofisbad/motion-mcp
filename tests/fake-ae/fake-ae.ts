@@ -143,6 +143,12 @@ export interface FakeVectorNode {
   shapeProps?: Record<string, FakeProperty>;
   // Stage 17 item 7 (D29): a shape path modifier's type and param state.
   modifier?: { type: ShapeModifierType; params: Record<string, FakePaint> };
+  // Stage 17 item 8 (D33): gradient fill/stroke properties.
+  type?: FakePaint;
+  start?: FakePaint;
+  end?: FakePaint;
+  highlightLength?: FakePaint;
+  highlightAngle?: FakePaint;
 }
 const VECTORS = BATCH_CONTRACT.shapes;
 const SHAPE_MODIFIERS = BATCH_CONTRACT.shapeModifiers.types;
@@ -1392,7 +1398,7 @@ function flatten(nodes: FakeVectorNode[], prefix: number[] = []): JsonValue[] {
         if (spec.params[name]?.kind === "enum")
           param.value = nativeName(spec.params[name]!.values!, param.value);
     }
-    if (node.matchName === VECTORS.stroke) {
+    if (node.matchName === VECTORS.stroke || node.matchName === VECTORS.gradientStroke) {
       for (const [field, map] of [
         ["lineCap", BATCH_CONTRACT.strokeLineCaps],
         ["lineJoin", BATCH_CONTRACT.strokeLineJoins]
@@ -1400,6 +1406,11 @@ function flatten(nodes: FakeVectorNode[], prefix: number[] = []): JsonValue[] {
         const paint = entry[field] as FakePaint | undefined;
         if (paint) paint.value = nativeName(map, paint.value) as number;
       }
+    }
+    if (node.matchName === VECTORS.gradientFill || node.matchName === VECTORS.gradientStroke) {
+      const gradType = entry.type as FakePaint | undefined;
+      if (gradType)
+        gradType.value = nativeName(BATCH_CONTRACT.gradientTypes, gradType.value) as number;
     }
     if (entry.shape && typeof entry.shape === "object") {
       const s = entry.shape as Record<string, unknown>;
@@ -1445,7 +1456,7 @@ function paintLayer(layer: FakeLayer, op: PaintOperation, checkTime?: (frame: nu
     node = vectorGroup(layer, op.vector.slice(0, -1))[op.vector.at(-1)! - 1];
     if (!node) reject("PROPERTY_NOT_FOUND", "Missing vector item.");
     if (node.matchName === (stroke ? VECTORS.gradientStroke : VECTORS.gradientFill))
-      reject("UNSUPPORTED", "Gradient paint.");
+      reject("UNSUPPORTED", "Gradient paint is not writable; use setGradient.");
     if (node.matchName !== (stroke ? VECTORS.stroke : VECTORS.fill))
       reject("INVALID_VALUE", "Wrong paint kind.");
   }
@@ -1640,6 +1651,114 @@ function shapeGeometryLayer(
     } else {
       if (prop.keyed) reject("INVALID_VALUE", "Keyed geometry.");
       prop.value = structuredClone(val as number | Pair);
+    }
+  }
+}
+export function fakeGradient(
+  kind: "fill" | "stroke",
+  options: { name?: string; opacity?: number; width?: number } = {}
+): FakeVectorNode {
+  const paint = (value: number | number[]): FakePaint => ({
+    value,
+    keyed: false,
+    expressionEnabled: false
+  });
+  return {
+    matchName: kind === "stroke" ? VECTORS.gradientStroke : VECTORS.gradientFill,
+    name: options.name ?? (kind === "stroke" ? "Gradient Stroke 1" : "Gradient Fill 1"),
+    enabled: true,
+    type: paint(1),
+    start: paint([0, 0]),
+    end: paint([100, 0]),
+    highlightLength: paint(0),
+    highlightAngle: paint(0),
+    opacity: paint(options.opacity ?? 100),
+    ...(kind === "stroke"
+      ? {
+          width: paint(options.width ?? 2),
+          lineCap: paint(1),
+          lineJoin: paint(1),
+          miterLimit: paint(4)
+        }
+      : {})
+  };
+}
+type GradientOperation = Extract<
+  HostBatch["operations"][number],
+  { op: "setGradient" | "addGradientFill" | "addGradientStroke" }
+>;
+function gradientLayer(
+  layer: FakeLayer,
+  op: GradientOperation,
+  checkTime?: (frame: number) => void
+) {
+  let node: FakeVectorNode | undefined;
+  if (op.op === "addGradientFill" || op.op === "addGradientStroke") {
+    const group = vectorGroup(layer, op.group);
+    if (op.index < 1 || op.index > group.length + 1)
+      reject("INVALID_VALUE", "Addition index outside the group.");
+    node = fakeGradient(op.op === "addGradientStroke" ? "stroke" : "fill");
+    group.splice(op.index - 1, 0, node);
+  } else {
+    node = vectorGroup(layer, op.vector.slice(0, -1))[op.vector.at(-1)! - 1];
+    if (!node) reject("PROPERTY_NOT_FOUND", "Missing vector item.");
+    if (node.matchName !== VECTORS.gradientFill && node.matchName !== VECTORS.gradientStroke)
+      reject("INVALID_VALUE", "The addressed vector item is not a gradient fill or stroke.");
+  }
+  const isStroke = node.matchName === VECTORS.gradientStroke;
+  const entries = Object.entries(op.gradient).sort(([a], [b]) =>
+    a === "lineJoin"
+      ? -1
+      : b === "lineJoin"
+        ? 1
+        : a === "miterLimit"
+          ? 1
+          : b === "miterLimit"
+            ? -1
+            : 0
+  );
+  for (const [field, val] of entries) {
+    if (
+      !isStroke &&
+      (BATCH_CONTRACT.gradient.strokeOnlyFields as readonly string[]).includes(field)
+    )
+      reject("INVALID_VALUE", "Stroke field '" + field + "' does not apply to a gradient fill.");
+    const prop = (node as unknown as Record<string, FakeVectorPaint | undefined>)[field];
+    if (!prop) reject("PROPERTY_NOT_FOUND", "Missing gradient property '" + field + "'.");
+    if (prop.expressionEnabled) reject("UNSUPPORTED", "Expression-driven gradient.");
+    if (field === "miterLimit") {
+      if (node.lineJoin?.value !== BATCH_CONTRACT.strokeLineJoins.miter)
+        reject("INVALID_VALUE", "miterLimit needs lineJoin miter.");
+      if (
+        op.gradient.lineJoin === undefined &&
+        (node.lineJoin.keyed || node.lineJoin.expressionEnabled)
+      )
+        reject("INVALID_VALUE", "miterLimit needs a static miter lineJoin.");
+    }
+    const isKeys =
+      Array.isArray(val) &&
+      ((field !== "start" && field !== "end") ||
+        (val.length > 0 && typeof val[0] === "object" && val[0] !== null));
+    if (isKeys) {
+      const keys = val as { frame: number; value: number | Pair }[];
+      if (checkTime) for (const key of keys) checkTime(key.frame);
+      prop.keyed = true;
+      prop.keys = keys.length;
+      prop.value = structuredClone(keys[0]!.value);
+    } else {
+      if (prop.keyed) reject("INVALID_VALUE", "Keyed gradient property.");
+      if (field === "type")
+        prop.value = BATCH_CONTRACT.gradientTypes[val as keyof typeof BATCH_CONTRACT.gradientTypes];
+      else if (field === "lineCap")
+        prop.value =
+          BATCH_CONTRACT.strokeLineCaps[val as keyof typeof BATCH_CONTRACT.strokeLineCaps];
+      else if (field === "lineJoin") {
+        const joinVal =
+          BATCH_CONTRACT.strokeLineJoins[val as keyof typeof BATCH_CONTRACT.strokeLineJoins];
+        prop.value = joinVal;
+        if (joinVal !== BATCH_CONTRACT.strokeLineJoins.miter && node.miterLimit)
+          node.miterLimit.value = 4;
+      } else prop.value = structuredClone(val as number | Pair);
     }
   }
 }
@@ -2952,6 +3071,14 @@ export class FakeAe implements PlanHost {
         }
         if (op.op === "setShapeGeometry") {
           shapeGeometryLayer(model.layer, op, time);
+          continue;
+        }
+        if (
+          op.op === "setGradient" ||
+          op.op === "addGradientFill" ||
+          op.op === "addGradientStroke"
+        ) {
+          gradientLayer(model.layer, op, time);
           continue;
         }
         if (op.op === "setTrimPaths" || op.op === "addTrimPaths") {
@@ -6021,6 +6148,12 @@ export class FakeAe implements PlanHost {
             paintLayer(target, op);
           else if (op.op === "setRoundness") roundnessLayer(target, op);
           else if (op.op === "setShapeGeometry") shapeGeometryLayer(target, op);
+          else if (
+            op.op === "setGradient" ||
+            op.op === "addGradientFill" ||
+            op.op === "addGradientStroke"
+          )
+            gradientLayer(target, op);
           else if (op.op === "setTrimPaths" || op.op === "addTrimPaths") trimLayer(target, op);
           else if (
             op.op === "addShapeModifier" ||

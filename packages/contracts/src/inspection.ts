@@ -3,6 +3,7 @@ import { PLAN_LIMITS, isPlainJson } from "./plan";
 import {
   BATCH_CONTRACT,
   type FillRule,
+  type GradientType,
   type Pair,
   type ShapeModifierType,
   type StarType,
@@ -85,6 +86,10 @@ export interface VectorItemState {
   start?: VectorPaintState;
   end?: VectorPaintState;
   offset?: VectorPaintState;
+  // Stage 17 item 8 (D33): gradient fill/stroke properties.
+  type?: VectorValueState<GradientType>;
+  highlightLength?: VectorValueState<number>;
+  highlightAngle?: VectorValueState<number>;
 }
 // Pre-order, bounded inspection. Incomplete layers report no items and refuse
 // vector paint edits rather than guessing beyond the inspected bound.
@@ -632,7 +637,22 @@ export function vectorsProblem(type: unknown, value: unknown): boolean {
                 ]
               : item.matchName === shapes.pathGroup
                 ? ["shape"]
-                : [];
+                : item.matchName === shapes.gradientFill
+                  ? ["type", "start", "end", "highlightLength", "highlightAngle", "opacity"]
+                  : item.matchName === shapes.gradientStroke
+                    ? [
+                        "type",
+                        "start",
+                        "end",
+                        "highlightLength",
+                        "highlightAngle",
+                        "opacity",
+                        "width",
+                        "lineCap",
+                        "lineJoin",
+                        "miterLimit"
+                      ]
+                    : [];
     if (
       !Object.keys(item).every((key) =>
         ["path", "matchName", ...requiredFields, ...optionalFields].includes(key)
@@ -674,20 +694,31 @@ export function vectorsProblem(type: unknown, value: unknown): boolean {
         if (!vectorPathSummaryState(item.shape)) return true;
         continue;
       }
+      const isGradientItem =
+        item.matchName === shapes.gradientFill || item.matchName === shapes.gradientStroke;
       const check =
         field === "color"
           ? colourValue
-          : field === "size" || field === "position"
+          : field === "size" ||
+              field === "position" ||
+              (isGradientItem && (field === "start" || field === "end"))
             ? pairValue
-            : field === "lineCap"
+            : field === "type"
               ? (candidate: unknown) =>
                   typeof candidate === "string" &&
-                  Object.prototype.hasOwnProperty.call(BATCH_CONTRACT.strokeLineCaps, candidate)
-              : field === "lineJoin"
+                  Object.prototype.hasOwnProperty.call(BATCH_CONTRACT.gradientTypes, candidate)
+              : field === "lineCap"
                 ? (candidate: unknown) =>
                     typeof candidate === "string" &&
-                    Object.prototype.hasOwnProperty.call(BATCH_CONTRACT.strokeLineJoins, candidate)
-                : finiteValue;
+                    Object.prototype.hasOwnProperty.call(BATCH_CONTRACT.strokeLineCaps, candidate)
+                : field === "lineJoin"
+                  ? (candidate: unknown) =>
+                      typeof candidate === "string" &&
+                      Object.prototype.hasOwnProperty.call(
+                        BATCH_CONTRACT.strokeLineJoins,
+                        candidate
+                      )
+                  : finiteValue;
       if (!paintState(item[field], check)) return true;
     }
   }

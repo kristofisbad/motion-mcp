@@ -796,6 +796,39 @@
           }
           entry.color = color;
           entry.opacity = opacity;
+        } else if (
+          item.matchName === shapes.gradientFill ||
+          item.matchName === shapes.gradientStroke
+        ) {
+          var isGradStroke = item.matchName === shapes.gradientStroke,
+            gSnap;
+          gSnap = enumSnapshot(item, shapes.gradientType, contract.batch.gradientTypes, comp);
+          if (gSnap) entry.type = gSnap;
+          gSnap = paintSnapshot(item, shapes.gradientStart, 2, comp);
+          if (gSnap) entry.start = gSnap;
+          gSnap = paintSnapshot(item, shapes.gradientEnd, 2, comp);
+          if (gSnap) entry.end = gSnap;
+          gSnap = paintSnapshot(item, shapes.gradientHighlightLength, 0, comp);
+          if (gSnap) entry.highlightLength = gSnap;
+          gSnap = paintSnapshot(item, shapes.gradientHighlightAngle, 0, comp);
+          if (gSnap) entry.highlightAngle = gSnap;
+          gSnap = paintSnapshot(
+            item,
+            isGradStroke ? shapes.strokeOpacity : shapes.fillOpacity,
+            0,
+            comp
+          );
+          if (gSnap) entry.opacity = gSnap;
+          if (isGradStroke) {
+            gSnap = paintSnapshot(item, shapes.strokeWidth, 0, comp);
+            if (gSnap) entry.width = gSnap;
+            gSnap = enumSnapshot(item, shapes.strokeLineCap, contract.batch.strokeLineCaps, comp);
+            if (gSnap) entry.lineCap = gSnap;
+            gSnap = enumSnapshot(item, shapes.strokeLineJoin, contract.batch.strokeLineJoins, comp);
+            if (gSnap) entry.lineJoin = gSnap;
+            gSnap = paintSnapshot(item, shapes.strokeMiterLimit, 0, comp);
+            if (gSnap) entry.miterLimit = gSnap;
+          }
         } else if (item.matchName === shapes.rect) {
           color = paintSnapshot(item, shapes.rectRoundness, 0, comp);
           if (!color) {

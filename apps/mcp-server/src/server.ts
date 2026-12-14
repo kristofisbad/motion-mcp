@@ -231,6 +231,8 @@ const OP_NOTES: Record<string, string> = {
     "Trim 0-100; with vector patches an inspected path, group+index adds one. PctKeys = {frame, value: 0..100, ease}[]; DegKeys = {frame, value: -360000..360000, ease}[].",
   setShapeGeometry:
     "Patch or key an inspected or same-plan rect (size, position, roundness), ellipse (size, position), polystar (points 3-128, position, rotation, outerRadius 1-16000, outerRoundness 0-100, plus star-only innerRadius/innerRoundness) or path (path {vertices, inTangents, outTangents, closed}). Each field takes a static value or 1-60 named-ease keys {frame, value, ease} replacing its keys; path morph keys must share vertex count and closed flag. Static writes refuse keyed properties; expression-driven properties refuse UNSUPPORTED.",
+  setGradient:
+    "Patch an inspected/same-plan gradient fill or stroke ({layer, vector, gradient}) or add one ({layer, group, index, kind: fill|stroke, gradient}). Fields: type (linear|radial), start/end ([x, y] ±16000), highlightLength (-100..100 %), highlightAngle (±360000 deg), opacity (0-100), plus stroke-only width (0-16000), lineCap, lineJoin, miterLimit (1-100, needs miter join). Numeric and point fields accept static values or 1-60 named-ease keys {frame, value, ease}. Colour stops (colors) refuse UNSUPPORTED (use ADBE Ramp for two-colour gradients or edit stops in AE).",
   copyAnimation: COPY_NOTES,
   copyEffects: COPY_NOTES,
   setTimeRemap:
@@ -291,13 +293,13 @@ const CORE_OP_LINES = PLAN_OPERATIONS.filter((item) => !DETAIL_OP_SET.has(opName
   .join("\n");
 const planDescription = (expressions: boolean) =>
   "Validate, compile and apply one EditPlan in AE as one undo step. Refuses stale/unsafe plans before mutating; errors name failing operationIndex and hint. dryRun compiles only.\n" +
-  "Revisions: applied plan returns `revision` (comp's new expectRevision) and invalidates all other comps' revisions.\n" +
+  "Revisions: applied plan returns `revision` (new expectRevision) and invalidates other comps' revisions.\n" +
   "plan = {schemaVersion: 1, target: {compId, expectRevision} | {project: true, expectRevision}, intent: string (≤200 chars), assumptions: string[], operations: Op[] (≤300)}. Project targets: createComp, createFolder, moveItems, renameItem, copyAnimation, copyEffects, recolor, createImage (like).\n" +
   "Names: Layer = {id} inspected | {ref} created earlier. Effect = {ref} from addEffect | {index, matchName} inspected. Prop = anchorPoint|position|scale|rotation|opacity. Ease = linear|hold|ease|easeIn|easeOut. Justify = left|center|right. ColorKeys = {frame, value: #RRGGBB, ease}[]. Dashes = null|{pattern: 1-3 {dash, gap}, offset?} (each 0-16000 or 1-60 keys). PathGeom = {vertices, inTangents, outTangents, closed}. Params = {[name]: number|bool|string}.\n" +
   "Units: position/anchorPoint [x,y] px; scale [x,y] %; rotation deg; opacity 0-100; frames integers at comp fps; colors #RRGGBB; fonts exact PostScript. Custom ease: incoming/outgoing hold 1 {speed, influence}/side (3 for scale); first incoming/last outgoing speed 0. Remove keys before static writes. Effect params: matchName/exact name -> value (check ae_describe_effect). setFill/setStroke with vector patch an inspected path; group+index add one.\n" +
   "Op is one of:\n" +
   CORE_OP_LINES +
-  "\nMore ops (get exact signatures and rules with ae_capabilities {ops: [names]}): " +
+  "\nMore ops (signatures/rules: ae_capabilities {ops: [names]}): " +
   DETAIL_OPERATIONS.filter((name) => expressions || !EXPRESSION_OPERATIONS.includes(name)).join(
     ", "
   );

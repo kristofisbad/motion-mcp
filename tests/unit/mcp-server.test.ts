@@ -370,12 +370,13 @@ test("capabilities come from the contracts and need no AE call", async () => {
   const { call } = await connect(ae);
   const capabilities = await call("ae_capabilities");
   assert.equal(capabilities.isError, false);
-  assert.equal(capabilities.data.operations.length, 79);
+  assert.equal(capabilities.data.operations.length, 80);
   assert.ok(capabilities.data.operations.includes("importFile"));
   assert.ok(capabilities.data.operations.includes("placeItem"));
   assert.ok(capabilities.data.operations.includes("replaceSource"));
   assert.ok(capabilities.data.operations.includes("replaceFootage"));
   assert.ok(capabilities.data.operations.includes("convertToShapes"));
+  assert.ok(capabilities.data.operations.includes("setGradient"));
   assert.ok(capabilities.data.operations.includes("setLayerSwitches"));
   assert.ok(capabilities.data.operations.includes("setCompSettings"));
   assert.ok(capabilities.data.operations.includes("addTextAnimator"));
