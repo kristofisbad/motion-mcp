@@ -663,5 +663,14 @@ that includes the measurement tool), park, or drop.
 
 ## 12. Next action
 
-Stage 19 current: the CEP probe passed (D38, in-panel agent). Next: chat
-without WSL (in-panel API agent), then the API-key settings mock-ups.
+Stage 19 current. Merged 2026-12-14: in-panel API agent, macOS paths, MCP
+over HTTP, settings redesign, native Claude Code subscription. Next session:
+finish branch `s19-leftovers` (local worktree
+`~/.local/share/ae-motion-agent-wt/s19-leftovers`, commit 7378e1f, not
+pushed): allow `Unlicense` (fast-sha256 via the Anthropic SDK) in the licence
+guard, make `EXPRESSIONS_OFF_HINT` accurate (no settings toggle exists yet),
+fix "Reinstall the panel from WSL" in `runner.ts`, then check and merge.
+Then: expressions toggle mock-up, packaging, README install section,
+Checkpoint 19. Owner checks open: settings UI, `/` commands and a keyed chat
+in the panel. Proposed and blocked by the permission classifier: CI on main
+and PRs only, macOS advisory.
