@@ -719,8 +719,11 @@ test("listModels rejects unreadable lines, ends on close and times out with an e
   const closed = await listModels(apiConfig, listHarness(null, { close: true }).spawn);
   assert.match(closed.error ?? "", /did not list any models/);
   // Timeout: the process is killed and the result carries an error.
+  // listModels unrefs its timer, so hold the event loop open while it runs;
+  // otherwise Node may end the test before the timer fires (seen on CI).
   const { children, spawn } = listHarness(null);
-  const slow = await listModels(apiConfig, spawn, 20);
+  const keepAlive = setInterval(() => undefined, 1000);
+  const slow = await listModels(apiConfig, spawn, 20).finally(() => clearInterval(keepAlive));
   assert.equal(children[0]!.killed, true);
   assert.match(slow.error ?? "", /too long/);
   const typed: ModelList = slow;
