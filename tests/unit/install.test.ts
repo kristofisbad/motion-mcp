@@ -127,37 +127,7 @@ test("installer writes the panel agent configuration atomically and validates it
     }),
     /Invalid panel agent configuration/
   );
-  // The API backend paths are written only when both are given and valid.
-  const api = { node: "/usr/bin/node", apiAgent: "/home/u/repo/scripts/api-agent.mjs" };
-  for (const [name, extra] of [
-    ["both", api],
-    ["node only", { node: api.node }]
-  ] as const) {
-    const g = await fixture(t);
-    const out = await installPanel({
-      source: g.source,
-      userCepRoot: g.user,
-      token: g.token,
-      agent: { ...agent, ...extra }
-    });
-    const written = JSON.parse(await readFile(join(out, "agent.json"), "utf8")) as object;
-    assert.deepEqual(written, {
-      schemaVersion: 1,
-      ...agent,
-      ...(name === "both" ? api : {}),
-      model: null
-    });
-  }
-  await assert.rejects(
-    installPanel({
-      source: f.source,
-      userCepRoot: f.user,
-      token: f.token,
-      agent: { ...agent, ...api, node: "node" }
-    }),
-    /Invalid panel agent configuration/
-  );
-  // Without Claude Code the panel installs with chat disabled (no agent.json).
+  // Without Claude Code no agent.json is written (panel uses the API-key backend).
   const plain = await installPanel({ source: f.source, userCepRoot: f.user, token: f.token });
   await assert.rejects(readFile(join(plain, "agent.json"), "utf8"));
 });

@@ -1,7 +1,7 @@
 // Stage 18 (D37): the providers the panel's API-key backend can use and the
-// key file that names one. Shared by `npm run panel:api-key` (WSL Node) and
-// dist/api-agent.cjs (Windows Node, bundled). Nothing here prints, logs or
-// returns the key in an error message.
+// key file that names one. Shared by `npm run panel:api-key` (WSL Node), the
+// panel's in-process API agent and `dist/api-agent.cjs`. Nothing here prints,
+// logs or returns the key in an error message.
 
 // api: "anthropic" uses the Anthropic Messages adapter; "openai" the
 // OpenAI-compatible Chat Completions adapter.
@@ -164,37 +164,37 @@ export function parseKeyFile(text) {
   const raw = String(text).trim();
   if (!raw.startsWith("{")) {
     if (!ANTHROPIC_KEY.test(raw))
-      throw new Error("The API key file is not readable. Run npm run panel:api-key again.");
+      throw new Error("The API key file is not readable. Add an API key for the panel.");
     return keyConfig({ provider: "anthropic", key: raw, model: null });
   }
   let data;
   try {
     data = JSON.parse(raw);
   } catch {
-    throw new Error("The API key file is not readable. Run npm run panel:api-key again.");
+    throw new Error("The API key file is not readable. Add an API key for the panel.");
   }
   if (data === null || typeof data !== "object" || data.schemaVersion !== 1)
-    throw new Error("The API key file is not readable. Run npm run panel:api-key again.");
+    throw new Error("The API key file is not readable. Add an API key for the panel.");
   return keyConfig(data);
 }
 function keyConfig(data) {
   const provider = data.provider;
   if (typeof provider !== "string" || !Object.hasOwn(PROVIDERS, provider))
-    throw new Error("The API key file names an unknown provider. Run npm run panel:api-key again.");
+    throw new Error("The API key file names an unknown provider. Add an API key for the panel.");
   const preset = PROVIDERS[provider];
   const key = data.key ?? "";
   if (!validKey(provider, key))
     throw new Error(
       "The API key file does not hold a valid " +
         preset.label +
-        " key. Run npm run panel:api-key again."
+        " key. Add an API key for the panel."
     );
   const baseUrl = preset.baseUrl ?? normalizeBaseUrl(data.baseUrl);
   const model = data.model ?? null;
   if (model !== null && !validModelId(model))
-    throw new Error("The API key file names an invalid model. Run npm run panel:api-key again.");
+    throw new Error("The API key file names an invalid model. Add an API key for the panel.");
   if (data.images !== undefined && typeof data.images !== "boolean")
-    throw new Error("The API key file is not readable. Run npm run panel:api-key again.");
+    throw new Error("The API key file is not readable. Add an API key for the panel.");
   return {
     provider,
     label: preset.label,
@@ -217,30 +217,47 @@ export function serializeKeyFile({ provider, baseUrl, key, model, images }) {
 
 // GET <baseUrl>/models -> sorted chat-model ids that can call tools, where the
 // provider says which can. Errors carry the HTTP status only, never the key.
-export async function fetchModels({ fetch, baseUrl, key, provider }) {
+// Uses AbortController + setTimeout (CEP Chromium 99 has no AbortSignal.timeout).
+export async function fetchModels({ fetch, baseUrl, key, provider, signal, timeoutMs = 15000 }) {
   const headers = { accept: "application/json" };
   if (key) headers.authorization = "Bearer " + key;
-  let response;
-  try {
-    response = await fetch(baseUrl + "/models", { headers, signal: AbortSignal.timeout(15000) });
-  } catch {
-    throw new Error("Could not reach " + PROVIDERS[provider].label + " to list its models.");
+  const controller = new AbortController();
+  const onAbort = () => controller.abort();
+  if (signal) {
+    if (signal.aborted) controller.abort();
+    else signal.addEventListener("abort", onAbort, { once: true });
   }
-  if (!response.ok)
-    throw new Error(
-      PROVIDERS[provider].label +
-        " refused the model list (HTTP " +
-        response.status +
-        (response.status === 401 || response.status === 403 ? ": check the key" : "") +
-        ")."
-    );
-  let body;
+  const timer =
+    typeof timeoutMs === "number" && timeoutMs > 0
+      ? setTimeout(() => controller.abort(), timeoutMs)
+      : undefined;
+  timer?.unref?.();
   try {
-    body = await response.json();
-  } catch {
-    throw new Error(PROVIDERS[provider].label + " sent an unreadable model list.");
+    let response;
+    try {
+      response = await fetch(baseUrl + "/models", { headers, signal: controller.signal });
+    } catch {
+      throw new Error("Could not reach " + PROVIDERS[provider].label + " to list its models.");
+    }
+    if (!response.ok)
+      throw new Error(
+        PROVIDERS[provider].label +
+          " refused the model list (HTTP " +
+          response.status +
+          (response.status === 401 || response.status === 403 ? ": check the key" : "") +
+          ")."
+      );
+    let body;
+    try {
+      body = await response.json();
+    } catch {
+      throw new Error(PROVIDERS[provider].label + " sent an unreadable model list.");
+    }
+    return filterModels(body);
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener("abort", onAbort);
   }
-  return filterModels(body);
 }
 export function filterModels(body) {
   const list = Array.isArray(body?.data)

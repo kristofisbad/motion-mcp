@@ -329,7 +329,7 @@ export function startChat(
     const note = list.error
       ? "Could not list models: " + list.error
       : ordered.length === 0
-        ? "No model: run npm run panel:api-key"
+        ? "No model configured"
         : null;
     if (note !== null) {
       const info = item(null, note) as HTMLButtonElement;
@@ -344,13 +344,14 @@ export function startChat(
       (panel) => {
         const locked = !agent || agent.busy;
         const backend = agent?.backend ?? "subscription";
-        const apiAvailable = agentConfig !== null && runner!.hasApiBackend(agentConfig);
+        const subscriptionAvailable =
+          agentConfig !== null && runner!.hasSubscriptionBackend(agentConfig);
         panel.appendChild(
           segments(
             BACKENDS.map(([id, label]) => ({
               label,
               on: backend === id,
-              disabled: locked || (id === "api" && !apiAvailable),
+              disabled: locked || (id === "subscription" && !subscriptionAvailable),
               action: () => setBackend(id)
             })),
             "Backend",
@@ -960,11 +961,11 @@ export function startChat(
   let modelsLoading = false;
   function ensureModels(): void {
     if (modelList !== null || modelsLoading) return;
-    if (!runner || agentConfig === null || !runner.hasApiBackend(agentConfig)) return;
+    if (!runner || agentConfig === null) return;
     if ((agent?.backend ?? "subscription") !== "api") return;
     modelsLoading = true;
     runner
-      .listModels(agentConfig)
+      .listModels()
       .then((list) => {
         modelsLoading = false;
         modelList = list;
@@ -1030,12 +1031,20 @@ export function startChat(
   let agentConfig: ReturnType<typeof RunnerModule.readAgentConfig> | null = null;
   function createAgent(): void {
     const mine = ++generation;
-    const config = runner!.readAgentConfig(extensionPath);
-    agentConfig = config;
+    let config: RunnerModule.AgentConfig;
+    try {
+      config = runner!.readAgentConfig(extensionPath);
+    } catch {
+      // Missing, unreadable or invalid agent.json: fall back to API-key-only
+      // mode (subscription backend disabled).
+      config = { schemaVersion: 1, model: null };
+    }
+    agentConfig = { ...config, extensionPath };
+    const subscriptionAvailable = runner!.hasSubscriptionBackend(agentConfig);
     const model = stored(MODEL_KEY, MODELS),
       effort = stored(EFFORT_KEY, EFFORTS),
       backend = stored(BACKEND_KEY, BACKENDS);
-    const api = backend === "api" && runner!.hasApiBackend(config);
+    const api = !subscriptionAvailable || backend === "api";
     // With the list already loaded, the API backend starts on the remembered
     // (or default) model of the current provider.
     const apiModel =
@@ -1044,7 +1053,7 @@ export function startChat(
         : undefined;
     agent = runner!.createAgent(
       {
-        ...config,
+        ...agentConfig,
         ...(model === null ? {} : { model }),
         ...(effort === null ? {} : { effort }),
         ...(api ? { backend: "api" as const } : {}),

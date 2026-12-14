@@ -1,8 +1,9 @@
-// API-key backend (Stage 11-1, Stage 18 D37): a tool loop over this project's
-// MCP tools that talks to one ModelApi adapter (Anthropic Messages or
-// OpenAI-compatible Chat Completions) and speaks the same stream-json lines as
-// headless Claude Code, so the panel runner handles both backends alike. Runs
-// in Windows Node 22 (see api-agent.ts); the key never reaches this module.
+// API-key backend (Stage 11-1, Stage 18 D37, Stage 19 D38): a tool loop over
+// this project's MCP tools that talks to one ModelApi adapter (Anthropic
+// Messages or OpenAI-compatible Chat Completions) and speaks the same
+// stream-json lines as headless Claude Code, so the panel runner handles both
+// backends alike. Runs in-process inside the panel's CEP Node context (and
+// backs the api-agent CLI); the key never reaches this module.
 import { randomUUID } from "node:crypto";
 import {
   existsSync,
@@ -47,7 +48,11 @@ export interface ModelApi {
   readonly provider: string; // key file provider id
   readonly label: string; // for error text, e.g. "Mistral"
   readonly defaultModel: string | null;
-  turn(request: ModelRequest, emit: (event: Record<string, unknown>) => void): Promise<ModelTurn>;
+  turn(
+    request: ModelRequest,
+    emit: (event: Record<string, unknown>) => void,
+    signal?: AbortSignal
+  ): Promise<ModelTurn>;
 }
 
 /** The slice of the MCP client the loop uses. */
@@ -67,6 +72,7 @@ export interface ApiSessionOptions {
   effort: string | null;
   resume: string | null;
   emit: (line: Record<string, unknown>) => void;
+  signal?: AbortSignal | undefined;
   now?: () => number;
 }
 
@@ -152,7 +158,7 @@ function resolveModel(api: ModelApi, requested: string | null): string {
     return model;
   }
   const model = requested ?? api.defaultModel;
-  if (model === null) throw new Error("Choose a model: run npm run panel:api-key.");
+  if (model === null) throw new Error("No model is configured for this API key.");
   if (!validModelId(model)) throw new Error("Unknown model.");
   return model;
 }
@@ -212,20 +218,61 @@ export function createApiSession(options: ApiSessionOptions): ApiSession {
     model,
     provider: options.api.provider
   });
+  const signal = options.signal;
+  // Race an in-flight tool call against the stop signal so Stop ends the turn
+  // at once while any plan already sent to AE still finishes there.
+  function raceAbort<T>(promise: Promise<T>): Promise<T | null> {
+    if (!signal) return promise;
+    if (signal.aborted) {
+      void promise.catch(() => undefined);
+      return Promise.resolve(null);
+    }
+    return new Promise<T | null>((resolve, reject) => {
+      const onAbort = () => {
+        void promise.catch(() => undefined);
+        resolve(null);
+      };
+      signal.addEventListener("abort", onAbort, { once: true });
+      promise.then(
+        (value) => {
+          signal.removeEventListener("abort", onAbort);
+          resolve(signal.aborted ? null : value);
+        },
+        (error) => {
+          signal.removeEventListener("abort", onAbort);
+          if (signal.aborted) resolve(null);
+          else reject(error);
+        }
+      );
+    });
+  }
   return {
     get id() {
       return id;
     },
     model,
     async send(text: string) {
+      if (signal?.aborted) return;
       try {
         messages.push({ role: "user", content: [{ type: "text", text }] });
         save();
         for (let round = 0; round < MAX_ROUNDS; round++) {
+          if (signal?.aborted) {
+            save();
+            return;
+          }
           const turn = await options.api.turn(
             { model, system, tools, messages, effort: options.effort },
-            (event) => options.emit({ type: "stream_event", session_id: id, event })
+            (event) => {
+              if (!signal?.aborted) options.emit({ type: "stream_event", session_id: id, event });
+            },
+            signal
           );
+          if (signal?.aborted) {
+            messages = repairHistory(messages);
+            save();
+            return;
+          }
           const content = turn.content;
           // An empty assistant turn (refusal before output) is not resendable.
           if (content.length > 0) messages.push({ role: "assistant", content });
@@ -259,6 +306,11 @@ export function createApiSession(options: ApiSessionOptions): ApiSession {
           const invalidIds = new Set(turn.invalidToolIds ?? []);
           const results: ToolResult[] = [];
           for (const call of calls) {
+            if (signal?.aborted) {
+              messages = repairHistory(messages);
+              save();
+              return;
+            }
             if (invalidIds.has(call.id)) {
               results.push({
                 type: "tool_result",
@@ -270,10 +322,14 @@ export function createApiSession(options: ApiSessionOptions): ApiSession {
             }
             let result: ToolResult;
             try {
-              const reply = await options.host.call(
-                call.name,
-                call.input as Record<string, unknown>
+              const reply = await raceAbort(
+                options.host.call(call.name, call.input as Record<string, unknown>)
               );
+              if (reply === null || signal?.aborted) {
+                messages = repairHistory(messages);
+                save();
+                return;
+              }
               result = {
                 type: "tool_result",
                 tool_use_id: call.id,
@@ -281,6 +337,11 @@ export function createApiSession(options: ApiSessionOptions): ApiSession {
                 content: toResultContent(reply.content)
               };
             } catch (error) {
+              if (signal?.aborted) {
+                messages = repairHistory(messages);
+                save();
+                return;
+              }
               result = {
                 type: "tool_result",
                 tool_use_id: call.id,
@@ -289,6 +350,11 @@ export function createApiSession(options: ApiSessionOptions): ApiSession {
               };
             }
             results.push(result);
+          }
+          if (signal?.aborted) {
+            messages = repairHistory(messages);
+            save();
+            return;
           }
           messages.push({ role: "user", content: results });
           save();
@@ -306,6 +372,7 @@ export function createApiSession(options: ApiSessionOptions): ApiSession {
         } catch {
           // The reply below still ends the turn.
         }
+        if (signal?.aborted) return;
         return finish(describeError(error, options.api.label));
       }
     }
@@ -316,7 +383,7 @@ export function createApiSession(options: ApiSessionOptions): ApiSession {
 export function describeError(error: unknown, label = "The provider"): string {
   const status = (error as { status?: unknown } | null)?.status;
   if (status === 401 || status === 403)
-    return `${label} refused the key. Set a new one with npm run panel:api-key.`;
+    return `${label} refused the key. Update the API key for the panel.`;
   if (status === 402) return `${label} needs credit or a paid plan for this request.`;
   if (status === 404) return `${label} does not offer this model or endpoint.`;
   if (status === 429) return `${label} rate limit was reached. Try again in a moment.`;
@@ -348,14 +415,16 @@ export function readKeyConfig(path: string): KeyConfig {
   try {
     raw = readFileSync(path, "utf8");
   } catch {
-    throw new Error("No API key. In WSL run npm run panel:api-key in the motion-mcp repository.");
+    throw new Error("No API key. Add an API key for the panel.");
   }
   return parseKeyFile(raw);
 }
 
 export async function listModelsForKeyFile(
   keyFile: string | null,
-  fetchFn: typeof globalThis.fetch = globalThis.fetch
+  fetchFn: typeof globalThis.fetch = globalThis.fetch,
+  signal?: AbortSignal,
+  timeoutMs?: number
 ): Promise<ModelsListLine> {
   if (!keyFile) {
     return {
@@ -366,7 +435,7 @@ export async function listModelsForKeyFile(
       defaultModel: null,
       effort: false,
       images: false,
-      error: "No API key. In WSL run npm run panel:api-key in the motion-mcp repository."
+      error: "No API key. Add an API key for the panel."
     };
   }
   let config: KeyConfig;
@@ -400,7 +469,9 @@ export async function listModelsForKeyFile(
       fetch: fetchFn,
       baseUrl: config.baseUrl,
       key: config.key,
-      provider: config.provider
+      provider: config.provider,
+      ...(signal ? { signal } : {}),
+      ...(timeoutMs !== undefined ? { timeoutMs } : {})
     });
     const models = config.model
       ? [config.model, ...fetched.filter((m) => m !== config.model)]

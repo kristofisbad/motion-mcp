@@ -1,6 +1,5 @@
 // Interactive API-key setup flow (Stage 18, D37), separated from terminal
 // stdio so unit tests can drive it with scripted answers and a fake fetch.
-import { API_KEY_FILE } from "./api-key-path.mjs";
 import {
   PROVIDERS,
   fetchModels,
@@ -102,8 +101,40 @@ export async function setupApiKey({
   print,
   fetch,
   writeKeyFile,
-  keyFilePath = API_KEY_FILE
+  keyFilePath = "",
+  fallbackKeyConfig = null
 }) {
+  if (fallbackKeyConfig !== null) {
+    const label = fallbackKeyConfig.label;
+    const modelNote = fallbackKeyConfig.model ? `, ${fallbackKeyConfig.model}` : "";
+    print(`Found an existing ${label} key in WSL${modelNote}.\n`);
+    const keep = (
+      await ask("Keep the current key and copy it to the per-user data folder? [Y/n] ")
+    ).trim();
+    if (keep === "" || /^y(es)?$/i.test(keep)) {
+      const preset = PROVIDERS[fallbackKeyConfig.provider];
+      const images =
+        fallbackKeyConfig.images !== preset.images ? fallbackKeyConfig.images : undefined;
+      const serialized = serializeKeyFile({
+        provider: fallbackKeyConfig.provider,
+        baseUrl: fallbackKeyConfig.baseUrl,
+        key: fallbackKeyConfig.key,
+        model: fallbackKeyConfig.model,
+        images
+      });
+      const savedPath = (await writeKeyFile(serialized)) || keyFilePath;
+      print(
+        `Saved to ${savedPath} (${label}, ${fallbackKeyConfig.model ?? "default"}, readable only by you).\n`
+      );
+      return {
+        provider: fallbackKeyConfig.provider,
+        baseUrl: fallbackKeyConfig.baseUrl,
+        model: fallbackKeyConfig.model,
+        images,
+        savedPath
+      };
+    }
+  }
   const provider = await chooseProvider(ask, print);
   const preset = PROVIDERS[provider];
   const baseUrl = preset.baseUrl ?? (await askBaseUrl(ask, print));

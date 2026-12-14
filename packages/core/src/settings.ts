@@ -1,14 +1,13 @@
-// Owner settings that live outside the repository (D15): AI-written expressions
-// are off unless the owner turns them on. `npm run settings -- expressions on`
-// writes the file; the WSL launchers pass the result to the Windows process as
-// the AE_MOTION_EXPRESSIONS environment variable.
+// Owner settings that live in the per-user data folder next to api-key.json
+// (D15, Stage 19): AI-written expressions are off unless the owner turns them
+// on. The in-panel agent, HTTP endpoint and stdio MCP server all read the same
+// settings.json; `AE_MOTION_EXPRESSIONS` and `--expressions` flags still override.
 import { readFileSync } from "node:fs";
-import { homedir } from "node:os";
-import { join } from "node:path";
+import { userPaths } from "./user-paths";
 
 export const SETTINGS_ENV = "AE_MOTION_EXPRESSIONS";
-export function settingsFile(home: string = homedir()): string {
-  return join(home, ".config", "ae-motion-agent", "settings.json");
+export function settingsFile(dir?: string): string {
+  return userPaths(dir).settingsFile;
 }
 let override: boolean | undefined;
 /** Test and launcher hook: force the setting; undefined restores env/file lookup. */

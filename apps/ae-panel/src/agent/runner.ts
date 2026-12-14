@@ -1,20 +1,27 @@
-// Panel agent runner (Stage 6, D7): drives headless Claude Code in WSL with only
-// the motion-mcp MCP tools and turns its stream-json output into events.
-// Loaded by the panel UI through CEP Node (mixed context); bundled for node16.
+// Panel agent runner (Stage 6, D7; Stage 19, D38): drives headless Claude Code
+// in WSL on the subscription backend and the in-panel API agent on the API-key
+// backend, turning their stream-json output into events. Loaded by the panel
+// UI through CEP Node (mixed context); bundled for node16.
 import { spawn as nodeSpawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { listCoveredOwnerActions } from "@motion-mcp/contracts";
+import { userPaths } from "@motion-mcp/core";
 // Pure data plus function bodies at load (no Node 17+ API runs at import), so
 // the CEP node16 bundle can share the model-id rule with the agent process.
 import { validModelId } from "../../../../scripts/api-providers.mjs";
+import { inPanelSpawn, type InPanelSpawnOptions } from "./api-host";
+import { listModelsForKeyFile } from "./api-session";
 
 export interface AgentConfig {
   schemaVersion: 1;
-  // WSL paths written by the panel installer.
-  claude: string;
-  mcpConfig: string;
-  workdir: string;
+  // Panel extension folder (to read pairing.json for the in-panel API agent).
+  extensionPath?: string;
+  // WSL paths written by the panel installer for Claude Code; absent in
+  // standalone installs, which offer only the API-key backend.
+  claude?: string;
+  mcpConfig?: string;
+  workdir?: string;
   model: string | null;
   // API-key backend's chosen model (Stage 18): any valid model id, kept apart
   // from the subscription model so switching backends keeps each choice.
@@ -22,8 +29,7 @@ export interface AgentConfig {
   apiModel?: string | null;
   // Claude Code --effort (thinking); absent in older agent.json files.
   effort?: string | null;
-  // API-key backend (Stage 11-1): WSL paths of Node and scripts/api-agent.mjs;
-  // absent in older agent.json files, which then offer only the subscription.
+  // Unused legacy fields from older agent.json files (accepted on read).
   node?: string;
   apiAgent?: string;
   // Chosen in the panel, never stored in agent.json.
@@ -69,6 +75,7 @@ export type Spawn = (
   args: string[],
   options: { windowsHide: boolean }
 ) => ChildProcessWithoutNullStreams;
+export type ApiSpawn = (options: InPanelSpawnOptions) => ChildProcessWithoutNullStreams;
 
 export const TOOL_PREFIX = "mcp__motion-mcp__";
 // Covered owner actions, generated from the contracts so the prompt cannot
@@ -138,31 +145,21 @@ export function readAgentConfig(extensionPath: string): AgentConfig {
     throw new Error("The panel agent is not configured. Reinstall the panel from WSL.");
   return raw as unknown as AgentConfig;
 }
-export function hasApiBackend(config: AgentConfig): boolean {
-  return typeof config.node === "string" && typeof config.apiAgent === "string";
-}
-// Fixed, data-only command lines: no shell, no user text in arguments.
-export function apiArgs(config: AgentConfig, sessionId: string | null): string[] {
-  if (!hasApiBackend(config)) throw new Error("Reinstall the panel to use an API key.");
-  return [
-    "--cd",
-    config.workdir,
-    "-e",
-    config.node!,
-    config.apiAgent!,
-    // Only the API backend's own model reaches the agent (never the
-    // subscription model).
-    ...(config.apiModel == null ? [] : ["--model", config.apiModel]),
-    ...(config.effort ? ["--effort", config.effort] : []),
-    ...(sessionId === null ? [] : ["--resume", sessionId])
-  ];
+export function hasSubscriptionBackend(config: AgentConfig): boolean {
+  return (
+    typeof config.claude === "string" &&
+    typeof config.mcpConfig === "string" &&
+    typeof config.workdir === "string"
+  );
 }
 export function claudeArgs(config: AgentConfig, sessionId: string | null): string[] {
+  if (!hasSubscriptionBackend(config))
+    throw new Error("Claude Code subscription is not configured.");
   return [
     "--cd",
-    config.workdir,
+    config.workdir!,
     "-e",
-    config.claude,
+    config.claude!,
     "-p",
     "--input-format",
     "stream-json",
@@ -174,7 +171,7 @@ export function claudeArgs(config: AgentConfig, sessionId: string | null): strin
     "",
     "--strict-mcp-config",
     "--mcp-config",
-    config.mcpConfig,
+    config.mcpConfig!,
     "--allowedTools",
     TOOL_PREFIX + "*",
     "--permission-mode",
@@ -192,9 +189,8 @@ export function claudeArgs(config: AgentConfig, sessionId: string | null): strin
     ...(sessionId === null ? [] : ["--resume", sessionId])
   ];
 }
-// What `api-agent --list-models` prints as its one `models` line (api-session
-// listModelsForKeyFile): the provider's tool-capable models, key-file model
-// first, plus what the provider takes (effort, images) or an error.
+// Provider's tool-capable models for the settings menu, key-file model first,
+// plus what the provider takes (effort, images) or an error.
 export interface ModelList {
   provider: string | null;
   label: string | null;
@@ -203,6 +199,11 @@ export interface ModelList {
   effort: boolean;
   images: boolean;
   error?: string | undefined;
+}
+export interface ListModelsOptions {
+  keyFile?: string;
+  fetch?: typeof globalThis.fetch;
+  timeoutMs?: number;
 }
 export const LIST_MODELS_TIMEOUT_MS = 20000;
 const MAX_LISTED_MODELS = 200;
@@ -217,16 +218,10 @@ function badModelList(error: string): ModelList {
     error
   };
 }
-// The first stdout line that parses as a `models` event; other lines are noise.
-function parseModelsLine(line: string): ModelList | null {
-  let event: Record<string, unknown>;
-  try {
-    event = JSON.parse(line) as Record<string, unknown>;
-  } catch {
-    return null;
-  }
-  if (event === null || typeof event !== "object" || event.type !== "models") return null;
-  // null or a short string; anything else makes the line unreadable.
+function sanitizeModelList(raw: unknown): ModelList {
+  if (raw === null || typeof raw !== "object")
+    return badModelList("The model list was unreadable.");
+  const event = raw as Record<string, unknown>;
   const name = (value: unknown): string | null | undefined =>
     typeof value === "string" ? value.slice(0, 64) : value === null ? null : undefined;
   const provider = name(event.provider);
@@ -253,74 +248,36 @@ function parseModelsLine(line: string): ModelList | null {
     ...(typeof event.error === "string" ? { error: event.error.slice(0, 300) } : {})
   };
 }
-// Runs the agent's --list-models once (fixed argv, no shell) and resolves the
-// first models line. The process is killed on the first line and after the
-// timeout; a missing line ends as an error list, never a hang.
-export function listModels(
-  config: AgentConfig,
-  spawn: Spawn = nodeSpawn as unknown as Spawn,
-  timeoutMs: number = LIST_MODELS_TIMEOUT_MS
-): Promise<ModelList> {
-  if (!hasApiBackend(config))
-    return Promise.reject(new Error("Reinstall the panel to use an API key."));
-  return new Promise((resolve) => {
-    const child = spawn(
-      "wsl.exe",
-      ["--cd", config.workdir, "-e", config.node!, config.apiAgent!, "--list-models"],
-      { windowsHide: true }
-    );
-    let done = false;
-    let buffer = "";
-    let stderr = "";
-    const finish = (list: ModelList): void => {
-      if (done) return;
-      done = true;
-      clearTimeout(timer);
-      resolve(list);
-    };
-    const timer = setTimeout(() => {
-      child.kill();
-      finish(badModelList("Listing the models took too long."));
+// Lists the provider's models in-process from the per-user key file with a
+// 20 s AbortController timeout (CEP Chromium 99 has no AbortSignal.timeout).
+export async function listModels(options: ListModelsOptions = {}): Promise<ModelList> {
+  const keyFile = options.keyFile ?? userPaths().keyFile;
+  const fetchFn = options.fetch ?? globalThis.fetch;
+  const timeoutMs = options.timeoutMs ?? LIST_MODELS_TIMEOUT_MS;
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<ModelList>((resolve) => {
+    timer = setTimeout(() => {
+      // Resolve before aborting so the timeout message wins Promise.race.
+      resolve(badModelList("Listing the models took too long."));
+      controller.abort();
     }, timeoutMs);
-    // A stub child in tests keeps the process alive otherwise.
     (timer as unknown as { unref?: () => void }).unref?.();
-    child.stdout.setEncoding("utf8");
-    child.stderr.setEncoding("utf8");
-    child.stdout.on("data", (chunk: string) => {
-      buffer += chunk;
-      let newline = buffer.indexOf("\n");
-      while (newline >= 0) {
-        const line = buffer.slice(0, newline).trim();
-        buffer = buffer.slice(newline + 1);
-        if (line) {
-          const list = parseModelsLine(line);
-          if (list !== null) {
-            child.kill();
-            finish(list);
-            return;
-          }
-        }
-        newline = buffer.indexOf("\n");
-      }
-    });
-    child.stderr.on("data", (chunk: string) => {
-      stderr = (stderr + chunk).slice(-500);
-    });
-    child.on("error", (error) => {
-      child.kill();
-      finish(badModelList("Could not list the models: " + error.message));
-    });
-    child.on("close", () => {
-      const detail = stderr.trim();
-      finish(
-        badModelList(
-          detail
-            ? "The agent exited before listing models: " + detail.slice(-200)
-            : "The agent did not list any models."
-        )
-      );
-    });
   });
+  // Disable fetchModels's inner 15 s timer so this 20 s timeout is the one that fires.
+  const work = listModelsForKeyFile(keyFile, fetchFn, controller.signal, 0)
+    .then((raw) => sanitizeModelList(raw))
+    .catch((error: unknown) =>
+      badModelList(
+        "Could not list the models: " +
+          (error instanceof Error ? error.message.slice(0, 200) : "unknown error")
+      )
+    );
+  try {
+    return await Promise.race([work, timeout]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
 }
 interface ToolResultBlock {
   type: "tool_result";
@@ -412,9 +369,12 @@ export const PANEL_EFFORTS = ["low", "medium", "high", "xhigh", "max"];
 export function createAgent(
   initial: AgentConfig,
   onEvent: (event: AgentEvent) => void,
-  spawn: Spawn = nodeSpawn as unknown as Spawn
+  spawn: Spawn = nodeSpawn as unknown as Spawn,
+  apiSpawn: ApiSpawn = inPanelSpawn
 ): Agent {
   let config = initial;
+  const activeBackend = (): Backend =>
+    config.backend ?? (hasSubscriptionBackend(config) ? "subscription" : "api");
   let child: ChildProcessWithoutNullStreams | null = null;
   let sessionId: string | null = null;
   let busy = false;
@@ -536,9 +496,15 @@ export function createAgent(
     current?.kill();
   }
   function start(): ChildProcessWithoutNullStreams {
-    const args =
-      config.backend === "api" ? apiArgs(config, sessionId) : claudeArgs(config, sessionId);
-    const process = spawn("wsl.exe", args, { windowsHide: true });
+    const process =
+      activeBackend() === "api"
+        ? apiSpawn({
+            extensionPath: config.extensionPath ?? "",
+            model: config.apiModel ?? null,
+            effort: config.effort ?? null,
+            resume: sessionId
+          })
+        : spawn("wsl.exe", claudeArgs(config, sessionId), { windowsHide: true });
     let buffer = "";
     let stderr = "";
     process.stdout.setEncoding("utf8");
@@ -586,15 +552,13 @@ export function createAgent(
       return sessionId;
     },
     get model() {
-      return (config.backend ?? "subscription") === "api"
-        ? (config.apiModel ?? null)
-        : config.model;
+      return activeBackend() === "api" ? (config.apiModel ?? null) : config.model;
     },
     get effort() {
       return config.effort ?? null;
     },
     get backend() {
-      return config.backend ?? "subscription";
+      return activeBackend();
     },
     send(text: string) {
       const message = text.trim();
@@ -610,7 +574,7 @@ export function createAgent(
       );
     },
     setModel(model: string | null) {
-      const backend = config.backend ?? "subscription";
+      const backend = activeBackend();
       const current = backend === "api" ? (config.apiModel ?? null) : config.model;
       if (model === current) return;
       if (backend === "api") {
@@ -629,9 +593,9 @@ export function createAgent(
       restartWith({ ...config, effort });
     },
     setBackend(backend: Backend) {
-      if (backend === (config.backend ?? "subscription")) return;
-      if (backend === "api" && !hasApiBackend(config))
-        throw new Error("Reinstall the panel to use an API key.");
+      if (backend === activeBackend()) return;
+      if (backend === "subscription" && !hasSubscriptionBackend(config))
+        throw new Error("Claude Code subscription is not configured.");
       restartWith({ ...config, backend });
       sessionId = null;
       usageContext = 0;
