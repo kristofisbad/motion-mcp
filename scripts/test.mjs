@@ -36,7 +36,7 @@ for (const test of tests) {
   });
   compiled.push(outfile);
 }
-const result = spawnSync(process.execPath, ["--test", ...compiled], {
+const result = spawnSync(process.execPath, ["--test", "--test-timeout=60000", ...compiled], {
   cwd: root,
   stdio: "inherit"
 });
