@@ -2,6 +2,7 @@ export { AeBridgeClient, type ClientOptions } from "./bridge-client";
 export { startBridge, type BridgeHandle, type BridgeOptions } from "./bridge-server";
 export { AE_NOT_CONNECTED_HINT, MISMATCH_HINT, MotionAgentError } from "./errors";
 export { cancellable } from "./cancel";
+export { USER_DATA_FOLDER, userDataDir, userPaths, type UserPaths } from "./user-paths";
 export { callHost, hostScript, type CepHost } from "./host-call";
 export { validatePlan } from "./plan-validator";
 export { resolvedPlanProblem } from "./plan-effects";

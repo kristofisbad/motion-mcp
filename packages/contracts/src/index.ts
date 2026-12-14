@@ -17,6 +17,9 @@ export const PROTOCOL = "ae-motion-agent/3";
 export const VERSION = "0.8.0";
 export const BRIDGE_HOST = "127.0.0.1";
 export const BRIDGE_PORT = 38422;
+// Loopback MCP endpoint the panel serves for other apps (Stage 19); figma-to-ae
+// uses 38421.
+export const MCP_HTTP_PORT = 38423;
 export const CEP_BUNDLE_ID = "local.ae-motion-agent";
 export const LIMITS = {
   jsonBytes: 2 * 1024 * 1024,
