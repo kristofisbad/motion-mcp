@@ -266,7 +266,7 @@ const OP_NOTES: Record<string, string> = {
   // Stage 17 item 12 (D34): import and assets.
   importFile:
     PROJECT_HOUSEKEEPING_NOTES +
-    ' Absolute Windows path with whitelisted ext (video: mp4/mov/m4v/avi/webm/mxf; audio: wav/mp3/aac/m4a/aif/aiff; image: png/jpg/jpeg/tif/tiff/exr/psd/tga/bmp/gif; vector: ai/eps/pdf/svg). as: "footage" (default) | "comp" | "compCroppedLayers" (psd/ai only). sequence: true (image exts only, mutually exclusive with comp); frameRate 1-120 (sequence only). Lands in owned "Motion MCP Assets" unless folder is set. Reports data.importedItems.',
+    ' Absolute Windows or macOS path with whitelisted ext (video: mp4/mov/m4v/avi/webm/mxf; audio: wav/mp3/aac/m4a/aif/aiff; image: png/jpg/jpeg/tif/tiff/exr/psd/tga/bmp/gif; vector: ai/eps/pdf/svg). as: "footage" (default) | "comp" | "compCroppedLayers" (psd/ai only). sequence: true (image exts only, mutually exclusive with comp); frameRate 1-120 (sequence only). Lands in owned "Motion MCP Assets" unless folder is set. Reports data.importedItems.',
   placeItem:
     "Adds an existing footage/comp item ({id}) or same-plan importFile/createComp ref ({ref}, project target only) as an owned layer. In project-targeted plans pass comp: {id}|{ref} (above unavailable). Audio-only items create an audio layer (omit position). startFrame defaults to 0.",
   replaceSource:
@@ -473,7 +473,7 @@ export const TOOLS = [
         reference: {
           type: "string",
           description:
-            "Absolute local Windows path to the PNG or JPEG reference, e.g. C:\\Users\\you\\frame.png.",
+            "Absolute local path to the PNG or JPEG reference, e.g. C:\\Users\\you\\frame.png or /Users/you/frame.png.",
           maxLength: BATCH_CONTRACT.imageFile.maxLength
         },
         compId: idSchema,

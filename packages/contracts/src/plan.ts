@@ -2071,7 +2071,7 @@ export function planProblem(
     if (op.op === "applyPreset" && !presetFile(op.file))
       return issue(
         "INVALID_VALUE",
-        "applyPreset file is an absolute Windows .ffx path (C:\\...\\name.ffx) inside After Effects' Presets folder or the user's Adobe/After Effects <year>/User Presets folder.",
+        "applyPreset file is an absolute .ffx path (C:\\...\\name.ffx or /Applications/.../name.ffx) inside After Effects' Presets folder or the user's Adobe/After Effects <year>/User Presets folder.",
         index
       );
     if (creation && own(op, "name") && !text(op.name, 256))

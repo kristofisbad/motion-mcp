@@ -144,7 +144,7 @@ The unit the AI submits for create/edit work.
   operation is introduced. Native tests remove only this run's recorded,
   unchanged, unreferenced footage and exact empty new folders after scratch comps.
 - `createImage {ref, name?, file, position?, size?, like?}`: imports an absolute
-  local Windows PNG/JPEG path (no UNC/device paths or `.`/`..`, ≤ 260 chars,
+  local Windows or macOS PNG/JPEG path (no UNC/device paths or `.`/`..`, ≤ 260 chars,
   ≤ 50 MB) into one owned "Motion MCP Assets" folder. `position` is
   required unless `like` is given. With `like` (`{id}`, `{ref}`, or in a
   project-targeted plan `{compId, id}`): places the new footage layer directly
@@ -716,9 +716,9 @@ __proto__ constructor` refuse `UNSUPPORTED`; so do `#`/`@` directives outside
   expression-driven property reports `expression: true`, `expressionText` (first
   500 characters), `expressionLength`, `preExpressionValue` and `expressionError`.
 - `applyPreset {layer, file}` runs `layer.applyPreset(File)`. `file` is an
-  absolute `.ffx` path under one of three roots: the running AE's
-  `Support Files/Presets`, `Documents/Adobe/After Effects <year>/User Presets`
-  and the server's generated-preset folder (`%LOCALAPPDATA%/ae-motion-agent/presets`);
+  absolute `.ffx` path (Windows `C:\...` or macOS `/...`) under one of three roots: the running AE's
+  `Support Files/Presets` (Windows) or `/Applications/Adobe After Effects <year>/Presets` (macOS), `Documents/Adobe/After Effects <year>/User Presets`
+  and the server's generated-preset folder (`%LOCALAPPDATA%/ae-motion-agent/presets` on Windows, `~/Library/Application Support/ae-motion-agent/presets` on macOS);
   `..`, `%` (URI-decoded by ExtendScript `File`), aliases/links, other roots
   (re-checked on `file.fsName` after `new File(path)`) and non-FFX content
   refuse `UNSUPPORTED` or `INVALID_VALUE` in preflight, a missing file
@@ -742,12 +742,12 @@ expressionsRemoved, expressionsKept}`; the one-based `index` addresses the
 [{pos: 0..1, color: "#RRGGBB", alpha?: 0..1}], ...}` with 2-64 stops sorted by
   `pos` (`setEffectParams` takes no `outputCycle`: the cycle is baked in when the
   effect is added). The executor (not a dry run) reads the running AE's
-  `Presets/Synthetics/CD Back.ffx` (the install folder comes from `status.installPath`),
+  `Presets/Synthetics/CD Back.ffx` (the install folder comes from `status.installPath`, resolved to the parent of `.app` on macOS),
   parses the RIFX chunk tree (big-endian sizes, padding), locates exactly one
   `aRbp` of 520 bytes in the `aRbs` list after the `tdbs` list after the `tdmn`
   `APC Colorama-0012`, writes the cycle there (64 entries of 8 bytes: u32
   position 0..65535, then A R G B; then a u32 count and 4 zero bytes) and saves
-  the copy as `%LOCALAPPDATA%/ae-motion-agent/presets/colorama-<hash>.ffx`. A
+  the copy as `%LOCALAPPDATA%/ae-motion-agent/presets/colorama-<hash>.ffx` (Windows) or `~/Library/Application Support/ae-motion-agent/presets/colorama-<hash>.ffx` (macOS). A
   different layout refuses `UNSUPPORTED` before any mutation. The compiled batch
   is still one operation per plan operation: `applyPreset {file:
 "generated:<hash>", keep: ["APC Colorama"], expressions: false, effectRef, name,
@@ -1599,9 +1599,9 @@ layers: [{layerId, oldSize, newSize, oldWidth, newWidth}]}`.
 ### Import and assets (D34)
 
 - `importFile {ref, file, as?, sequence?, frameRate?, folder?}` (project-targeted
-  plans only; comp plans refuse `VALIDATION_FAILED`): imports a local Windows
+  plans only; comp plans refuse `VALIDATION_FAILED`): imports a local
   file into the project via `ImportOptions`.
-  - `file` must be an absolute local drive path (`C:\...`, no UNC, no `.`/`..`
+  - `file` must be an absolute local path (`C:\...` or `/...`, no UNC/device paths, no `.`/`..`
     traversal, max 260 chars, max 4 GB) whose extension is in the whitelist
     (matched case-insensitively, so camera files like `.MP4`/`.MOV` pass):
     video (`mp4`, `mov`, `m4v`, `avi`, `webm`, `mxf`), audio (`wav`, `mp3`,

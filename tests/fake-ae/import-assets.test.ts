@@ -207,3 +207,28 @@ test("FakeAe importFile, placeItem, replaceSource, replaceFootage and ae_list_it
   assert.equal(cyclic.error?.code, "INVALID_VALUE");
   assert.equal(cyclic.error?.operationIndex, 3);
 });
+
+test("FakeAe validates, compiles and runs a plan with macOS image and import paths", async () => {
+  const fake = new FakeAe();
+  const ctx = await capturePlanContext(fake, 12);
+  const res = await applyPlan(
+    fake,
+    {
+      schemaVersion: 1,
+      target: { compId: 12, expectRevision: ctx.revision },
+      intent: "Mac image",
+      assumptions: [],
+      operations: [
+        {
+          op: "createImage",
+          ref: "logo",
+          file: "/Users/K/Desktop/logo.png",
+          position: [960, 540]
+        }
+      ]
+    },
+    ctx,
+    { requestId: "mac_img_e2e" }
+  );
+  assert.equal(res.status, "ok", res.error?.message);
+});

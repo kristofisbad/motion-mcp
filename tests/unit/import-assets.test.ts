@@ -94,18 +94,35 @@ test("importFilePath validates absolute local drive paths and extension whitelis
     "svg"
   ]) {
     assert.equal(importFilePath(`C:\\assets\\sample.${ext}`), true, `ext ${ext} allowed`);
+    assert.equal(importFilePath(`/Users/k/assets/sample.${ext}`), true, `mac ext ${ext} allowed`);
     assert.equal(importFileExtension(`C:\\assets\\sample.${ext}`), ext.toLowerCase());
   }
-  // Refused paths: UNC, relative, traversal, bad extensions, too long
+  // Refused paths: UNC, relative, ~, traversal, double slash, control chars, bad extensions, too long
   assert.equal(importFilePath("\\\\server\\share\\a.mp4"), false);
+  assert.equal(importFilePath("//server/share/a.mp4"), false);
+  assert.equal(importFilePath("/\\server\\share\\a.mp4"), false);
+  assert.equal(importFilePath("/\\\\?\\C:\\a.mp4"), false);
+  assert.equal(importFilePath("C:\\assets\\%2e%2e\\a.mp4"), false);
+  assert.equal(importFilePath("C:\\assets\\a%2fb.mp4"), false);
+  assert.equal(importFilePath("C:\\assets\\a%5cb.mp4"), false);
+  assert.equal(importFilePath("/tmp/%2e%2e/a.mp4"), false);
+  assert.equal(importFilePath("/tmp/a%2fb.mp4"), false);
+  assert.equal(importFilePath("/tmp/a%5cb.mp4"), false);
   assert.equal(importFilePath("assets\\a.mp4"), false);
-  assert.equal(importFilePath("/tmp/a.mp4"), false);
+  assert.equal(importFilePath("~/a.mp4"), false);
+  assert.equal(importFilePath("/tmp/a.mp4"), true);
   assert.equal(importFilePath("C:\\assets\\..\\a.mp4"), false);
   assert.equal(importFilePath("C:\\assets\\.\\a.mp4"), false);
+  assert.equal(importFilePath("/tmp/../a.mp4"), false);
+  assert.equal(importFilePath("/tmp/./a.mp4"), false);
+  assert.equal(importFilePath("/tmp/a\nb.mp4"), false);
+  assert.equal(importFilePath("/tmp/"), false);
   assert.equal(importFilePath("C:\\assets\\script.jsx"), false);
+  assert.equal(importFilePath("/tmp/script.jsx"), false);
   assert.equal(importFilePath("C:\\assets\\project.aep"), false);
   assert.equal(importFilePath("C:\\assets\\exec.exe"), false);
   assert.equal(importFilePath("C:\\" + "a".repeat(260) + ".png"), false);
+  assert.equal(importFilePath("/" + "a".repeat(260) + ".png"), false);
 });
 
 test("importFile compiles defaults and enforces as, sequence, frameRate and folder rules", () => {
@@ -454,12 +471,20 @@ test("D34 review: the JSON-schema file pattern accepts any case of whitelisted e
     "C:\\media\\shot_0001.PNG",
     "C:\\media\\voice.WAV",
     "C:\\media\\logo.SVG",
-    "C:\\media\\ui.PSD"
+    "C:\\media\\ui.PSD",
+    "/Users/k/media/clip.MP4",
+    "/Users/k/media/ui.PSD"
   ]) {
     assert.ok(schemaPattern.test(file), `${file} matches the schema pattern`);
     assert.ok(importFilePath(file), `${file} passes the TS validator`);
   }
-  for (const file of ["C:\\media\\a.jsx", "C:\\media\\a.AEP", "C:\\media\\noext"]) {
+  for (const file of [
+    "C:\\media\\a.jsx",
+    "C:\\media\\a.AEP",
+    "C:\\media\\noext",
+    "/\\server\\share\\a.mp4",
+    "/tmp/%2e%2e/a.mp4"
+  ]) {
     assert.ok(!schemaPattern.test(file), `${file} rejected by the schema pattern`);
     assert.ok(!importFilePath(file), `${file} rejected by the TS validator`);
   }

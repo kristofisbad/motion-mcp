@@ -612,3 +612,49 @@ test("ES3 host D34 review: footageKind classifies gif as video, missing/placehol
   assert.equal(aud30.durationFrames, 60);
   assert.equal(aud30.frameRate, 30);
 });
+
+test("ES3 host importFile accepts macOS POSIX paths and refuses traversal or ~", () => {
+  const h = native();
+  h.evaluate(`
+    stubFiles["/Users/k/media/clip.mp4"] = { length: 1024, width: 1920, height: 1080, isStill: false, duration: 2, frameRate: 24 };
+  `);
+  const ok = h.applyProject([
+    {
+      op: "importFile",
+      ref: "vid",
+      file: "/Users/k/media/clip.mp4",
+      as: "footage",
+      sequence: false,
+      frameRate: null,
+      folder: null
+    }
+  ]);
+  assert.equal(ok.status, "ok", JSON.stringify(ok.error));
+  for (const bad of [
+    "~/media/clip.mp4",
+    "/Users/k/../clip.mp4",
+    "//server/clip.mp4",
+    "/\\server\\share\\clip.mp4",
+    "/\\\\?\\C:\\clip.mp4",
+    "C:\\media\\%2e%2e\\clip.mp4",
+    "C:\\media\\a%2fb.mp4",
+    "C:\\media\\a%5cb.mp4",
+    "/Users/k/%2e%2e/clip.mp4",
+    "/Users/k/a%2fb.mp4",
+    "/Users/k/a%5cb.mp4",
+    "/Users/k/a.jsx"
+  ]) {
+    const res = h.applyProject([
+      {
+        op: "importFile",
+        ref: "bad",
+        file: bad,
+        as: "footage",
+        sequence: false,
+        frameRate: null,
+        folder: null
+      }
+    ]);
+    assert.equal(res.error?.code, "INVALID_VALUE", bad);
+  }
+});

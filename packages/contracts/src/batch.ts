@@ -75,7 +75,7 @@ function importFilePathPattern(): string {
     .flat()
     .sort((a, b) => b.length - a.length);
   return (
-    '^[A-Za-z]:\\\\(?:[^<>:"/\\\\|?*\\u0000-\\u001f]+\\\\)*[^<>:"/\\\\|?*\\u0000-\\u001f]+\\.(?:' +
+    '^(?:[A-Za-z]:\\\\(?:[^<>:"/\\\\|?*%\\u0000-\\u001f]+\\\\)*[^<>:"/\\\\|?*%\\u0000-\\u001f]+|\\/(?:[^\\/\\\\%\\u0000-\\u001f]+\\/)*[^\\/\\\\%\\u0000-\\u001f]+)\\.(?:' +
     all.map(caseInsensitiveExtension).join("|") +
     ")$"
   );
@@ -329,20 +329,21 @@ export const BATCH_CONTRACT = {
     shutterPhaseMin: -360,
     shutterPhaseMax: 360
   },
-  // createImage: an absolute local drive path the user gave (no UNC or device
-  // paths, no "..", PNG/JPEG only); the host also checks existence and size.
+  // createImage: an absolute local path the user gave (Windows drive or macOS
+  // POSIX, no UNC/device paths, no "..", PNG/JPEG only); the host also checks
+  // existence and size.
   imageFile: {
     pattern:
-      '^[A-Za-z]:\\\\(?:[^<>:"/\\\\|?*\\u0000-\\u001f]+\\\\)*[^<>:"/\\\\|?*\\u0000-\\u001f]+\\.(?:png|jpe?g)$',
+      '^(?:[A-Za-z]:\\\\(?:[^<>:"/\\\\|?*%\\u0000-\\u001f]+\\\\)*[^<>:"/\\\\|?*%\\u0000-\\u001f]+|\\/(?:[^\\/\\\\%\\u0000-\\u001f]+\\/)*[^\\/\\\\%\\u0000-\\u001f]+)\\.(?:png|jpe?g)$',
     maxLength: 260,
     maxBytes: 50 * 1024 * 1024
   },
   // Stage 17 item 12 (D34): general footage/comp import and footage replacement.
-  // Same absolute local drive path rules as createImage (no UNC, device paths,
-  // or "."/".." segments); extension whitelist covers video, audio, still/sequence
-  // images and vectors. The extension alternation is written with character
-  // classes so the JSON schema pattern itself accepts any case (.MP4, .MOV):
-  // schema patterns carry no case-insensitive flag.
+  // Same absolute local path rules as createImage (Windows drive or macOS POSIX,
+  // no UNC, device paths, or "."/".." segments); extension whitelist covers video,
+  // audio, still/sequence images and vectors. The extension alternation is
+  // written with character classes so the JSON schema pattern itself accepts any
+  // case (.MP4, .MOV): schema patterns carry no case-insensitive flag.
   importFile: {
     pattern: importFilePathPattern(),
     maxLength: 260,
@@ -358,7 +359,8 @@ export const BATCH_CONTRACT = {
   // server settings; the host enforces the text guards and engine regardless.
   expressions: EXPRESSION_CONTRACT,
   // applyPreset (D16): .ffx files from allowed roots only. "generated:<hash>"
-  // names a preset the server wrote into LOCALAPPDATA/ae-motion-agent/presets.
+  // names a preset the server wrote into LOCALAPPDATA/ae-motion-agent/presets
+  // (Windows) or ~/Library/Application Support/ae-motion-agent/presets (macOS).
   presets: {
     maxPath: 260,
     maxKeep: 8,
@@ -2247,21 +2249,31 @@ export function presetFile(value: unknown): value is string {
   if (typeof value !== "string" || value.length === 0 || value.includes("\0")) return false;
   const { presets } = BATCH_CONTRACT;
   if (value.startsWith(presets.generated)) return new RegExp(presets.generatedPattern).test(value);
-  return (
-    value.length <= presets.maxPath &&
-    /^[A-Za-z]:[\\/]/.test(value) &&
-    value.toLowerCase().endsWith(presets.extension) &&
-    !/[<>"|?*%]/.test(value.slice(2)) &&
-    !value.slice(2).includes(":") &&
-    !value.split(/[\\/]/).some((part) => part === ".." || part === ".")
-  );
+  if (value.length > presets.maxPath || !value.toLowerCase().endsWith(presets.extension))
+    return false;
+  if (/^[A-Za-z]:[\\/]/.test(value)) {
+    const rest = value.slice(2);
+    return (
+      !/[<>"|?*%]/.test(rest) &&
+      !rest.includes(":") &&
+      !rest.split(/[\\/]/).some((part) => part === ".." || part === ".")
+    );
+  }
+  if (value.startsWith("/")) {
+    return (
+      !value.includes("//") &&
+      !/[\\%\u0000-\u001f]/.test(value) &&
+      !value.split("/").some((part) => part === ".." || part === ".")
+    );
+  }
+  return false;
 }
 export function imageFile(value: unknown): value is string {
   return (
     typeof value === "string" &&
     value.length <= BATCH_CONTRACT.imageFile.maxLength &&
     new RegExp(BATCH_CONTRACT.imageFile.pattern, "i").test(value) &&
-    !value.split("\\").some((part) => part === ".." || part === ".")
+    !value.split(/[\\/]/).some((part) => part === ".." || part === ".")
   );
 }
 export function importFilePath(value: unknown): value is string {
@@ -2269,7 +2281,7 @@ export function importFilePath(value: unknown): value is string {
     typeof value === "string" &&
     value.length <= BATCH_CONTRACT.importFile.maxLength &&
     new RegExp(BATCH_CONTRACT.importFile.pattern, "i").test(value) &&
-    !value.split("\\").some((part) => part === ".." || part === ".")
+    !value.split(/[\\/]/).some((part) => part === ".." || part === ".")
   );
 }
 export function importFileExtension(filePath: string): string {

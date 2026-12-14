@@ -133,7 +133,7 @@ function batchRef(value) {
     value !== "__proto__"
   );
 }
-// "generated:<hash>" or an absolute drive path to a .ffx without "." / ".." parts.
+// "generated:<hash>" or an absolute Windows/macOS path to a .ffx without "." / ".." parts.
 function validPresetFile(value) {
   var presets = contract.batch.presets,
     parts,
@@ -142,14 +142,25 @@ function validPresetFile(value) {
   if (typeof value !== "string" || value.length === 0 || value.indexOf("\0") !== -1) return false;
   if (value.substr(0, presets.generated.length) === presets.generated)
     return new RegExp(presets.generatedPattern).test(value);
-  if (value.length > presets.maxPath || !/^[A-Za-z]:[\\\/]/.test(value)) return false;
-  if (value.substr(value.length - presets.extension.length).toLowerCase() !== presets.extension)
+  if (
+    value.length > presets.maxPath ||
+    value.substr(value.length - presets.extension.length).toLowerCase() !== presets.extension
+  )
     return false;
-  rest = value.substr(2);
-  if (/[<>"|?*%]/.test(rest) || rest.indexOf(":") !== -1) return false;
-  parts = rest.split(/[\\\/]/);
-  for (i = 0; i < parts.length; i += 1) if (parts[i] === ".." || parts[i] === ".") return false;
-  return true;
+  if (/^[A-Za-z]:[\\\/]/.test(value)) {
+    rest = value.substr(2);
+    if (/[<>"|?*%]/.test(rest) || rest.indexOf(":") !== -1) return false;
+    parts = rest.split(/[\\\/]/);
+    for (i = 0; i < parts.length; i += 1) if (parts[i] === ".." || parts[i] === ".") return false;
+    return true;
+  }
+  if (value.charAt(0) === "/") {
+    if (value.indexOf("//") !== -1 || /[\\%\u0000-\u001f]/.test(value)) return false;
+    parts = value.split("/");
+    for (i = 0; i < parts.length; i += 1) if (parts[i] === ".." || parts[i] === ".") return false;
+    return true;
+  }
+  return false;
 }
 function writeSpec(path) {
   var i, spec;
@@ -1535,7 +1546,7 @@ function validLayerStyleParams(style, params) {
   }
   return true;
 }
-// Absolute local drive path to a PNG/JPEG (the contract pattern), no "." or "..".
+// Absolute local path to a PNG/JPEG (the contract pattern), no "." or "..".
 function validImageFile(value) {
   var parts, i;
   if (
@@ -1544,7 +1555,7 @@ function validImageFile(value) {
     !new RegExp(contract.batch.imageFile.pattern, "i").test(value)
   )
     return false;
-  parts = value.split("\\");
+  parts = value.split(/[\\\/]/);
   for (i = 0; i < parts.length; i += 1) if (parts[i] === ".." || parts[i] === ".") return false;
   return true;
 }
@@ -10163,6 +10174,16 @@ function sealedEffectsMessage() {
   return "applyPreset adds effects this plan cannot address; apply it last on the layer and inspect it again before editing its effects.";
 }
 // ---- presets ----
+function generatedPresetBase() {
+  var base;
+  if ($.os && $.os.indexOf("Mac") !== -1) {
+    if (Folder.userData && Folder.userData.fsName) return Folder.userData.fsName;
+    base = $.getenv("HOME");
+    return base ? base + "/Library/Application Support" : "";
+  }
+  base = $.getenv("LOCALAPPDATA");
+  return base || "";
+}
 function presetRoots() {
   var presets = contract.batch.presets,
     roots = [],
@@ -10170,6 +10191,8 @@ function presetRoots() {
     base;
   try {
     base = Folder.appPackage.fsName;
+    if (base && /\.app$/i.test(base) && Folder.appPackage.parent && Folder.appPackage.parent.fsName)
+      base = Folder.appPackage.parent.fsName;
     if (base) roots[roots.length] = normalizeRoot(base + "/" + presets.installFolder);
   } catch (installError) {
     base = null;
@@ -10183,7 +10206,7 @@ function presetRoots() {
   } catch (documentsError) {
     base = null;
   }
-  base = $.getenv("LOCALAPPDATA");
+  base = generatedPresetBase();
   if (base) roots[roots.length] = normalizeRoot(base + "/" + presets.generatedFolder);
   return roots;
 }
@@ -10205,7 +10228,7 @@ function resolvePresetFile(reference) {
     path,
     file;
   if (reference.substr(0, presets.generated.length) === presets.generated) {
-    folder = $.getenv("LOCALAPPDATA");
+    folder = generatedPresetBase();
     if (!folder) fail("UNSUPPORTED", "The generated preset folder is unavailable.");
     path =
       normalizeRoot(folder + "/" + presets.generatedFolder) +
@@ -12042,7 +12065,7 @@ function validImportFile(value) {
     !new RegExp(contract.batch.importFile.pattern, "i").test(value)
   )
     return false;
-  parts = value.split("\\");
+  parts = value.split(/[\\\/]/);
   for (i = 0; i < parts.length; i += 1) if (parts[i] === ".." || parts[i] === ".") return false;
   return true;
 }

@@ -1405,7 +1405,15 @@
       installPath = null,
       key;
     try {
-      if (Folder.appPackage && Folder.appPackage.fsName) installPath = Folder.appPackage.fsName;
+      if (Folder.appPackage && Folder.appPackage.fsName) {
+        installPath = Folder.appPackage.fsName;
+        if (
+          /\.app$/i.test(installPath) &&
+          Folder.appPackage.parent &&
+          Folder.appPackage.parent.fsName
+        )
+          installPath = Folder.appPackage.parent.fsName;
+      }
     } catch (installError) {
       installPath = null;
     }

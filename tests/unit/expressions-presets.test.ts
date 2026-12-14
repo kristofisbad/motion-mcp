@@ -26,6 +26,7 @@ import {
   capturePlanContext,
   compilePlan,
   expressionsEnabled,
+  generatedPresetFolder,
   nodePresetIo,
   patchColoramaPreset,
   readColoramaCycle,
@@ -163,6 +164,11 @@ test("plan shapes: setExpression, applyPreset and outputCycle", () => {
       expression: "time"
     },
     { op: "applyPreset", layer: { id: 1 }, file: "C:\\Program Files\\Adobe\\Presets\\a.ffx" },
+    {
+      op: "applyPreset",
+      layer: { id: 1 },
+      file: "/Applications/Adobe After Effects 2026/Presets/a.ffx"
+    },
     { op: "addEffect", layer: { id: 1 }, effect: COLORAMA, outputCycle: CYCLE }
   ];
   for (const op of good) assert.equal(planProblem(opPlan([op])), undefined, JSON.stringify(op));
@@ -952,10 +958,24 @@ test("presetFile and ES3 host refuse %XX escapes and re-check resolved file.fsNa
     "C:\\Program Files\\Adobe\\Adobe After Effects 2027\\Support Files\\Presets\\%2e%2e\\evil.ffx",
     "C:\\Program Files\\Adobe\\Adobe After Effects 2027\\Support Files\\Presets\\a%2fb.ffx",
     "C:\\Program Files\\Adobe\\Adobe After Effects 2027\\Support Files\\Presets\\a%5cb.ffx",
-    "C:\\Users\\test\\Documents\\Adobe\\After Effects 2027\\User Presets\\100%glow.ffx"
+    "C:\\Users\\test\\Documents\\Adobe\\After Effects 2027\\User Presets\\100%glow.ffx",
+    "~/Presets/a.ffx",
+    "//server/share/a.ffx",
+    "/\\server\\share\\a.ffx",
+    "/\\\\?\\C:\\a.ffx",
+    "/Applications/Adobe After Effects 2026/Presets/../evil.ffx",
+    "/Applications/Adobe After Effects 2026/Presets/./evil.ffx",
+    "/Applications/Adobe After Effects 2026/Presets/100%glow.ffx",
+    "/Applications/Adobe After Effects 2026/Presets/bad\nglow.ffx",
+    "/Applications/Adobe After Effects 2026/Presets/a.txt",
+    "/" + "a".repeat(260) + ".ffx"
   ]) {
     assert.equal(presetFile(bad), false, bad);
   }
+  assert.equal(
+    presetFile("/Applications/Adobe After Effects 2026/Presets/Synthetics/CD Back.ffx"),
+    true
+  );
   const f = es3();
   f.evaluate(`
     var layerB = makeLayer("shape"); allLayers.push(layerB);
@@ -978,20 +998,26 @@ test("presetFile and ES3 host refuse %XX escapes and re-check resolved file.fsNa
     var layerBId = layerB.id;
   `);
   const id = f.evaluate("layerBId") as number;
-  // % in preset path is refused by validPresetFile (INVALID_VALUE).
-  const pct = f.apply([
-    {
-      op: "applyPreset",
-      layer: { id },
-      file: "C:\\Program Files\\Adobe\\Adobe After Effects 2027\\Support Files\\Presets\\%2e%2e\\evil.ffx",
-      keep: null,
-      expressions: false,
-      effectRef: null,
-      name: null,
-      params: []
-    }
-  ]);
-  assert.equal(pct.error?.code, "INVALID_VALUE");
+  // % and POSIX backslash in preset path are refused by validPresetFile (INVALID_VALUE).
+  for (const badHostPath of [
+    "C:\\Program Files\\Adobe\\Adobe After Effects 2027\\Support Files\\Presets\\%2e%2e\\evil.ffx",
+    "/\\server\\share\\a.ffx",
+    "/\\\\?\\C:\\a.ffx"
+  ]) {
+    const refused = f.apply([
+      {
+        op: "applyPreset",
+        layer: { id },
+        file: badHostPath,
+        keep: null,
+        expressions: false,
+        effectRef: null,
+        name: null,
+        params: []
+      }
+    ]);
+    assert.equal(refused.error?.code, "INVALID_VALUE", badHostPath);
+  }
   // Resolved file.fsName outside roots is refused by resolvePresetFile (UNSUPPORTED).
   const escaped = f.apply([
     {
@@ -1171,10 +1197,111 @@ test("launcher argument handling forces expressions off with --expressions=off",
   }
 });
 
+test("generatedPresetFolder resolves per platform and ES3 host accepts macOS preset roots", () => {
+  assert.equal(
+    generatedPresetFolder({ LOCALAPPDATA: "C:\\Users\\you\\AppData\\Local" }, "win32"),
+    "C:\\Users\\you\\AppData\\Local\\ae-motion-agent\\presets"
+  );
+  assert.throws(() => generatedPresetFolder({}, "win32"), /LOCALAPPDATA/);
+  assert.equal(
+    generatedPresetFolder(
+      { LOCALAPPDATA: "C:\\Users\\you\\AppData\\Local" },
+      "darwin",
+      "/Users/you"
+    ),
+    "/Users/you/Library/Application Support/ae-motion-agent/presets"
+  );
+  assert.equal(
+    generatedPresetFolder({}, "linux", "/home/you"),
+    "/home/you/.cache/ae-motion-agent/presets"
+  );
+
+  const f = es3();
+  f.evaluate(`
+    var layerB = makeLayer("shape"); allLayers.push(layerB);
+    var macInstall = "/Applications/Adobe After Effects 2026/Presets/Synthetics/CD Back.ffx";
+    var macUser = "/Users/test/Documents/Adobe/After Effects 2027/User Presets/glow.ffx";
+    var macGen = "/Users/test/Library/Application Support/ae-motion-agent/presets/colorama-0123456789abcdef0123456789.ffx";
+    $.os = "Macintosh OS 14.0";
+    // Even if LOCALAPPDATA is set, Mac must check $.os before LOCALAPPDATA.
+    $.getenv = function (name) { return name === "LOCALAPPDATA" ? "C:/Users/test/AppData/Local" : ""; };
+    Folder.appPackage = {
+      fsName: "/Applications/Adobe After Effects 2026/Adobe After Effects 2026.app",
+      parent: { fsName: "/Applications/Adobe After Effects 2026" }
+    };
+    Folder.myDocuments = { fsName: "/Users/test/Documents" };
+    Folder.userData = { fsName: "/Users/test/Library/Application Support" };
+    File = function (p) {
+      var known = stubFiles[p];
+      this.fsName = p;
+      this.exists = !!known;
+      this.length = known ? known.length : -1;
+      this.alias = false;
+      this.encoding = "";
+      this.open = function () { return !!known; };
+      this.read = function () { return known.head; };
+      this.close = function () {};
+    };
+    stubFiles[macInstall] = { length: 2000, head: "RIFX\\u0000\\u0000\\u0000\\u0000FaFX" };
+    stubFiles[macUser] = { length: 2000, head: "RIFX\\u0000\\u0000\\u0000\\u0000FaFX" };
+    stubFiles[macGen] = { length: 2000, head: "RIFX\\u0000\\u0000\\u0000\\u0000FaFX" };
+    app.effects.push({ matchName: "APC Colorama", displayName: "Colorama" });
+    layerB.applyPreset = function () { write("preset"); layerB.effects.nodes.push({ matchName: "APC Colorama", name: "Colorama", enabled: true, params: [] }); };
+    var layerBId = layerB.id;
+  `);
+  const id = f.evaluate("layerBId") as number;
+  for (const file of [
+    "/Applications/Adobe After Effects 2026/Presets/Synthetics/CD Back.ffx",
+    "/Users/test/Documents/Adobe/After Effects 2027/User Presets/glow.ffx"
+  ]) {
+    const ok = f.apply([
+      {
+        op: "applyPreset",
+        layer: { id },
+        file,
+        keep: null,
+        expressions: false,
+        effectRef: null,
+        name: null,
+        params: []
+      }
+    ]);
+    assert.equal(ok.status, "ok", ok.error?.message);
+  }
+  const genOk = f.apply([
+    {
+      op: "applyPreset",
+      layer: { id },
+      file: "generated:0123456789abcdef0123456789",
+      keep: ["APC Colorama"],
+      expressions: false,
+      effectRef: null,
+      name: null,
+      params: []
+    }
+  ]);
+  assert.equal(genOk.status, "ok", genOk.error?.message);
+  const bad = f.apply([
+    {
+      op: "applyPreset",
+      layer: { id },
+      file: "~/Presets/evil.ffx",
+      keep: null,
+      expressions: false,
+      effectRef: null,
+      name: null,
+      params: []
+    }
+  ]);
+  assert.equal(bad.error?.code, "INVALID_VALUE");
+});
+
 test("nodePresetIo.writePreset uses unique temp names and handles concurrent identical writes", async () => {
   const dir = mkdtempSync(join(tmpdir(), "ae-motion-presets-"));
   const prevLocal = process.env.LOCALAPPDATA;
+  const prevHome = process.env.HOME;
   process.env.LOCALAPPDATA = dir;
+  process.env.HOME = dir;
   try {
     const payload = new Uint8Array([0x52, 0x49, 0x46, 0x58, 1, 2, 3, 4]);
     await Promise.all([
@@ -1182,13 +1309,15 @@ test("nodePresetIo.writePreset uses unique temp names and handles concurrent ide
       nodePresetIo.writePreset("aabbccdd", payload),
       nodePresetIo.writePreset("aabbccdd", payload)
     ]);
-    const presetDir = join(dir, "ae-motion-agent", "presets");
+    const presetDir = generatedPresetFolder();
     const files = readdirSync(presetDir);
     assert.deepEqual(files, ["colorama-aabbccdd.ffx"]);
     assert.equal(Buffer.compare(readFileSync(join(presetDir, files[0]!)), payload), 0);
   } finally {
     if (prevLocal === undefined) delete process.env.LOCALAPPDATA;
     else process.env.LOCALAPPDATA = prevLocal;
+    if (prevHome === undefined) delete process.env.HOME;
+    else process.env.HOME = prevHome;
     rmSync(dir, { recursive: true, force: true });
   }
 });
@@ -1285,7 +1414,7 @@ test("a generated preset is refused as a plan applyPreset and needs keep APC Col
     opPlan([{ op: "applyPreset", layer: { id: 1 }, file: "presets/a.ffx" }])
   );
   assert.equal(path?.code, "INVALID_VALUE");
-  assert.match(path?.message ?? "", /absolute Windows \.ffx path/);
+  assert.match(path?.message ?? "", /absolute \.ffx path/);
 
   const ae = new FakeAe();
   const layer = ae.addLayerTo(12, "shape", "Gradient");
