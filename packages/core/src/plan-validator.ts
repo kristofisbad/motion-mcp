@@ -41,7 +41,8 @@ import {
   type MaskTarget,
   type TextAnimatorsState,
   type PlanAnimatorTarget,
-  type CopyLayerTarget
+  type CopyLayerTarget,
+  type GradientType
 } from "@motion-mcp/contracts";
 import { EFFECT_CATALOG } from "@motion-mcp/contracts/effects";
 import { MotionAgentError } from "./errors";
@@ -238,6 +239,8 @@ interface VectorNode {
   paint?: Partial<Record<PaintField, { keyed: boolean; expressionEnabled: boolean }>>;
   lineJoin?: StrokeLineJoin;
   starType?: StarType;
+  // D33: a gradient's static type; null when keyed, expression-driven or unread.
+  gradientType?: GradientType | null;
   // Stage 17 item 7 (D29): a shape modifier's type and readable param state.
   modifier?: {
     type: ShapeModifierType;
@@ -263,6 +266,11 @@ export function vectorTree(state: VectorState | null): Model["vectors"] {
     const node: VectorNode = { matchName: item.matchName };
     if (item.lineJoin) node.lineJoin = item.lineJoin.value;
     if (item.starType) node.starType = item.starType;
+    if (item.matchName === SHAPES.gradientFill || item.matchName === SHAPES.gradientStroke)
+      node.gradientType =
+        item.type && !item.type.keyed && !item.type.expressionEnabled
+          ? (item.type.value as GradientType)
+          : null;
     if (item.modifier)
       node.modifier = {
         type: item.modifier.type,
@@ -404,6 +412,7 @@ function gradientNode(kind: "fill" | "stroke", patch: Record<string, unknown>): 
   });
   return {
     matchName: kind === "fill" ? SHAPES.gradientFill : SHAPES.gradientStroke,
+    gradientType: (patch.type as GradientType | undefined) ?? "linear",
     ...(kind === "stroke"
       ? { lineJoin: (patch.lineJoin as StrokeLineJoin | undefined) ?? "miter" }
       : {}),
@@ -430,6 +439,16 @@ function gradientNode(kind: "fill" | "stroke", patch: Record<string, unknown>): 
             miterLimit: state("miterLimit")
           }
   };
+}
+// D33: After Effects hides Highlight Length/Angle unless the type is radial, so
+// a highlight write needs the type radial after the patch (mirrors the host).
+function gradientHighlightProblem(
+  patch: Record<string, unknown>,
+  current: GradientType | null | undefined
+): string | undefined {
+  if (patch.highlightLength === undefined && patch.highlightAngle === undefined) return undefined;
+  if (((patch.type as GradientType | undefined) ?? current) === "radial") return undefined;
+  return 'highlightLength and highlightAngle apply only to radial gradients; After Effects hides them on linear ones. Set type "radial" in the same patch.';
 }
 // Shared miterLimit guard reused by setStroke and setGradient (D20, D33).
 function validateMiterLimitPatch(
@@ -1788,6 +1807,11 @@ export function validatePlan(
             op.gradient.lineJoin !== "miter"
           )
             reject("INVALID_VALUE", "miterLimit needs lineJoin miter.");
+          const addHighlight = gradientHighlightProblem(
+            op.gradient as Record<string, unknown>,
+            "linear"
+          );
+          if (addHighlight) reject("UNSUPPORTED", addHighlight);
           group.splice(
             op.index - 1,
             0,
@@ -1801,6 +1825,12 @@ export function validatePlan(
         const isStroke = node.matchName === SHAPES.gradientStroke;
         if (!isFill && !isStroke)
           reject("INVALID_VALUE", "The addressed vector item is not a gradient fill or stroke.");
+        const highlight = gradientHighlightProblem(
+          op.gradient as Record<string, unknown>,
+          node.gradientType
+        );
+        if (highlight) reject("UNSUPPORTED", highlight);
+        if (op.gradient.type !== undefined) node.gradientType = op.gradient.type;
         if (isFill) {
           for (const field of Object.keys(op.gradient))
             if ((BATCH_CONTRACT.gradient.strokeOnlyFields as readonly string[]).includes(field))

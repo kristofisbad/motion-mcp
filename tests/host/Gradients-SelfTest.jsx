@@ -173,22 +173,29 @@
         check(!!gfColors, "probe: G-Fill Grad Colors exists");
         check(!!gfOp, "probe: G-Fill Fill Opacity exists");
         if (gfType) {
+          check(gfType.value === 1, "probe: a new G-Fill starts linear (Grad Type 1)");
           gfType.setValue(1);
           check(gfType.value === 1, "probe: G-Fill Grad Type 1 (linear) reads back 1");
-          // Highlight length/angle writable under linear too
+          // AE 26.5 hides Highlight Length/Angle on linear gradients: setValue
+          // throws "property or a parent property is hidden" (D33 refusal).
           if (gfHLen) {
-            gfHLen.setValue(25);
-            check(near(gfHLen.value, 25), "probe: G-Fill HiLite Length writable under linear");
-          }
-          if (gfHAng) {
-            gfHAng.setValue(45);
-            check(near(gfHAng.value, 45), "probe: G-Fill HiLite Angle writable under linear");
+            var hiddenThrew = false;
+            try {
+              gfHLen.setValue(25);
+            } catch (hiddenErr) {
+              hiddenThrew = /hidden/i.test(String(hiddenErr));
+            }
+            check(hiddenThrew, "probe: G-Fill HiLite Length is hidden (unwritable) under linear");
           }
           gfType.setValue(2);
           check(gfType.value === 2, "probe: G-Fill Grad Type 2 (radial) reads back 2");
           if (gfHLen) {
             gfHLen.setValue(-50);
             check(near(gfHLen.value, -50), "probe: G-Fill HiLite Length -50 under radial");
+          }
+          if (gfHAng) {
+            gfHAng.setValue(45);
+            check(near(gfHAng.value, 45), "probe: G-Fill HiLite Angle writable under radial");
           }
         }
         // Informational probe on ADBE Vector Grad Colors (NOT a failure).

@@ -741,7 +741,20 @@
       complete = true,
       out;
     function visit(group, path) {
-      var i, item, itemPath, entry, color, opacity, width, dashes, size, pos, contents, modifier;
+      var i,
+        item,
+        itemPath,
+        entry,
+        color,
+        opacity,
+        width,
+        dashes,
+        size,
+        pos,
+        contents,
+        modifier,
+        fillRuleProp,
+        fillRuleLabel;
       for (i = 1; i <= group.numProperties && complete; i += 1) {
         if (items.length >= limits.vectorItems) {
           complete = false;
@@ -760,11 +773,6 @@
             color = paintSnapshot(item, shapes.fillColor, 3, comp);
             opacity = paintSnapshot(item, shapes.fillOpacity, 0, comp);
             width = true;
-            var fillRuleProp = item.property(shapes.fillRule);
-            if (fillRuleProp) {
-              var fillRuleLabel = strokeName(contract.batch.fillRules, fillRuleProp.value);
-              if (fillRuleLabel !== null) entry.fillRule = fillRuleLabel;
-            }
           } else {
             color = paintSnapshot(item, shapes.strokeColor, 3, comp);
             opacity = paintSnapshot(item, shapes.strokeOpacity, 0, comp);
@@ -796,6 +804,15 @@
           }
           entry.color = color;
           entry.opacity = opacity;
+          // D32: the fill rule follows color/opacity so the existing field
+          // order of a fill item stays as it was before D32.
+          if (item.matchName === shapes.fill) {
+            fillRuleProp = item.property(shapes.fillRule);
+            if (fillRuleProp) {
+              fillRuleLabel = strokeName(contract.batch.fillRules, fillRuleProp.value);
+              if (fillRuleLabel !== null) entry.fillRule = fillRuleLabel;
+            }
+          }
         } else if (
           item.matchName === shapes.gradientFill ||
           item.matchName === shapes.gradientStroke

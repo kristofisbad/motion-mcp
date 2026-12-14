@@ -474,7 +474,8 @@ by?: "centers"|"gaps", frame?: int}` line layers up by their on-screen boxes
   fill or stroke; `{layer, group, index, kind: "fill"|"stroke", gradient}` adds
   one (and is addressable by later ops in the same plan). Fields: `type`
   (`linear`|`radial`), `start`/`end` (`[x, y]` ±16000), `highlightLength`
-  (-100..100 %), `highlightAngle` (deg), `opacity` (0–100), plus stroke-only
+  (-100..100 %) and `highlightAngle` (deg) only on a radial gradient (set
+  `type: "radial"` in the same patch; new gradients start linear), `opacity` (0–100), plus stroke-only
   `width` (0–16000), `lineCap`, `lineJoin`, `miterLimit` (1–100 under `miter`
   join). Numeric and point fields accept static values or 1–60 `{frame, value,
 ease}` keys. Gradient colour stops (`colors`) are not scriptable and refuse

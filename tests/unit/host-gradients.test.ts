@@ -219,3 +219,29 @@ test("host ES3 refuses setFill/setStroke on gradients, colors, stroke-only on G-
   assert.equal(rMiter.status, "error");
   assert.equal(rMiter.error?.code, "INVALID_VALUE");
 });
+
+test("host ES3 refuses highlight writes unless the gradient is radial after the patch", () => {
+  const f = fixture(SHAPE_WITH_GRADIENTS);
+  // The stub's new G-Fill is linear, like AE's; AE hides its highlight then.
+  const refused = f.apply([
+    { op: "setGradient", layer: { id: 55 }, vector: [1, 2], gradient: { highlightLength: 20 } }
+  ]);
+  assert.equal(refused.status, "error");
+  assert.equal(refused.error?.code, "UNSUPPORTED");
+  assert.equal(refused.error?.partialChanges, false);
+  const added = f.apply([
+    {
+      op: "addGradientFill",
+      layer: { id: 55 },
+      group: [1],
+      index: 1,
+      gradient: { highlightAngle: 10 }
+    } as BatchOperation
+  ]);
+  assert.equal(added.error?.code, "UNSUPPORTED");
+  const ok = f.apply([
+    { op: "setGradient", layer: { id: 55 }, vector: [1, 2], gradient: { type: "radial" } },
+    { op: "setGradient", layer: { id: 55 }, vector: [1, 2], gradient: { highlightLength: 20 } }
+  ]);
+  assert.equal(ok.status, "ok", JSON.stringify(ok));
+});

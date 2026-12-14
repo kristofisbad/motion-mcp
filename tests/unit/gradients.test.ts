@@ -162,9 +162,9 @@ test("setGradient same-plan add is addressable by later ops and shifts sibling i
       group: [1],
       index: 2,
       kind: "fill",
-      gradient: { type: "linear", start: [0, 0], end: [200, 0] }
+      gradient: { type: "radial", start: [0, 0], end: [200, 0] }
     },
-    // Patch the newly added gradient fill at [1, 2].
+    // Patch the newly added (radial) gradient fill at [1, 2].
     {
       op: "setGradient",
       layer: { id: shapeId },
@@ -180,6 +180,50 @@ test("setGradient same-plan add is addressable by later ops and shifts sibling i
     }
   ]);
   assert.equal(validatePlan(plan, ctx), undefined);
+});
+
+test("highlight fields need a radial type after the patch (AE hides them on linear)", () => {
+  const ctx = gradientContext();
+  const shapeId = ctx.layers.find((l) => l.type === "shape")!.id;
+  const outcome = (operations: EditPlan["operations"], context = ctx) => {
+    const err = validatePlan(makePlan(context, operations), context);
+    return err ? err.code + " " + err.message : "ok";
+  };
+  const patch = (vector: number[], gradient: Record<string, unknown>) =>
+    ({
+      op: "setGradient",
+      layer: { id: shapeId },
+      vector,
+      gradient
+    }) as EditPlan["operations"][number];
+  // [1, 2] is inspected linear, [1, 3] inspected radial.
+  assert.match(outcome([patch([1, 2], { highlightLength: 20 })]), /^UNSUPPORTED .*radial/);
+  assert.match(outcome([patch([1, 3], { type: "linear", highlightAngle: 10 })]), /^UNSUPPORTED /);
+  assert.equal(outcome([patch([1, 2], { type: "radial", highlightLength: 20 })]), "ok");
+  assert.equal(outcome([patch([1, 3], { highlightAngle: 10 })]), "ok");
+  // A same-plan type change carries to the next patch of the item.
+  assert.equal(
+    outcome([patch([1, 2], { type: "radial" }), patch([1, 2], { highlightLength: 5 })]),
+    "ok"
+  );
+  // Added gradients start linear.
+  assert.match(
+    outcome([
+      {
+        op: "setGradient",
+        layer: { id: shapeId },
+        group: [1],
+        index: 1,
+        kind: "fill",
+        gradient: { highlightLength: 5 }
+      }
+    ]),
+    /^UNSUPPORTED /
+  );
+  // A keyed inspected type is not provably radial.
+  const keyedCtx = gradientContext();
+  (keyedCtx.layers[0]!.vectors!.items[3] as { type: unknown }).type = prop("radial" as const, true);
+  assert.match(outcome([patch([1, 3], { highlightAngle: 10 })], keyedCtx), /^UNSUPPORTED /);
 });
 
 test("setGradient refuses colors with UNSUPPORTED and ADBE Ramp hint", () => {

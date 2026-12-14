@@ -178,9 +178,9 @@
         "Motion MCP dash keys " + nonce,
         1920,
         1080,
-        2,
-        30000 / 1001,
-        1
+        1,
+        4,
+        30000 / 1001
       );
       comp.comment = owner;
       layer = comp.layers.addShape();
@@ -311,7 +311,11 @@
     check(keyState(spec.pairs[0][1]) === "", "A static gap write removes the old keys");
     check(
       !active(spec.offsetProperty) && keyState(spec.offsetProperty) === "",
-      "The dropped keyed offset slot is inactive and has no keys"
+      "The dropped keyed offset slot is inactive and has no keys (active " +
+        active(spec.offsetProperty) +
+        ", keys '" +
+        keyState(spec.offsetProperty) +
+        "')"
     );
     // (5) A new keyed set replaces the keys wholesale.
     raw = apply([

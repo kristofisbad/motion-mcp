@@ -116,12 +116,21 @@
     require(found, "Missing created ref " + name + ": " + strip(raw));
     return Number(found[1]);
   }
+  // ",1,2," for a result id array, so membership tests need no parsing.
+  function idList(raw, name) {
+    var start = raw.indexOf('"' + name + '":['),
+      end;
+    if (start < 0) return "";
+    start += name.length + 4;
+    end = raw.indexOf("]", start);
+    return "," + raw.substring(start, end) + ",";
+  }
   function convertedEntry(raw) {
     var start = raw.indexOf('"converted":['),
       end;
     require(start >= 0, "Missing converted report: " + strip(raw));
     end = raw.indexOf("]", start);
-    return raw.substring(start + 12, end);
+    return raw.substring(start + '"converted":['.length, end);
   }
   function writeFixture(run) {
     app.beginUndoGroup("Motion MCP convert shapes fixture");
@@ -208,10 +217,17 @@
     );
     check(!!source, "The source layer stays in the comp");
     check(source && source.enabled === false, "AE turned the source layer's video switch off");
+    var createdIds = idList(raw, "createdLayerIds"),
+      changedIds = idList(raw, "changedLayerIds");
     check(
-      raw.indexOf('"createdLayerIds":[' + shapeId + "]") >= 0 &&
-        raw.indexOf('"changedLayerIds":[' + shapeId + "," + textLayer.id + "]") >= 0,
-      "Result lists the created and both changed layer ids: " + strip(raw)
+      createdIds === "," + shapeId + "," &&
+        changedIds.indexOf("," + shapeId + ",") >= 0 &&
+        changedIds.indexOf("," + textLayer.id + ",") >= 0,
+      "Result lists the created and both changed layer ids: created [" +
+        createdIds +
+        "] changed [" +
+        changedIds +
+        "]"
     );
     if (shape) {
       var vectors = shape.property("ADBE Root Vectors Group");
@@ -241,7 +257,7 @@
       doc.text = "AB";
       textProp.setValueAtTime(1, doc);
     });
-    raw = apply([{ op: "convertToShapes", layer: { id: textLayer.id } }]);
+    raw = apply([{ op: "convertToShapes", layer: { id: textLayer.id }, ref: null }]);
     check(
       raw.indexOf('"status":"ok"') >= 0,
       "Keyed Source Text converts without refusal: " + strip(raw)
@@ -267,7 +283,7 @@
     // really exercised.
     otherComp.openInViewer();
     check(app.project.activeItem === otherComp, "otherComp is the active item before the op");
-    raw2 = apply([{ op: "convertToShapes", layer: { id: textLayer.id } }]);
+    raw2 = apply([{ op: "convertToShapes", layer: { id: textLayer.id }, ref: null }]);
     check(
       raw2.indexOf('"status":"ok"') >= 0,
       "Conversion with another active comp applied: " + strip(raw2)
@@ -301,7 +317,7 @@
         scratchIds[scratchIds.length] = item.id;
         return comp.layers.add(item);
       });
-    raw = apply([{ op: "convertToShapes", layer: { id: shapeLayer.id } }]);
+    raw = apply([{ op: "convertToShapes", layer: { id: shapeLayer.id }, ref: null }]);
     check(
       raw.indexOf('"code":"UNSUPPORTED"') >= 0,
       "Shape layer refused UNSUPPORTED: " + strip(raw)
@@ -310,7 +326,7 @@
       raw.indexOf('"partialChanges":false') >= 0,
       "Shape refusal changed nothing: " + strip(raw)
     );
-    raw = apply([{ op: "convertToShapes", layer: { id: solidLayer.id } }]);
+    raw = apply([{ op: "convertToShapes", layer: { id: solidLayer.id }, ref: null }]);
     check(
       raw.indexOf('"code":"UNSUPPORTED"') >= 0,
       "Precomp layer refused UNSUPPORTED: " + strip(raw)
@@ -318,7 +334,7 @@
     writeFixture(function () {
       textLayer.locked = true;
     });
-    raw = apply([{ op: "convertToShapes", layer: { id: textLayer.id } }]);
+    raw = apply([{ op: "convertToShapes", layer: { id: textLayer.id }, ref: null }]);
     check(
       raw.indexOf('"code":"LAYER_LOCKED"') >= 0,
       "Locked layer refused LAYER_LOCKED: " + strip(raw)

@@ -3769,7 +3769,8 @@ function nativeVectorNodes(layer) {
         };
       if (item.matchName === shapes.gradientFill || item.matchName === shapes.gradientStroke) {
         var isGStroke = item.matchName === shapes.gradientStroke,
-          joinProp;
+          joinProp,
+          typeProp = item.property(shapes.gradientType);
         node.paint = {
           type: flags(item, shapes.gradientType),
           start: flags(item, shapes.gradientStart),
@@ -3778,6 +3779,9 @@ function nativeVectorNodes(layer) {
           highlightAngle: flags(item, shapes.gradientHighlightAngle),
           opacity: flags(item, isGStroke ? shapes.strokeOpacity : shapes.fillOpacity)
         };
+        // D33: AE hides the highlight properties unless the type is radial.
+        node.gradientTypeValue =
+          typeProp && typeProp.numKeys === 0 && !typeProp.expressionEnabled ? typeProp.value : null;
         if (isGStroke) {
           node.paint.width = flags(item, shapes.strokeWidth);
           node.paint.lineCap = flags(item, shapes.strokeLineCap);
@@ -7894,11 +7898,12 @@ function setStrokeDashes(layer, path, dashes, comp) {
       values[spec.offsetProperty] = dashes.offset;
     }
   }
-  // Deactivate unwanted slots first so a replacement never merges. A removed
-  // slot takes its keys with it, so a later activation starts unkeyed.
+  // Deactivate unwanted slots first so a replacement never merges. AE 26.5 can
+  // keep a removed keyed slot's keys on the inactive slot, so keys go first.
   for (i = 0; i < names.length; i += 1) {
     name = names[i];
     if (!wanted[name] && strokeDashSlot(layer, path, name).canSetExpression === true) {
+      clearEffectKeys(strokeDashSlot(layer, path, name));
       strokeDashSlot(layer, path, name).remove();
       if (strokeDashSlot(layer, path, name).canSetExpression === true)
         fail("HOST_EXCEPTION", "Native dash removal left the slot active.");
@@ -8337,7 +8342,19 @@ function gradientVectorNode(kind, patch) {
       ? contract.batch.strokeLineJoins[patch.lineJoin]
       : contract.batch.strokeLineJoins.miter;
   }
+  node.gradientTypeValue = own(patch, "type")
+    ? contract.batch.gradientTypes[patch.type]
+    : contract.batch.gradientTypes.linear;
   return node;
+}
+// D33: After Effects hides Highlight Length/Angle unless the gradient type is
+// radial ("property or a parent property is hidden"), so a highlight write needs
+// the type radial after the patch: set in it, or already static radial.
+function gradientHighlightProblem(grad, typeValue) {
+  var effective = own(grad, "type") ? contract.batch.gradientTypes[grad.type] : typeValue;
+  if (!own(grad, "highlightLength") && !own(grad, "highlightAngle")) return null;
+  if (effective === contract.batch.gradientTypes.radial) return null;
+  return 'highlightLength and highlightAngle apply only to radial gradients; After Effects hides them on linear ones. Set type "radial" in the same patch.';
 }
 function preflightGradient(nodes, op, comp) {
   var shapes = contract.batch.shapes,
@@ -8351,7 +8368,8 @@ function preflightGradient(nodes, op, comp) {
     val,
     k,
     propState,
-    miterErr;
+    miterErr,
+    highlightErr;
   for (key in grad)
     if (own(grad, key) && isGradientKeyArray(key, grad[key]))
       for (k = 0; k < grad[key].length; k += 1) frameTime(comp, grad[key][k].frame);
@@ -8359,6 +8377,8 @@ function preflightGradient(nodes, op, comp) {
     group = vectorGroupNodes(nodes, op.group);
     if (op.index > group.length + 1)
       fail("INVALID_VALUE", "The added item's index exceeds the group's item count.");
+    highlightErr = gradientHighlightProblem(grad, contract.batch.gradientTypes.linear);
+    if (highlightErr) fail("UNSUPPORTED", highlightErr);
     group.splice(op.index - 1, 0, gradientVectorNode(gradientAddKind(op.op), grad));
     return;
   }
@@ -8369,6 +8389,12 @@ function preflightGradient(nodes, op, comp) {
   isStroke = node.matchName === shapes.gradientStroke;
   if (!isFill && !isStroke)
     fail("INVALID_VALUE", "The addressed vector item is not a gradient fill or stroke.");
+  highlightErr = gradientHighlightProblem(
+    grad,
+    own(node, "gradientTypeValue") ? node.gradientTypeValue : null
+  );
+  if (highlightErr) fail("UNSUPPORTED", highlightErr);
+  if (own(grad, "type")) node.gradientTypeValue = contract.batch.gradientTypes[grad.type];
   if (isFill) {
     for (key in grad)
       if (own(grad, key) && listed(G.strokeOnlyFields, key))

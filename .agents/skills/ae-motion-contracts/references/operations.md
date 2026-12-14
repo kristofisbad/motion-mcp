@@ -266,7 +266,8 @@ keyed?, keyedTruncated?}` (null for other layer types; older builds without it
   `{frame, value, ease}`, the `setTrimPaths` key format and budget. A set
   replaces every slot it writes: a slot that is keyed today has its keys removed
   before the static value or the new keys are written, and a keyed slot the set
-  deactivates loses its keys with the property. An expression-driven dash, gap or
+  deactivates has its keys removed first (AE 26.5 can keep keys on an inactive
+  slot). An expression-driven dash, gap or
   offset slot refuses the whole set (`UNSUPPORTED`). Keyed dash slots are keyed
   paint: they cannot share a layer with `offsetKeys`/`scaleKeyTiming` in one plan,
   and their frames are `Check:` render frames. Plans and batches name caps and
@@ -1193,9 +1194,13 @@ inTangents, outTangents, closed}`, same bounds as `createShape`). Every field
   order), just like a same-plan created solid fill.
 - `gradient` is a nonempty patch of: `type` (`linear` | `radial`, native
   `ADBE Vector Grad Type` 1 / 2), `start` and `end` (`[x, y]` in layer space
-  relative to the group's transform, ±16000 px), `highlightLength` (-100..100 %,
-  writable for both linear and radial, visible on radial), `highlightAngle`
-  (±360000 deg), `opacity` (0–100), plus stroke-only `width` (0–16000 px),
+  relative to the group's transform, ±16000 px), `highlightLength` (-100..100 %) and
+  `highlightAngle` (±360000 deg) — AE 26.5 hides both on linear gradients and
+  `setValue` throws there, so a patch or add that writes either refuses
+  `UNSUPPORTED` unless the type is radial after it: `type: "radial"` in the same
+  patch, or an inspected static radial type (a keyed or expression-driven type
+  refuses; added gradients start linear). Validator and host preflight both
+  check it, before any change, `opacity` (0–100), plus stroke-only `width` (0–16000 px),
   `lineCap` (`butt`/`round`/`projecting`), `lineJoin` (`miter`/`round`/`bevel`)
   and `miterLimit` (1–100, reusing `setStroke`'s validation and static-miter-join
   rule). `start`, `end`, `highlightLength`, `highlightAngle`, `opacity` and
