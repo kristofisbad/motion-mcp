@@ -1,8 +1,8 @@
 # Motion MCP — Plan
 
-Current stage: **Stage 17 — built-in operations** (Stage 16 was tried,
-dropped by the owner on 2026-12-08 and reverted; D19). Next: **Stage 13 —
-Templates v2**, then the Stage 15 decision. Target: Windows 11 +
+Current stage: **Stage 13 — Templates v2**, waiting for the owner's go
+(Stage 17 shipped 2026-12-14; Stage 16 was tried, dropped by the owner on
+2026-12-08 and reverted; D19). Then the Stage 15 decision. Target: Windows 11 +
 **Adobe After Effects 2026**, the primary tested version (AE 2027 is supported
 by the code but not the primary target; the panel loads in AE 2024 or newer,
 untested below 2026), developed from WSL. Quality target: editable,
@@ -372,90 +372,34 @@ Sizes: S (an evening), M (a few sessions), L (a week+ of spare time).
 
 ### Shipped
 
-| Stage  | Tag        | Delivered                                                                                                               |
-| ------ | ---------- | ----------------------------------------------------------------------------------------------------------------------- |
-| 0      | `stage-0`  | Verified foundation: WSL↔Windows transport, IDs, frame render, undo (D1–D6)                                             |
-| 1      | `stage-1`  | Typed AE engine: bridge, pairing, panel install, low-level batch, revisions, recovery                                   |
-| 2      | `stage-2`  | EditPlan v1: nineteen operations, validator, compiler, executor, fake AE                                                |
-| 3      | `stage-3`  | MCP server, usage guide, audit log                                                                                      |
-| 4      | `stage-4`  | Editing: `stagger`, key retiming, `ae_explain_comp`, `ae_list_comps`, paged inspection                                  |
-| 5      | `stage-5`  | Self-check: `ae_render_frame`, `Check:` warnings, self-check guide                                                      |
-| 7      | `stage-7`  | Scenes: SceneSpec, `ae_build_scene`, curves, rigs, image import, text fit                                               |
-| 8      | —          | Hardening: build check, cancel, large comps, log rotation, uninstall (desktop checks waived)                            |
-| 9      | `stage-9`  | Image recreation: `ae_compare_frames`, recreation guide                                                                 |
-| 9b-1–4 | —          | Scene fixes, effect catalog, effect operations, layer switches and track mattes                                         |
-| 10     | `stage-10` | Efficiency: compact schemas, lean panel session, live progress, −69% tokens                                             |
-| Panel  | —          | Chat panel with Claude Code backend, redesign, model/thinking menus, `+` attachments, lean polish (11-0)                |
-| 11     | `stage-11` | Panel finish: API-key backend (D10), decluttered layout, plain replies; S3 10/10 through the panel                      |
-| —      | —          | Markers: `addMarkers`, `removeOwnedMarkers` (owner request 2026-11-18, for beat grids from video-scripts)               |
-| 12     | `stage-12` | Owner actions: `autocarousel.create`, `cascade.create`, `proxrig.create`, owner-tools guide; leaner panel prompt        |
-| 14     | `stage-14` | Trim paths, roundness, colour keys, text tracking/justify, SceneSpec effects, effects guide                             |
-| —      | —          | OpenTable fix list (2026-11-24/25): cross-comp copies, measure, recolor, fitFont, expressions, presets (D11–D17)        |
-| —      | —          | `placeComp`: place an existing comp as a layer in another comp (owner request 2026-11-25)                               |
-| —      | —          | video-scripts fix list (2026-12-07): stale project, named effect/carousel errors, inspect `fields` + cap                |
-| 16     | —          | Tried and dropped (owner, 2026-12-08): user-installed action packs and Scripts-folder calling — reverted (9d695dc, D19) |
+| Stage  | Tag        | Delivered                                                                                                                     |
+| ------ | ---------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| 0      | `stage-0`  | Verified foundation: WSL↔Windows transport, IDs, frame render, undo (D1–D6)                                                   |
+| 1      | `stage-1`  | Typed AE engine: bridge, pairing, panel install, low-level batch, revisions, recovery                                         |
+| 2      | `stage-2`  | EditPlan v1: nineteen operations, validator, compiler, executor, fake AE                                                      |
+| 3      | `stage-3`  | MCP server, usage guide, audit log                                                                                            |
+| 4      | `stage-4`  | Editing: `stagger`, key retiming, `ae_explain_comp`, `ae_list_comps`, paged inspection                                        |
+| 5      | `stage-5`  | Self-check: `ae_render_frame`, `Check:` warnings, self-check guide                                                            |
+| 7      | `stage-7`  | Scenes: SceneSpec, `ae_build_scene`, curves, rigs, image import, text fit                                                     |
+| 8      | —          | Hardening: build check, cancel, large comps, log rotation, uninstall (desktop checks waived)                                  |
+| 9      | `stage-9`  | Image recreation: `ae_compare_frames`, recreation guide                                                                       |
+| 9b-1–4 | —          | Scene fixes, effect catalog, effect operations, layer switches and track mattes                                               |
+| 10     | `stage-10` | Efficiency: compact schemas, lean panel session, live progress, −69% tokens                                                   |
+| Panel  | —          | Chat panel with Claude Code backend, redesign, model/thinking menus, `+` attachments, lean polish (11-0)                      |
+| 11     | `stage-11` | Panel finish: API-key backend (D10), decluttered layout, plain replies; S3 10/10 through the panel                            |
+| —      | —          | Markers: `addMarkers`, `removeOwnedMarkers` (owner request 2026-11-18, for beat grids from video-scripts)                     |
+| 12     | `stage-12` | Owner actions: `autocarousel.create`, `cascade.create`, `proxrig.create`, owner-tools guide; leaner panel prompt              |
+| 14     | `stage-14` | Trim paths, roundness, colour keys, text tracking/justify, SceneSpec effects, effects guide                                   |
+| —      | —          | OpenTable fix list (2026-11-24/25): cross-comp copies, measure, recolor, fitFont, expressions, presets (D11–D17)              |
+| —      | —          | `placeComp`: place an existing comp as a layer in another comp (owner request 2026-11-25)                                     |
+| —      | —          | video-scripts fix list (2026-12-07): stale project, named effect/carousel errors, inspect `fields` + cap                      |
+| 16     | —          | Tried and dropped (owner, 2026-12-08): user-installed action packs and Scripts-folder calling — reverted (9d695dc, D19)       |
+| 17     | `stage-17` | Built-in operations: strokes/dashes, masks, comp settings, transform, text, shapes, gradients, styles, time, import (D20–D35) |
 
 Rules for all shipped stages are in `ae-motion-contracts`. Stage 6 was never
 used.
 
-### Stage 17 — Built-in operations (M–L, current)
-
-Goal: **every common AE task in one validated step**. Work through the ranked
-gap list in this order:
-
-1. Stroke details on `setStroke` — shipped as static values (contract D20 in
-   `ae-motion-contracts`). Keyable dash/gap/offset keys shipped too
-   (D20 extension).
-2. Masks on any layer — shipped as `addMask`/`setMask`/`setMaskKeys`/
-   `removeMask` (contract D22 in `ae-motion-contracts`).
-3. `setCompSettings` on existing comps — shipped as `setCompSettings`
-   (contract D24 in `ae-motion-contracts`): duration, size, fps, background,
-   work area, motion-blur switch, shutter angle/phase.
-4. Transform control — shipped as `setKeyframes {replace}`, `setKeyEase`,
-   custom eases on `setEffectKeys`, `setSeparateDimensions` with
-   `positionX`/`positionY`, spatial key fields and `setAutoOrient` (contract
-   D27 in `ae-motion-contracts`).
-5. Text — shipped as `addTextAnimator`/`setTextAnimatorSelector`/
-   `removeTextAnimator`, `setTextKeys`, `setTextRangeStyle`, the createText
-   `box` and the extended text style fields (contract D28 in
-   `ae-motion-contracts`).
-6. Shape geometry and keys — shipped as createShape `star`/`contours` and
-   `setShapeGeometry` (contract D32 in `ae-motion-contracts`).
-7. Shape modifiers — shipped as `addShapeModifier`/`setShapeModifier`/
-   `removeShapeModifier` for all eight filters (contract D29 in
-   `ae-motion-contracts`).
-8. Gradient fill/stroke on shapes — shipped as `setGradient` (contract D33
-   in `ae-motion-contracts`); colour stops stay refused (AE reports Grad Colors
-   as NO_VALUE), highlights only on radial gradients.
-9. Layer switches — shipped as `setLayerSwitches` (contract D21 in
-   `ae-motion-contracts`).
-10. Time — shipped as `setTimeRemap` (keys), `freezeFrame`, `setTimeStretch`
-    (negative reverses), `sequenceLayers` and precompose keeping attributes
-    (contract D30 in `ae-motion-contracts`).
-11. Layer styles — shipped as nine `setLayerStyle` styles (contract D31 in
-    `ae-motion-contracts`); gradient colour stops stay refused (not scriptable).
-12. Import and assets — shipped as `importFile`, `placeItem`,
-    `replaceSource`, `replaceFootage` (contract D34 in `ae-motion-contracts`).
-13. Align and distribute to comp or selection — shipped as `align` and
-    `distribute` (contract D26 in `ae-motion-contracts`); layout templates
-    reuse their math.
-14. Project housekeeping: folders, move and rename items and comps — shipped as
-    `createFolder`/`moveItems`/`renameItem` plus `ae_list_items` (contract D25
-    in `ae-motion-contracts`).
-15. Convert text/vector layers to shapes — shipped as `convertToShapes`
-    (contract D35 in `ae-motion-contracts`, two whitelisted menu commands).
-
-Every new operation: a guarded real-AE matchName probe first, fake-AE/ES3
-parity tests, a native harness on AE 2026, and guide text. New operations go
-into `DETAIL_OPERATIONS` (signature fetched on demand with
-`ae_capabilities {ops}`, D23) unless they are core, so MCP tool text stays
-under its 17,500-character budget.
-
-**Checkpoint 17:** the owner prompt suite — "buttcap the lines", "dash this
-stroke", "mask a wipe reveal", "put these in a grid" — each done in one plan on
-AE 2026.
-
-### Stage 13 — Templates v2 (L)
+### Stage 13 — Templates v2 (L, current)
 
 Goal: good-looking motion from the owner's taste, plus layouts and rigs (§4.1).
 
@@ -578,7 +522,5 @@ that includes the measurement tool), park, or drop.
 
 ## 12. Next action
 
-All fifteen Stage 17 items are built and pass the real AE 2026 suites
-(`test:ae:plans` 35 harnesses, `test:ae:batch`, `test:ae:read-only`; 2026-12-14).
-Next: Checkpoint 17, the owner prompt suite above, from an MCP client after
-reconnecting it to the rebuilt server. Then tag `stage-17` and start Stage 13.
+Stage 17 shipped (Checkpoint 17 passed on AE 2026, 2026-12-14). Next: Stage 13,
+Templates v2, after the owner's go.
