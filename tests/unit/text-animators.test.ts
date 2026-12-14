@@ -6,6 +6,7 @@ import {
   EDIT_PLAN_SCHEMA,
   TEXT_DOCUMENT_PATH,
   batchProblem,
+  contextProblem,
   planProblem,
   type BatchOperation,
   type EditPlan,
@@ -509,4 +510,73 @@ test("setTextStyle extension fields compile colors and validate", () => {
   assert.equal(style.leading, 1.5);
   assert.equal(style.allCaps, true);
   assert.equal(batchProblem(batchOf([title, setStyle])), undefined);
+});
+
+// A rig's Expression or Wiggly selector has no percent Start/End/Offset; the
+// host reads each as an absent state. Such a comp must still be editable
+// (a real comp with one was refused as a whole), and the selector itself is
+// refused by name instead of failing in AE.
+test("non-Range text selectors keep the comp editable and refuse selector edits", () => {
+  const absent = { value: null, keyed: false, expressionEnabled: false };
+  const range = (value: number) => ({ value, keyed: false, expressionEnabled: false });
+  const ctx = planContext();
+  ctx.layers[0]!.textAnimators = {
+    complete: true,
+    items: [
+      {
+        index: 1,
+        name: "Rig",
+        properties: { opacity: { value: 0, keyed: false, expressionEnabled: false } },
+        selectors: [
+          {
+            index: 1,
+            basedOn: "characters",
+            units: "percentage",
+            shape: "square",
+            start: range(0),
+            end: range(100),
+            offset: range(0)
+          },
+          {
+            index: 2,
+            basedOn: "words",
+            units: null,
+            shape: null,
+            start: absent,
+            end: absent,
+            offset: absent
+          }
+        ]
+      }
+    ]
+  };
+  assert.equal(contextProblem(ctx), undefined);
+  const edit = (selector: number) =>
+    validatePlan(
+      editPlan(ctx, [
+        {
+          op: "setTextAnimatorSelector",
+          layer: { id: 431 },
+          animator: { index: 1 },
+          selector,
+          patch: { end: 50 }
+        }
+      ]),
+      ctx
+    );
+  assert.equal(edit(1), undefined);
+  const refused = edit(2);
+  assert.equal(refused?.code, "UNSUPPORTED");
+  assert.match(refused!.message, /Expression or Wiggly/);
+  // Other edits on the layer still validate.
+  assert.equal(
+    validatePlan(editPlan(ctx, [{ op: "setText", layer: { id: 431 }, text: "OK" }]), ctx),
+    undefined
+  );
+  // A half-absent selector is still malformed, and the refusal names the layer and part.
+  const broken = structuredClone(ctx);
+  broken.layers[0]!.textAnimators!.items[0]!.selectors[1]!.start = range(5);
+  const problem = contextProblem(broken);
+  assert.equal(problem?.code, "PROTOCOL_MISMATCH");
+  assert.match(problem!.message, /layer 431: text animators failed the inspection check/);
 });

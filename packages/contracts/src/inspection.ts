@@ -120,9 +120,11 @@ export interface TextSelectorState {
   // start/end/offset report.
   units: TextSelectorUnits | null;
   shape: TextSelectorShape | null;
-  start: VectorValueState<number>;
-  end: VectorValueState<number>;
-  offset: VectorValueState<number>;
+  // Null values (never keyed or expression-driven) for an Expression or
+  // Wiggly selector, which has no percent Start/End/Offset (isRangeSelector).
+  start: VectorValueState<number | null>;
+  end: VectorValueState<number | null>;
+  offset: VectorValueState<number | null>;
 }
 // One inspected animator: its name, 1-based index, the animator properties it
 // carries (keys are the seven writable property names) and its range selectors.
@@ -326,6 +328,31 @@ function maskPathState(value: unknown): boolean {
     typeof value.expressionEnabled === "boolean"
   );
 }
+// A Range selector reports its percent Start/End/Offset. Expression and Wiggly
+// selectors have no such properties: the host reads each as a null value that
+// is neither keyed nor expression-driven, so all three are absent together.
+function rangeSelectorState(selector: Record<string, unknown>): boolean {
+  return (
+    paintState(selector.start, finiteValue) &&
+    paintState(selector.end, finiteValue) &&
+    paintState(selector.offset, finiteValue)
+  );
+}
+function absentState(value: unknown): boolean {
+  return (
+    object(value) &&
+    Object.keys(value).length === 3 &&
+    value.value === null &&
+    value.keyed === false &&
+    value.expressionEnabled === false
+  );
+}
+function otherSelectorState(selector: Record<string, unknown>): boolean {
+  return absentState(selector.start) && absentState(selector.end) && absentState(selector.offset);
+}
+export function isRangeSelector(selector: TextSelectorState): boolean {
+  return selector.start.value !== null;
+}
 export function textAnimatorsProblem(type: unknown, value: unknown): boolean {
   if (type !== "text") return value !== null;
   const A = BATCH_CONTRACT.textAnimators;
@@ -380,9 +407,7 @@ export function textAnimatorsProblem(type: unknown, value: unknown): boolean {
             typeof selector.shape === "string" &&
             Object.prototype.hasOwnProperty.call(A.shapesByName, selector.shape)
           )) ||
-        !paintState(selector.start, finiteValue) ||
-        !paintState(selector.end, finiteValue) ||
-        !paintState(selector.offset, finiteValue)
+        !(rangeSelectorState(selector) || otherSelectorState(selector))
       )
         return true;
     }
@@ -594,12 +619,16 @@ export function vectorsProblem(type: unknown, value: unknown): boolean {
 // Normalized context is intentionally independent of names, indices and localized
 // display data. The executor obtains it from the authenticated read-only host.
 export function contextProblem(value: unknown): AgentError | undefined {
-  const invalid = (): AgentError => ({
+  // The reason names the comp part or the layer id and part that failed, so a
+  // refusal on a real comp can be traced to the native state that caused it.
+  const invalid = (reason?: string): AgentError => ({
     code: "PROTOCOL_MISMATCH",
-    message: "A complete, current detailed inspection is required.",
+    message:
+      "A complete, current detailed inspection is required" +
+      (reason === undefined ? "." : ` (${reason} failed the inspection check).`),
     retryable: false,
     partialChanges: false,
-    hint: "Update matching panel/client builds and inspect again."
+    hint: "Update matching panel/client builds and inspect again; if it persists, report the named layer and part."
   });
   if (
     !isPlainJson(value) ||
@@ -608,7 +637,10 @@ export function contextProblem(value: unknown): AgentError | undefined {
     typeof value.hostSessionId !== "string" ||
     !/^[A-Za-z0-9][A-Za-z0-9_-]{0,95}$/.test(value.hostSessionId) ||
     typeof value.revision !== "string" ||
-    !/^r1-[A-Za-z0-9_-]{1,240}$/.test(value.revision) ||
+    !/^r1-[A-Za-z0-9_-]{1,240}$/.test(value.revision)
+  )
+    return invalid("the session or revision");
+  if (
     !object(value.comp) ||
     !id(value.comp.id) ||
     !id(value.comp.width) ||
@@ -621,22 +653,27 @@ export function contextProblem(value: unknown): AgentError | undefined {
     value.comp.durationSeconds > 10000000 ||
     !Number.isSafeInteger(value.comp.layerCount) ||
     !markerCounts(value.comp, "compMarkers") ||
-    !compSettingsProblem(value.comp) ||
+    !compSettingsProblem(value.comp)
+  )
+    return invalid("the comp settings");
+  if (
     !Array.isArray(value.layers) ||
     value.layers.length > LIMITS.inspectLayers ||
-    value.layers.length !== value.comp.layerCount ||
+    value.layers.length !== value.comp.layerCount
+  )
+    return invalid("the layer list");
+  if (
     !Array.isArray(value.fonts) ||
     value.fonts.length > PLAN_LIMITS.fonts ||
     !value.fonts.every((font) => typeof font === "string" && font.length > 0 && font.length <= 256)
   )
-    return invalid();
+    return invalid("the installed font list");
   const seen = new Set<number>();
   const parents = new Map<number, number | null>();
   for (const layer of value.layers) {
+    if (!object(layer) || !id(layer.id) || seen.has(layer.id)) return invalid("a layer id");
+    const at = `layer ${layer.id}: `;
     if (
-      !object(layer) ||
-      !id(layer.id) ||
-      seen.has(layer.id) ||
       !(layer.parentId === null || id(layer.parentId)) ||
       typeof layer.type !== "string" ||
       !["text", "shape", "null", "footage", "precomp", "camera", "light"].includes(layer.type) ||
@@ -650,22 +687,24 @@ export function contextProblem(value: unknown): AgentError | undefined {
       ![layer.timing.startSeconds, layer.timing.inSeconds, layer.timing.outSeconds].every(
         (time) => typeof time === "number" && Number.isFinite(time)
       ) ||
-      !Array.isArray(layer.properties) ||
-      vectorsProblem(layer.type, layer.vectors) ||
-      effectsProblem(layer.type, layer.effects) ||
-      masksProblem(layer.type, layer.maskItems) ||
-      textAnimatorsProblem(layer.type, layer.textAnimators) ||
-      !(
-        layer.trackMatte === null ||
-        (object(layer.trackMatte) &&
-          Object.keys(layer.trackMatte).length === 2 &&
-          id(layer.trackMatte.layerId) &&
-          layer.trackMatte.layerId !== layer.id &&
-          typeof layer.trackMatte.type === "string" &&
-          Object.prototype.hasOwnProperty.call(BATCH_CONTRACT.matteTypes, layer.trackMatte.type))
-      )
+      !Array.isArray(layer.properties)
     )
-      return invalid();
+      return invalid(at + "its type, flags, timing or markers");
+    if (vectorsProblem(layer.type, layer.vectors)) return invalid(at + "shape contents");
+    if (effectsProblem(layer.type, layer.effects)) return invalid(at + "effects");
+    if (masksProblem(layer.type, layer.maskItems)) return invalid(at + "masks");
+    if (textAnimatorsProblem(layer.type, layer.textAnimators))
+      return invalid(at + "text animators");
+    if (!(
+      layer.trackMatte === null ||
+      (object(layer.trackMatte) &&
+        Object.keys(layer.trackMatte).length === 2 &&
+        id(layer.trackMatte.layerId) &&
+        layer.trackMatte.layerId !== layer.id &&
+        typeof layer.trackMatte.type === "string" &&
+        Object.prototype.hasOwnProperty.call(BATCH_CONTRACT.matteTypes, layer.trackMatte.type))
+    ))
+      return invalid(at + "track matte");
     seen.add(layer.id);
     parents.set(layer.id, layer.parentId as number | null);
     const paths = new Set<string>();
@@ -683,9 +722,9 @@ export function contextProblem(value: unknown): AgentError | undefined {
         typeof property.rovingKeys !== "boolean" ||
         !Object.prototype.hasOwnProperty.call(property, "value")
       )
-        return invalid();
+        return invalid(at + "a transform or text property");
       const path = property.path.join("/");
-      if (paths.has(path)) return invalid();
+      if (paths.has(path)) return invalid(at + `a duplicate ${path} property`);
       paths.add(path);
       let last = -Infinity;
       for (const key of property.keys) {
@@ -696,18 +735,20 @@ export function contextProblem(value: unknown): AgentError | undefined {
           key.timeSeconds <= last ||
           !Object.prototype.hasOwnProperty.call(key, "value")
         )
-          return invalid();
+          return invalid(at + `the keys of ${path}`);
         last = key.timeSeconds;
       }
     }
   }
   // A missing parent or matte in the complete comp inspection indicates inconsistent data.
   for (const layer of value.layers as LayerState[]) {
-    if (layer.trackMatte !== null && !seen.has(layer.trackMatte.layerId)) return invalid();
+    if (layer.trackMatte !== null && !seen.has(layer.trackMatte.layerId))
+      return invalid(`layer ${layer.id}: its track matte layer`);
     const visited = new Set<number>([layer.id]);
     let parent = layer.parentId;
     while (parent !== null) {
-      if (!seen.has(parent) || visited.has(parent)) return invalid();
+      if (!seen.has(parent) || visited.has(parent))
+        return invalid(`layer ${layer.id}: its parent chain`);
       visited.add(parent);
       parent = parents.get(parent)!;
     }
