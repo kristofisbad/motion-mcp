@@ -404,7 +404,8 @@ Goal: **every common AE task in one validated step**. Work through the ranked
 gap list in this order:
 
 1. Stroke details on `setStroke` — shipped as static values (contract D20 in
-   `ae-motion-contracts`). Open: dash/gap/offset keys (keyable dashes).
+   `ae-motion-contracts`). Keyable dash/gap/offset: built on branch
+   `s17-wave2`, real-AE run pending.
 2. Masks on any layer — shipped as `addMask`/`setMask`/`setMaskKeys`/
    `removeMask` (contract D22 in `ae-motion-contracts`).
 3. `setCompSettings` on existing comps — shipped as `setCompSettings`
@@ -418,13 +419,14 @@ gap list in this order:
    `removeTextAnimator`, `setTextKeys`, `setTextRangeStyle`, the createText
    `box` and the extended text style fields (contract D28 in
    `ae-motion-contracts`).
-6. Shape geometry and keys: star (points, radii, roundness); keyable
-   rect/ellipse size, roundness, polygon radius; path keys (morph);
-   multi-contour paths.
+6. Shape geometry and keys — built on branch `s17-wave2` as createShape
+   `star`/`contours` and `setShapeGeometry` (D32), real-AE run pending.
 7. Shape modifiers — shipped as `addShapeModifier`/`setShapeModifier`/
    `removeShapeModifier` for all eight filters (contract D29 in
    `ae-motion-contracts`).
-8. Gradient fill/stroke on shapes: linear/radial, start/end, colour stops.
+8. Gradient fill/stroke on shapes — built on branch `s17-wave2` as
+   `setGradient` (D33), real-AE run pending; colour stops refused (not
+   scriptable per D31, the harness probes it).
 9. Layer switches — shipped as `setLayerSwitches` (contract D21 in
    `ae-motion-contracts`).
 10. Time — shipped as `setTimeRemap` (keys), `freezeFrame`, `setTimeStretch`
@@ -432,16 +434,17 @@ gap list in this order:
     (contract D30 in `ae-motion-contracts`).
 11. Layer styles — shipped as nine `setLayerStyle` styles (contract D31 in
     `ae-motion-contracts`); gradient colour stops stay refused (not scriptable).
-12. Import and assets: SVG; video, audio, image-sequence footage; replace
-    footage/source; UI-layer stack import.
+12. Import and assets — built on branch `s17-wave2` as `importFile`,
+    `placeItem`, `replaceSource`, `replaceFootage` (D34), real-AE run pending.
 13. Align and distribute to comp or selection — shipped as `align` and
     `distribute` (contract D26 in `ae-motion-contracts`); layout templates
     reuse their math.
 14. Project housekeeping: folders, move and rename items and comps — shipped as
     `createFolder`/`moveItems`/`renameItem` plus `ae_list_items` (contract D25
     in `ae-motion-contracts`).
-15. Convert text/vector layers to shapes (whitelisted menu command after a
-    probe).
+15. Convert text/vector layers to shapes — built on branch `s17-wave2` as
+    `convertToShapes` (D35, two whitelisted menu commands), real-AE run
+    pending.
 
 Every new operation: a guarded real-AE matchName probe first, fake-AE/ES3
 parity tests, a native harness on AE 2026, and guide text. New operations go
@@ -576,10 +579,11 @@ that includes the measurement tool), park, or drop.
 
 ## 12. Next action
 
-Stage 17, shipped: items 1 (D20), 2 (D22), 3 (D24), 4 (transform control,
-D27), 5 (text, D28), 7 (shape modifiers, D29), 9 (D21), 10 (time, D30), 11
-(layer styles, D31), 13 (D26) and 14 (D25), plus the tool-text refactor
-(D23). Next, wave 2 in parallel worktrees: items 6 (shape geometry, D32), 8
-(gradients, D33), 12 (import and assets, D34), 15 (convert to shapes, D35)
-and keyable dashes (D20 extension); each verified in real AE 2026 and merged
-one at a time; then Checkpoint 17.
+Stage 17 wave 2 is built without After Effects on branch `s17-wave2`:
+keyable dashes (D20), items 6 (D32), 8 (D33), 12 (D34) and 15 (D35), each
+reviewed, with Node, ES3-stub and fake-AE tests. None has run in real AE, and
+every native fact they rely on (matchNames, menu commands, key methods) is
+unverified. Next, in real AE 2026: run `test:ae:plans` (its new harnesses
+DashKeys, Import, ConvertShapes, ShapeGeometry and Gradients are the probes),
+fix what fails, merge `s17-wave2` into `main`, rebuild and install the panel,
+then Checkpoint 17.
