@@ -8,8 +8,6 @@ export function installPanel(options: {
     claude: string;
     mcpConfig: string;
     workdir: string;
-    node?: string;
-    apiAgent?: string;
   } | null;
 }): Promise<string>;
 export function uninstallPanel(options: { userCepRoot: string }): Promise<string | null>;

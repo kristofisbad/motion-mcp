@@ -217,30 +217,44 @@ export function serializeKeyFile({ provider, baseUrl, key, model, images }) {
 
 // GET <baseUrl>/models -> sorted chat-model ids that can call tools, where the
 // provider says which can. Errors carry the HTTP status only, never the key.
-export async function fetchModels({ fetch, baseUrl, key, provider }) {
+// Uses AbortController + setTimeout (CEP Chromium 99 has no AbortSignal.timeout).
+export async function fetchModels({ fetch, baseUrl, key, provider, signal, timeoutMs = 15000 }) {
   const headers = { accept: "application/json" };
   if (key) headers.authorization = "Bearer " + key;
-  let response;
-  try {
-    response = await fetch(baseUrl + "/models", { headers, signal: AbortSignal.timeout(15000) });
-  } catch {
-    throw new Error("Could not reach " + PROVIDERS[provider].label + " to list its models.");
+  const controller = new AbortController();
+  const onAbort = () => controller.abort();
+  if (signal) {
+    if (signal.aborted) controller.abort();
+    else signal.addEventListener("abort", onAbort, { once: true });
   }
-  if (!response.ok)
-    throw new Error(
-      PROVIDERS[provider].label +
-        " refused the model list (HTTP " +
-        response.status +
-        (response.status === 401 || response.status === 403 ? ": check the key" : "") +
-        ")."
-    );
-  let body;
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  timer.unref?.();
   try {
-    body = await response.json();
-  } catch {
-    throw new Error(PROVIDERS[provider].label + " sent an unreadable model list.");
+    let response;
+    try {
+      response = await fetch(baseUrl + "/models", { headers, signal: controller.signal });
+    } catch {
+      throw new Error("Could not reach " + PROVIDERS[provider].label + " to list its models.");
+    }
+    if (!response.ok)
+      throw new Error(
+        PROVIDERS[provider].label +
+          " refused the model list (HTTP " +
+          response.status +
+          (response.status === 401 || response.status === 403 ? ": check the key" : "") +
+          ")."
+      );
+    let body;
+    try {
+      body = await response.json();
+    } catch {
+      throw new Error(PROVIDERS[provider].label + " sent an unreadable model list.");
+    }
+    return filterModels(body);
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener("abort", onAbort);
   }
-  return filterModels(body);
 }
 export function filterModels(body) {
   const list = Array.isArray(body?.data)

@@ -1,17 +1,42 @@
-// npm run panel:api-key: store a provider API key for the panel's API-key
-// backend. Reads the key from stdin without echo; prints only where it was
-// saved, the provider label and the model.
-// npm run panel:api-key -- --remove deletes both the current and legacy files.
-import { rmSync } from "node:fs";
+// npm run panel:api-key: store a provider API key for the panel's in-process
+// API-key backend (%APPDATA%\ae-motion-agent\api-key.json on Windows).
+// Reads the key from stdin without echo; prints only where it was saved, the
+// provider label and the model.
+// npm run panel:api-key -- --remove deletes the key file.
+import { existsSync, readFileSync, rmSync } from "node:fs";
 import { createInterface } from "node:readline";
-import { API_KEY_FILE, LEGACY_API_KEY_FILE, writeKeyFileAtomically } from "./api-key-path.mjs";
+import {
+  currentKeyFile,
+  LEGACY_API_KEY_FILE,
+  resolveKeyFile,
+  WSL_API_KEY_FILE,
+  writeKeyFileAtomically
+} from "./api-key-path.mjs";
 import { setupApiKey } from "./api-key-setup.mjs";
+import { parseKeyFile } from "./api-providers.mjs";
+
+const keyFile = resolveKeyFile();
 
 if (process.argv.includes("--remove")) {
-  rmSync(API_KEY_FILE, { force: true });
+  rmSync(keyFile, { force: true });
+  rmSync(WSL_API_KEY_FILE, { force: true });
   rmSync(LEGACY_API_KEY_FILE, { force: true });
-  process.stdout.write("Removed the panel API key (" + API_KEY_FILE + " and legacy file).\n");
+  process.stdout.write("Removed the panel API key (" + keyFile + ").\n");
   process.exit(0);
+}
+
+// One-time fallback: if no Windows key file exists yet, offer to keep a valid
+// key from the old WSL location (~/.config/ae-motion-agent/api-key.json).
+let fallbackKeyConfig = null;
+if (!existsSync(keyFile)) {
+  const oldFile = currentKeyFile();
+  if (oldFile !== keyFile && existsSync(oldFile)) {
+    try {
+      fallbackKeyConfig = parseKeyFile(readFileSync(oldFile, "utf8"));
+    } catch {
+      fallbackKeyConfig = null;
+    }
+  }
 }
 
 const input = createInterface({ input: process.stdin, output: process.stdout, terminal: true });
@@ -44,8 +69,10 @@ try {
     askHidden,
     print: (text) => process.stdout.write(text),
     fetch: globalThis.fetch,
+    keyFilePath: keyFile,
+    fallbackKeyConfig,
     writeKeyFile(text) {
-      return writeKeyFileAtomically(text);
+      return writeKeyFileAtomically(text, keyFile, null);
     }
   });
 } catch (error) {

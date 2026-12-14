@@ -65,13 +65,10 @@ function agentConfig() {
       claudeMdExcludes: ["**/CLAUDE.md", "**/.claude/CLAUDE.md", "**/CLAUDE.local.md"]
     }) + "\n"
   );
-  // API-key backend (Stage 11-1): this Node runs scripts/api-agent.mjs.
   return {
     claude,
     mcpConfig,
-    workdir,
-    node: process.execPath,
-    apiAgent: join(root, "scripts/api-agent.mjs")
+    workdir
   };
 }
 const agent = agentConfig();
@@ -83,7 +80,9 @@ const destination = await installPanel({
   agent
 });
 process.stdout.write(
-  (agent ? "" : "Panel chat disabled: Claude Code was not found in WSL.\n") +
+  (agent
+    ? ""
+    : "Claude Code was not found in WSL; the panel will use the API-key backend only.\n") +
     "Installed Motion MCP: " +
     destination +
     "\nReopen the panel (or restart AE if it is not listed) via Window > Extensions > Motion MCP.\n"

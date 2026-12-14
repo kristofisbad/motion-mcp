@@ -135,10 +135,10 @@ const DEFAULT_LIST: ModelList = {
   effort: false,
   images: true
 };
-function fakeRunner(api = true, models?: ModelList | (() => Promise<ModelList>)) {
+function fakeRunner(subscription = true, models?: ModelList | (() => Promise<ModelList>)) {
   const state = {
     backends: [] as string[],
-    api,
+    subscription,
     sent: [] as string[],
     configs: [] as {
       model: string | null;
@@ -155,8 +155,22 @@ function fakeRunner(api = true, models?: ModelList | (() => Promise<ModelList>))
     emit: (_event: AgentEvent) => {}
   };
   const module = {
-    readAgentConfig: () => ({ schemaVersion: 1, model: null }),
-    hasApiBackend: () => state.api,
+    readAgentConfig: () => {
+      if (!state.subscription) {
+        const err = Object.assign(new Error("ENOENT: no such file or directory"), {
+          code: "ENOENT"
+        });
+        throw err;
+      }
+      return {
+        schemaVersion: 1,
+        claude: "/home/u/.local/bin/claude",
+        mcpConfig: "/home/u/.cache/ae-motion-agent/agent/mcp.json",
+        workdir: "/home/u/.cache/ae-motion-agent/agent",
+        model: null
+      };
+    },
+    hasSubscriptionBackend: (cfg: { claude?: string }) => typeof cfg.claude === "string",
     listModels: () => {
       state.listModelsCalls++;
       return typeof models === "function" ? models() : Promise.resolve(models ?? DEFAULT_LIST);
@@ -175,7 +189,7 @@ function fakeRunner(api = true, models?: ModelList | (() => Promise<ModelList>))
       let model = config.model,
         apiModel = config.apiModel ?? null,
         effort = config.effort ?? null,
-        backend = config.backend ?? "subscription";
+        backend = config.backend ?? (state.subscription ? "subscription" : "api");
       return {
         get backend() {
           return backend;
@@ -558,20 +572,29 @@ test("Escape and outside clicks close the settings menu", async () => {
   assert.equal(elements.popup!.hidden, true);
 });
 
-test("the API key segment needs the api config; choosing it switches, persists and clears the thread", async () => {
-  const off = fakeRunner(false);
+test("without agent.json the panel runs on the API key backend with subscription disabled; with agent.json both work", async () => {
+  const standalone = fakeRunner(false);
   let page = setup();
   const { startChat } = await import("../../apps/ae-panel/src/ui/chat");
-  startChat(() => off.module, "C:/ext", { host: fakeHost().host });
+  startChat(() => standalone.module, "C:/ext", { host: fakeHost().host });
+  await tick();
+  assert.equal(
+    page.elements["chat-note"]!.textContent,
+    "",
+    "chat stays enabled without agent.json"
+  );
+  assert.equal(page.elements.send!.disabled, false);
+  assert.equal(page.elements["settings-key"]!.hidden, false);
+  assert.equal(standalone.state.configs[0]!.backend, "api");
   page.elements["settings-button"]!.click();
   const segments = () => page.elements.popup!.children[0]!;
   assert.deepEqual(
     segments().children.map((button) => button.textContent + ":" + button.disabled),
-    ["Subscription:false", "API key:true"]
+    ["Subscription:true", "API key:false"]
   );
-  assert.equal(segments().children[0]!.getAttribute("aria-pressed"), "true");
-  segments().children[1]!.click();
-  assert.deepEqual(off.state.backends, []);
+  assert.equal(segments().children[1]!.getAttribute("aria-pressed"), "true");
+  segments().children[0]!.click();
+  assert.deepEqual(standalone.state.backends, []);
 
   const { module, state } = fakeRunner(true);
   const { map, storage } = storageOf();
@@ -603,14 +626,14 @@ test("the API key segment needs the api config; choosing it switches, persists a
   assert.equal(elements["settings-key"]!.hidden, true);
 });
 
-test("the remembered backend is restored only when the api config exists", async () => {
+test("the remembered backend is restored when available and falls back to api without agent.json", async () => {
   const { startChat } = await import("../../apps/ae-panel/src/ui/chat");
-  for (const api of [true, false]) {
-    const { module, state } = fakeRunner(api);
+  for (const subscription of [true, false]) {
+    const { module, state } = fakeRunner(subscription);
     setup();
-    const { storage } = storageOf([["ae-motion-agent.backend", "api"]]);
+    const { storage } = storageOf([["ae-motion-agent.backend", "subscription"]]);
     startChat(() => module, "C:/ext", { host: fakeHost().host, storage });
-    assert.equal(state.configs[0]!.backend, api ? "api" : undefined);
+    assert.equal(state.configs[0]!.backend, subscription ? undefined : "api");
   }
 });
 

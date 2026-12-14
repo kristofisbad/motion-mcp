@@ -84,9 +84,10 @@ the current frame or the selected layers, or insert a starter phrase) and one
 settings pill for the account, model and thinking level. Each answer shows one
 line of what the AI did (click it for the steps), the reply, and which layers
 changed with the Ctrl+Z hint. A red line appears under the top bar only when
-the connection fails. Chat needs Claude Code in WSL; without it the panel says
-"Chat is off" and the connection still works. The installer leaves other tools
-alone and does not change Adobe preferences or folder permissions.
+the connection fails. Chat works with an API key directly inside the panel (no
+WSL needed) and also supports Claude Code in WSL when installed. The installer
+leaves other tools alone and does not change Adobe preferences or folder
+permissions.
 
 ### AI-written expressions (off by default)
 
@@ -107,12 +108,16 @@ npm run panel:api-key -- --remove
 Supports Anthropic, OpenAI, Mistral, Google Gemini, DeepSeek, xAI, Groq,
 OpenRouter, Ollama, LM Studio, or another OpenAI-compatible server (local
 servers must use `http://127.0.0.1` or `localhost`; remote servers use
-`https://`). The config and key are stored in
-`~/.config/ae-motion-agent/api-key.json` (`0600`, readable only by you), never
-in the repository, logs or panel files; an existing
-`~/.config/ae-motion-agent/anthropic-api-key` file keeps working. Then choose
-**API key** in the panel's settings menu. Requests are billed to that key;
-switching between Subscription and API key starts a new chat.
+`https://`). The API-key backend runs directly inside the panel (no WSL or
+separate Node required). The config and key are stored in
+`%APPDATA%\ae-motion-agent\api-key.json` on Windows (or
+`~/Library/Application Support/ae-motion-agent/api-key.json` on macOS), never
+in the repository, logs or panel files; from WSL, `npm run panel:api-key`
+writes to the Windows folder and offers once to copy an existing
+`~/.config/ae-motion-agent/api-key.json` if no Windows file exists yet. Choose
+**API key** in the panel's settings menu (without `agent.json`, API key is the
+only enabled backend). Requests are billed to that key; switching between
+Subscription and API key starts a new chat.
 
 You can check the connection without modifying your project:
 

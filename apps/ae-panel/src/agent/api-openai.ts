@@ -316,6 +316,35 @@ function parseToolArgs(raw: string): { input: Record<string, unknown>; invalid: 
   }
 }
 
+function abortError(): Error {
+  const err = new Error("Aborted.");
+  err.name = "AbortError";
+  return err;
+}
+
+async function sleepWithSignal(
+  sleep: (ms: number) => Promise<void>,
+  ms: number,
+  signal?: AbortSignal
+): Promise<void> {
+  if (!signal) return sleep(ms);
+  if (signal.aborted) throw abortError();
+  await new Promise<void>((resolve, reject) => {
+    const onAbort = () => reject(abortError());
+    signal.addEventListener("abort", onAbort, { once: true });
+    sleep(ms).then(
+      () => {
+        signal.removeEventListener("abort", onAbort);
+        resolve();
+      },
+      (err) => {
+        signal.removeEventListener("abort", onAbort);
+        reject(err);
+      }
+    );
+  });
+}
+
 export function createOpenAiApi(config: KeyConfig, options?: OpenAiApiOptions): ModelApi {
   const fetchFn = options?.fetch ?? globalThis.fetch;
   const sleep = options?.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
@@ -326,7 +355,8 @@ export function createOpenAiApi(config: KeyConfig, options?: OpenAiApiOptions): 
     provider: config.provider,
     label: config.label,
     defaultModel: config.model,
-    async turn(request, emit): Promise<ModelTurn> {
+    async turn(request, emit, signal): Promise<ModelTurn> {
+      if (signal?.aborted) throw abortError();
       const url = config.baseUrl + "/chat/completions";
       const headers: Record<string, string> = { "content-type": "application/json" };
       if (config.key) headers.authorization = "Bearer " + config.key;
@@ -338,10 +368,22 @@ export function createOpenAiApi(config: KeyConfig, options?: OpenAiApiOptions): 
       emit({ type: "message_start", message: {} });
 
       for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
+        if (signal?.aborted) throw abortError();
         let streamedData = false;
         let timedOut = false;
         let activeReader: ReadableStreamDefaultReader<Uint8Array> | null = null;
         const controller = new AbortController();
+        const onExternalAbort = () => {
+          controller.abort();
+          void activeReader?.cancel().catch(() => undefined);
+        };
+        if (signal) {
+          if (signal.aborted) {
+            onExternalAbort();
+            throw abortError();
+          }
+          signal.addEventListener("abort", onExternalAbort, { once: true });
+        }
         let timer: ReturnType<typeof setTimeout> | null = null;
         const armTimer = () => {
           if (timer !== null) clearTimeout(timer);
@@ -369,16 +411,19 @@ export function createOpenAiApi(config: KeyConfig, options?: OpenAiApiOptions): 
               signal: controller.signal
             });
           } catch (error) {
+            if (signal?.aborted) throw abortError();
             if (timedOut) throw new Error("The provider stopped responding.");
             if (attempt < MAX_RETRIES) {
               clearTimer();
-              await sleep(BACKOFF_MS[attempt]!);
+              await sleepWithSignal(sleep, BACKOFF_MS[attempt]!, signal);
               continue;
             }
             if (error instanceof Error)
               throw new Error(redactKey(error.message, config.key).slice(0, 300));
             throw error;
           }
+
+          if (signal?.aborted) throw abortError();
 
           if (!response.ok) {
             if (attempt < MAX_RETRIES && RETRY_STATUSES.has(response.status)) {
@@ -389,7 +434,7 @@ export function createOpenAiApi(config: KeyConfig, options?: OpenAiApiOptions): 
                 // Ignore cancel failure.
               }
               clearTimer();
-              await sleep(delay);
+              await sleepWithSignal(sleep, delay, signal);
               continue;
             }
             const err = await httpError(response, config.key);
@@ -555,8 +600,10 @@ export function createOpenAiApi(config: KeyConfig, options?: OpenAiApiOptions): 
 
           try {
             while (!doneStream) {
+              if (signal?.aborted) throw abortError();
               armTimer();
               const { value, done } = await reader.read();
+              if (signal?.aborted) throw abortError();
               if (timedOut) throw new Error("The provider stopped responding.");
               if (done) break;
               const chunkText = decoder.decode(value, { stream: true });
@@ -584,6 +631,7 @@ export function createOpenAiApi(config: KeyConfig, options?: OpenAiApiOptions): 
               }
             }
           } catch (error) {
+            if (signal?.aborted) throw abortError();
             if (timedOut) throw new Error("The provider stopped responding.");
             if (
               !streamedData &&
@@ -591,7 +639,7 @@ export function createOpenAiApi(config: KeyConfig, options?: OpenAiApiOptions): 
               !(error as { status?: unknown })?.status
             ) {
               clearTimer();
-              await sleep(BACKOFF_MS[attempt]!);
+              await sleepWithSignal(sleep, BACKOFF_MS[attempt]!, signal);
               continue;
             }
             throw error;
@@ -672,6 +720,7 @@ export function createOpenAiApi(config: KeyConfig, options?: OpenAiApiOptions): 
           };
         } finally {
           clearTimer();
+          signal?.removeEventListener("abort", onExternalAbort);
         }
       }
       throw new Error("The request failed.");

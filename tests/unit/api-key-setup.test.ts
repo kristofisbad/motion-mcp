@@ -3,9 +3,13 @@ import { existsSync, mkdirSync, mkdtempSync, statSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { currentKeyFile, writeKeyFileAtomically } from "../../scripts/api-key-path.mjs";
+import {
+  currentKeyFile,
+  resolveKeyFile,
+  writeKeyFileAtomically
+} from "../../scripts/api-key-path.mjs";
 import { setupApiKey } from "../../scripts/api-key-setup.mjs";
-import { PROVIDERS } from "../../scripts/api-providers.mjs";
+import { parseKeyFile, PROVIDERS, serializeKeyFile } from "../../scripts/api-providers.mjs";
 
 const FAKE_ANTHROPIC_KEY = "sk-ant-FAKEKEY0123456789abcdef012345";
 const FAKE_OTHER_KEY = "sk-FAKEOTHERKEY0123456789abcdef";
@@ -267,4 +271,86 @@ test("writeKeyFileAtomically writes 0600, leaves no tmp file, and removes legacy
   if (process.platform !== "win32") {
     assert.equal(statSync(keyFile).mode & 0o777, 0o600);
   }
+});
+
+test("resolveKeyFile targets the per-user folder using injected APPDATA on Windows/WSL and Application Support on macOS", () => {
+  assert.equal(
+    resolveKeyFile({
+      platform: "win32",
+      env: { APPDATA: "C:\\Users\\alice\\AppData\\Roaming" }
+    }),
+    "C:\\Users\\alice\\AppData\\Roaming\\ae-motion-agent\\api-key.json"
+  );
+  assert.equal(
+    resolveKeyFile({
+      platform: "linux",
+      env: {},
+      appData: "C:\\Users\\alice\\AppData\\Roaming",
+      toLocalPath: (p) => "/mnt/c" + p.slice(2).replace(/\\/g, "/")
+    }),
+    "/mnt/c/Users/alice/AppData/Roaming/ae-motion-agent/api-key.json"
+  );
+  assert.equal(
+    resolveKeyFile({
+      platform: "linux",
+      env: { APPDATA: "/mnt/c/Users/alice/AppData/Roaming" }
+    }),
+    "/mnt/c/Users/alice/AppData/Roaming/ae-motion-agent/api-key.json"
+  );
+  assert.equal(
+    resolveKeyFile({
+      platform: "darwin",
+      home: "/Users/alice"
+    }),
+    "/Users/alice/Library/Application Support/ae-motion-agent/api-key.json"
+  );
+});
+
+test("setupApiKey offers to keep an existing WSL fallback key and never prints it", async () => {
+  const fallbackKeyConfig = parseKeyFile(
+    serializeKeyFile({
+      provider: "mistral",
+      key: FAKE_OTHER_KEY,
+      model: "mistral-large-latest"
+    })
+  );
+  const printed: string[] = [];
+  let written: string | null = null;
+  const keepResult = await setupApiKey({
+    ask: async () => "",
+    askHidden: async () => {
+      throw new Error("should not ask for key");
+    },
+    print: (text) => printed.push(text),
+    fetch: (async () => {
+      throw new Error("should not fetch");
+    }) as typeof globalThis.fetch,
+    writeKeyFile: (text) => {
+      written = text;
+      return "/mnt/c/Users/alice/AppData/Roaming/ae-motion-agent/api-key.json";
+    },
+    fallbackKeyConfig
+  });
+  assert.equal(keepResult.provider, "mistral");
+  assert.equal(keepResult.model, "mistral-large-latest");
+  assert.equal(JSON.parse(written!).key, FAKE_OTHER_KEY);
+  assert.equal(printed.join("").includes(FAKE_OTHER_KEY), false);
+
+  // Declining the fallback proceeds through the normal setup flow.
+  let writtenNew: string | null = null;
+  const answers = ["n", providerNumber("anthropic"), ""];
+  await setupApiKey({
+    ask: async () => answers.shift()!,
+    askHidden: async () => FAKE_ANTHROPIC_KEY,
+    print: () => undefined,
+    fetch: (async () => {
+      throw new Error("unexpected fetch");
+    }) as typeof globalThis.fetch,
+    writeKeyFile: (text) => {
+      writtenNew = text;
+      return "/tmp/new-key.json";
+    },
+    fallbackKeyConfig
+  });
+  assert.equal(JSON.parse(writtenNew!).provider, "anthropic");
 });

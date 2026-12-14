@@ -42,6 +42,7 @@ await Promise.all([
     target: "node16",
     format: "cjs",
     outfile: resolve(panel, "agent/runner.cjs"),
+    loader: { ".md": "text" },
     legalComments: "linked"
   }),
   build({

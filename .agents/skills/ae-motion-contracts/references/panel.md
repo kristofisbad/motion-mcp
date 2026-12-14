@@ -9,8 +9,10 @@
   hint), render images, turn end and process exit.
 - The installer (WSL) writes `agent.json` (WSL paths of Claude Code, an MCP
   config naming only this repo's server, and an empty working directory under
-  `~/.cache/ae-motion-agent/agent`); without Claude Code the panel installs
-  with chat disabled.
+  `~/.cache/ae-motion-agent/agent`); without Claude Code no `agent.json` is
+  written and the panel runs on the API-key backend only (Subscription disabled
+  in the settings menu). Older `agent.json` files carrying unused `node`/
+  `apiAgent` fields are still accepted on read.
 - Subscription backend: one long-lived Claude Code process per conversation
   (`wsl.exe --cd <workdir> -e claude -p`, stream-json in and out, partial
   messages) with only this project's MCP server and only
@@ -35,65 +37,70 @@
   calls (the activity line shows them); text it still writes right before a
   tool call becomes that step's note in the expanded list, never the reply. Replies are plain text: the prompt forbids Markdown and the
   panel drops `**bold**` markers and leading list markers (`plain`). Cancel stops the process and the next message resumes its session id.
-- API-key backend (Stage 11-1 D10, Stage 18 D37): the same runner starts
-  `wsl.exe --cd <workdir> -e <node> scripts/api-agent.mjs [--model] [--effort]
-[--resume]` (or `--list-models`) instead of Claude Code (`apiArgs`;
-  agent.json carries the WSL `node` and `apiAgent` paths, older files offer
-  only the subscription). The launcher runs `dist/api-agent.cjs` in Windows
-  Node 22 with only file paths: the key file
-  `~/.config/ae-motion-agent/api-key.json` (0600, `{schemaVersion: 1, provider,
-baseUrl, key, model, images?}`, written by `npm run panel:api-key`, never in
-  the repo, never printed, logged, bundled or passed as a value; legacy
-  `anthropic-api-key` still parses), the pairing token and the sessions folder
-  `~/.cache/ae-motion-agent/agent/api-sessions`. `--list-models` needs no MCP
-  server, bridge or token and prints one `models` JSON line (`PANEL_MODELS` for
-  Anthropic; `/models` filtered by `api-providers.mjs` for others, with the
-  key-file model first and key-free fallback on error) then exits 0. The
-  runner's `listModels(config)` runs that with fixed argv (no shell), resolves
-  the first `models` line (fields validated, ids by `validModelId`, capped at
-  200, process killed after 20 s with an error) for the settings menu. Models
+- API-key backend (Stage 11-1 D10, Stage 18 D37, Stage 19 D38): runs in-process
+  inside the panel's own CEP Node context (`api-host.ts` / `InPanelChild`, no
+  `wsl.exe`, no separate Node, no repo path; `dist/api-agent.cjs` wraps the
+  same `startApiAgent` for CLI/tests). `InPanelChild` exposes a
+  `ChildProcess`-compatible stream-json handle (`stdin`/`stdout`/`stderr`,
+  `kill()`, `killed`, `close`/`error`) so `runner.ts` keeps one event path.
+  Paths come from `userPaths()` (`%APPDATA%\ae-motion-agent\api-key.json`,
+  `…\api-sessions`, `…\logs\audit`; `~/Library/Application Support/ae-motion-agent`
+  on macOS), the pairing token from `pairing.json` (`readPairing`), and
+  expressions from `expressionsEnabled()`. From WSL, `npm run panel:api-key`
+  resolves `%APPDATA%`, writes atomically (`--remove` deletes it), and offers
+  once to copy an existing `~/.config/ae-motion-agent/api-key.json` when no
+  Windows file exists yet; the key is never printed, logged, bundled or passed
+  as a value. `listModels(config)` runs `listModelsForKeyFile` in-process on
+  the user key file (same result shape, `validModelId` filtering, 200 cap, 20 s
+  `AbortController` + `setTimeout` timeout — no `AbortSignal.timeout`). Models
   are per backend: `AgentConfig.apiModel` (any `validModelId`; never read from
-  agent.json) is passed as `--model` only on the API backend, `model` only to
-  Claude Code, and switching backends keeps each choice. Usage also comes from
-  a `message_delta` stream event (OpenAI-compatible providers report it only
-  at the end): the larger of the two events is emitted, never a sum.
-  `system/init`'s `provider` passes through on the `started` event. In chat
-  mode the process hosts `createAeMcpServer` over an in-memory MCP transport
-  (same tools, server instructions appended to `PANEL_PROMPT`, audit log beside
-  the token) and speaks Claude Code's stream-json subset (`system/init` with
-  `provider`, `stream_event`, `assistant`, `user` tool results, `result`). The
-  session loop (`api-session.ts`) talks to one `ModelApi` adapter:
+  agent.json) applies only on the API backend, `model` only to Claude Code, and
+  switching backends keeps each choice. Usage also comes from a `message_delta`
+  stream event (OpenAI-compatible providers report it only at the end): the
+  larger of the two events is emitted, never a sum. `system/init`'s `provider`
+  passes through on the `started` event. In chat mode the agent hosts
+  `createAeMcpServer` over an in-memory MCP transport (same tools, server
+  instructions appended to `PANEL_PROMPT`, audit log in `userPaths().auditDir`)
+  and speaks Claude Code's stream-json subset (`system/init` with `provider`,
+  `stream_event`, `assistant`, `user` tool results, `result`). The session loop
+  (`api-session.ts`) talks to one `ModelApi` adapter:
   - Anthropic Messages (`api-anthropic.ts`): beta Messages stream, fixed base
-    URL and `authToken: null` (env vars cannot redirect the key), `PANEL_MODELS`
-    (default key-file model or `claude-opus-5-5`), `output_config.effort` when
-    chosen, `max_tokens` 32000, system + top-level cache breakpoints,
-    `fallbacks: "default"` (`server-side-fallback-2026-07-01`) except on Haiku;
-    strips `provider_data` from stored `tool_use` blocks before sending.
+    URL, `authToken: null` (env vars cannot redirect the key), and
+    `dangerouslyAllowBrowser: true` (required in CEP's mixed context, D38),
+    `PANEL_MODELS` (default key-file model or `claude-opus-5-5`),
+    `output_config.effort` when chosen, `max_tokens` 32000, system + top-level
+    cache breakpoints, `fallbacks: "default"` (`server-side-fallback-2026-07-01`)
+    except on Haiku; strips `provider_data` from stored `tool_use` blocks before
+    sending.
   - OpenAI-compatible Chat Completions (`api-openai.ts`): covers OpenAI,
     Mistral, Gemini, DeepSeek, xAI, Groq, OpenRouter, Ollama, LM Studio and
-    custom https/loopback servers via Node 22 `fetch` + SSE. Accepts any
-    `validModelId` (default from the key file; refuses if neither is set).
-    Converts stored Anthropic-shaped schema-1 history per request: drops
-    thinking blocks, maps tool call IDs deterministically to 9 alphanumerics
-    while storing original IDs, moves tool-result images into one trailing user
-    message when `images` is true (or appends a text note when false), spreads
-    and stores extra streamed tool-call fields (e.g. Gemini `extra_content`) as
-    `provider_data`, removes top-level `$schema` from tool schemas, and sends
-    `stream_options`, `reasoning_effort` (`low`/`medium`/`high`) and
-    `maxTokensField` per preset. Emits Anthropic-shaped stream events
-    (`message_start`, `content_block_start`, `text_delta`, `message_delta`
-    usage). Retries 429/5xx/network errors up to twice before data streams
-    (1 s / 3 s or `retry-after` ≤ 20 s), aborts on 120 s stream silence, and
-    redacts the key from all errors.
+    custom https/loopback servers via `fetch` + SSE (Chromium 99 `fetch` in
+    CEP). Accepts any `validModelId` (default from the key file; refuses if
+    neither is set). Converts stored Anthropic-shaped schema-1 history per
+    request: drops thinking blocks, maps tool call IDs deterministically to 9
+    alphanumerics while storing original IDs, moves tool-result images into one
+    trailing user message when `images` is true (or appends a text note when
+    false), spreads and stores extra streamed tool-call fields (e.g. Gemini
+    `extra_content`) as `provider_data`, removes top-level `$schema` from tool
+    schemas, and sends `stream_options`, `reasoning_effort` (`low`/`medium`/
+    `high`) and `maxTokensField` per preset. Emits Anthropic-shaped stream
+    events (`message_start`, `content_block_start`, `text_delta`,
+    `message_delta` usage). Retries 429/5xx/network errors up to twice before
+    data streams (1 s / 3 s or `retry-after` ≤ 20 s), aborts on 120 s stream
+    silence, and redacts the key from all errors.
     Tool calls run one by one; invalid-JSON tool arguments are stored with
-    `input: {}` and answered with an `is_error` result without running; a request
-    stops after 40 tool rounds. The conversation is saved after every consistent
-    step (first before `init`) and resumed by id; a missing file resumes empty. A
-    dangling `tool_use` is answered with an `is_error` result and never run. Stop
-    reasons other than `end_turn`, `stop_sequence` and `tool_use` end the turn
-    with an error; an empty assistant turn is not stored. Stop kills `wsl.exe`;
-    closing stdin exits the agent at once. Sessions older than 14 days are pruned
-    on start. Errors name the provider label (`describeError`: 401/403 names
+    `input: {}` and answered with an `is_error` result without running; a
+    request stops after 40 tool rounds. The conversation is saved after every
+    consistent step (first before `init`) and resumed by id; a missing file
+    resumes empty. A dangling `tool_use` is answered with an `is_error` result
+    and never run. Stop reasons other than `end_turn`, `stop_sequence` and
+    `tool_use` end the turn with an error; an empty assistant turn is not
+    stored. Stop calls `kill()`, which aborts an `AbortSignal` threaded through
+    `createApiSession`, `api-openai.ts` (`fetch`) and `api-anthropic.ts` (SDK
+    stream), checked before every model request and tool call; history is saved
+    at the consistent point, then `close` is emitted (a plan already sent to AE
+    may still complete there). Sessions older than 14 days are pruned on start.
+    Errors name the provider label (`describeError`: 401/403 names
     `panel:api-key`, 402, 404, 429, 5xx/529, connection); no request headers or
     key reach the panel. Switching backend starts a new conversation
     (`setBackend`).
@@ -153,8 +160,8 @@ owner's Dribbble reference (shot 26918673).
   API-key backend of a non-Anthropic provider the model name is the id's part
   after the last "/", cut to 24 characters with "…", and the level shows only
   when the provider takes an effort setting. Its menu, without headings: a
-  "Subscription | API key" segmented control (API key disabled without
-  `hasApiBackend`; a switch calls `setBackend`, is stored as
+  "Subscription | API key" segmented control (Subscription disabled without
+  `agent.json`; a switch calls `setBackend`, is stored as
   `ae-motion-agent.backend`, restored only when available, and clears a
   non-empty thread like New chat); the model items — the four models Haiku,
   Sonnet, Opus, Fable (dimmed, still selectable) on the subscription and for an

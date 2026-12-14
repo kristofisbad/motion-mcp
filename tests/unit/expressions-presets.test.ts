@@ -1160,11 +1160,9 @@ test("launcher argument handling forces expressions off with --expressions=off",
     assert.equal(expressionsEnabled({ AE_MOTION_EXPRESSIONS: "0" }, file), true);
     applyExpressionsArg(["--expressions", "--expressions=off"]);
     assert.equal(expressionsEnabled({}, file), false, "--expressions=off wins when both present");
-    // Verify WSL launchers pass --expressions=off when off
+    // Verify WSL launcher passes --expressions=off when off
     const mcpLauncher = readFileSync(join(process.cwd(), "scripts/mcp-server.mjs"), "utf8");
-    const apiLauncher = readFileSync(join(process.cwd(), "scripts/api-agent.mjs"), "utf8");
     assert.ok(mcpLauncher.includes("--expressions=off"));
-    assert.ok(apiLauncher.includes("--expressions=off"));
   } finally {
     setExpressionsOverride(undefined);
     rmSync(dir, { recursive: true, force: true });

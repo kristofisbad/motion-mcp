@@ -344,13 +344,14 @@ export function startChat(
       (panel) => {
         const locked = !agent || agent.busy;
         const backend = agent?.backend ?? "subscription";
-        const apiAvailable = agentConfig !== null && runner!.hasApiBackend(agentConfig);
+        const subscriptionAvailable =
+          agentConfig !== null && runner!.hasSubscriptionBackend(agentConfig);
         panel.appendChild(
           segments(
             BACKENDS.map(([id, label]) => ({
               label,
               on: backend === id,
-              disabled: locked || (id === "api" && !apiAvailable),
+              disabled: locked || (id === "subscription" && !subscriptionAvailable),
               action: () => setBackend(id)
             })),
             "Backend",
@@ -960,7 +961,7 @@ export function startChat(
   let modelsLoading = false;
   function ensureModels(): void {
     if (modelList !== null || modelsLoading) return;
-    if (!runner || agentConfig === null || !runner.hasApiBackend(agentConfig)) return;
+    if (!runner || agentConfig === null) return;
     if ((agent?.backend ?? "subscription") !== "api") return;
     modelsLoading = true;
     runner
@@ -1030,12 +1031,20 @@ export function startChat(
   let agentConfig: ReturnType<typeof RunnerModule.readAgentConfig> | null = null;
   function createAgent(): void {
     const mine = ++generation;
-    const config = runner!.readAgentConfig(extensionPath);
-    agentConfig = config;
+    let config: RunnerModule.AgentConfig;
+    try {
+      config = runner!.readAgentConfig(extensionPath);
+    } catch (error) {
+      if ((error as { code?: unknown } | null)?.code !== "ENOENT") throw error;
+      // Standalone install: no agent.json (WSL Claude Code), API-key backend only.
+      config = { schemaVersion: 1, model: null };
+    }
+    agentConfig = { ...config, extensionPath };
+    const subscriptionAvailable = runner!.hasSubscriptionBackend(agentConfig);
     const model = stored(MODEL_KEY, MODELS),
       effort = stored(EFFORT_KEY, EFFORTS),
       backend = stored(BACKEND_KEY, BACKENDS);
-    const api = backend === "api" && runner!.hasApiBackend(config);
+    const api = !subscriptionAvailable || backend === "api";
     // With the list already loaded, the API backend starts on the remembered
     // (or default) model of the current provider.
     const apiModel =
@@ -1044,7 +1053,7 @@ export function startChat(
         : undefined;
     agent = runner!.createAgent(
       {
-        ...config,
+        ...agentConfig,
         ...(model === null ? {} : { model }),
         ...(effort === null ? {} : { effort }),
         ...(api ? { backend: "api" as const } : {}),

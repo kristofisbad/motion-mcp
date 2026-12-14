@@ -50,5 +50,7 @@ export function fetchModels(input: {
   baseUrl: string;
   key: string;
   provider: ProviderId;
+  signal?: AbortSignal;
+  timeoutMs?: number;
 }): Promise<string[]>;
 export function filterModels(body: unknown): string[];

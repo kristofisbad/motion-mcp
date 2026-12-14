@@ -6,19 +6,21 @@ import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { test } from "node:test";
 import {
-  apiArgs,
   claudeArgs,
   createAgent,
+  hasSubscriptionBackend,
   listModels,
   readAgentConfig,
   PANEL_PROMPT,
   TOOL_PREFIX,
   type AgentConfig,
   type AgentEvent,
+  type ApiSpawn,
   type ModelList,
   type Spawn
 } from "../../apps/ae-panel/src/agent/runner";
 import { listCoveredOwnerActions } from "@motion-mcp/contracts";
+import { serializeKeyFile } from "../../scripts/api-providers.mjs";
 
 const apiConfig: AgentConfig = {
   schemaVersion: 1,
@@ -389,40 +391,77 @@ test("only a plan that changed AE counts as an undo step", async () => {
   assert.deepEqual(steps, [0, 1]);
 });
 
-test("api arguments are fixed and carry the api model, effort and resume", () => {
-  assert.deepEqual(apiArgs(apiConfig, null), [
-    "--cd",
-    apiConfig.workdir,
-    "-e",
-    apiConfig.node!,
-    apiConfig.apiAgent!
+test("api backend uses the in-process child without spawning wsl.exe", async () => {
+  const wslCalls: { command: string; args: string[] }[] = [];
+  const apiCalls: {
+    extensionPath: string;
+    model: string | null;
+    effort: string | null;
+    resume: string | null;
+  }[] = [];
+  const apiChildren: FakeChild[] = [];
+  const spawn = ((command: string, args: string[]) => {
+    wslCalls.push({ command, args });
+    return new FakeChild();
+  }) as unknown as Spawn;
+  const apiSpawn: ApiSpawn = (opts) => {
+    apiCalls.push(opts);
+    const child = new FakeChild();
+    apiChildren.push(child);
+    return child as never;
+  };
+  const standalone: AgentConfig = {
+    schemaVersion: 1,
+    extensionPath: "C:/ext",
+    model: null
+  };
+  assert.equal(hasSubscriptionBackend(standalone), false);
+  const agent = createAgent(standalone, () => undefined, spawn, apiSpawn);
+  assert.equal(agent.backend, "api");
+  assert.throws(() => agent.setBackend("subscription"), /not configured/);
+  agent.setModel("mistral-large-latest");
+  agent.setEffort("high");
+  agent.send("go");
+  assert.equal(wslCalls.length, 0, "no wsl.exe spawn on the API backend");
+  assert.deepEqual(apiCalls[0], {
+    extensionPath: "C:/ext",
+    model: "mistral-large-latest",
+    effort: "high",
+    resume: null
+  });
+  apiChildren[0]!.emitLines([
+    { type: "system", subtype: "init", session_id: "s-api" },
+    { type: "result", subtype: "success", is_error: false }
   ]);
-  assert.deepEqual(
-    apiArgs(
-      { ...apiConfig, model: "claude-opus-5-5", apiModel: "mistral-large-latest", effort: "high" },
-      "abc"
-    ).slice(5),
-    ["--model", "mistral-large-latest", "--effort", "high", "--resume", "abc"]
-  );
-  // The subscription model never reaches the api agent.
-  assert.deepEqual(apiArgs({ ...apiConfig, model: "claude-opus-5-5" }, null).slice(5), []);
-  const { node: _node, ...withoutNode } = apiConfig;
-  const { apiAgent: _apiAgent, ...withoutApiAgent } = apiConfig;
-  assert.throws(() => apiArgs(config, null), /Reinstall the panel/);
-  assert.throws(() => apiArgs(withoutNode, null), /Reinstall the panel/);
-  assert.throws(() => apiArgs(withoutApiAgent, null), /Reinstall the panel/);
+  await tick();
+  agent.setModel("mistral-small-latest");
+  agent.send("next");
+  assert.deepEqual(apiCalls[1], {
+    extensionPath: "C:/ext",
+    model: "mistral-small-latest",
+    effort: "high",
+    resume: "s-api"
+  });
 });
 
 test("each backend keeps its own model and setModel follows the backend's rules", async () => {
   const calls: { command: string; args: string[] }[] = [];
+  const apiCalls: { model: string | null }[] = [];
   const children: FakeChild[] = [];
+  const apiChildren: FakeChild[] = [];
   const spawn = ((command: string, args: string[]) => {
     calls.push({ command, args });
     const child = new FakeChild();
     children.push(child);
     return child;
   }) as unknown as Spawn;
-  const agent = createAgent({ ...apiConfig, backend: "api" }, () => undefined, spawn);
+  const apiSpawn: ApiSpawn = (opts) => {
+    apiCalls.push({ model: opts.model });
+    const child = new FakeChild();
+    apiChildren.push(child);
+    return child as never;
+  };
+  const agent = createAgent({ ...config, backend: "api" }, () => undefined, spawn, apiSpawn);
   assert.equal(agent.backend, "api");
   assert.equal(agent.model, null);
   // Any id the provider accepts, not only the four Claude models.
@@ -431,8 +470,9 @@ test("each backend keeps its own model and setModel follows the backend's rules"
   assert.throws(() => agent.setModel("bad id!"), /Unknown model/);
   assert.throws(() => agent.setModel(""), /Unknown model/);
   agent.send("go");
-  assert.deepEqual(calls[0]!.args.slice(5, 7), ["--model", "mistral-large-latest"]);
-  children[0]!.emitLines([{ type: "result", subtype: "success", is_error: false }]);
+  assert.equal(calls.length, 0);
+  assert.deepEqual(apiCalls[0], { model: "mistral-large-latest" });
+  apiChildren[0]!.emitLines([{ type: "result", subtype: "success", is_error: false }]);
   await tick();
   // The subscription keeps its own model across backend switches.
   agent.setBackend("subscription");
@@ -443,25 +483,34 @@ test("each backend keeps its own model and setModel follows the backend's rules"
   agent.setBackend("api");
   assert.equal(agent.model, "mistral-large-latest");
   agent.send("again");
-  assert.deepEqual(calls[1]!.args.slice(5, 7), ["--model", "mistral-large-latest"]);
-  // Back on the subscription the Claude model is passed to Claude Code.
-  children[1]!.emitLines([{ type: "result", subtype: "success", is_error: false }]);
+  assert.deepEqual(apiCalls[1], { model: "mistral-large-latest" });
+  // Back on the subscription the Claude model is passed to Claude Code via wsl.exe.
+  apiChildren[1]!.emitLines([{ type: "result", subtype: "success", is_error: false }]);
   await tick();
   agent.setBackend("subscription");
   agent.send("third");
-  assert.deepEqual(calls[2]!.args.slice(-2), ["--model", "claude-sonnet-5-5"]);
+  assert.equal(calls[0]!.command, "wsl.exe");
+  assert.deepEqual(calls[0]!.args.slice(-2), ["--model", "claude-sonnet-5-5"]);
 });
 
 test("switching to the api backend restarts the process and starts a new session", async () => {
   const calls: { command: string; args: string[] }[] = [];
+  const apiCalls: { resume: string | null }[] = [];
   const children: FakeChild[] = [];
+  const apiChildren: FakeChild[] = [];
   const spawn = ((command: string, args: string[]) => {
     calls.push({ command, args });
     const child = new FakeChild();
     children.push(child);
     return child;
   }) as unknown as Spawn;
-  const agent = createAgent(apiConfig, () => undefined, spawn);
+  const apiSpawn: ApiSpawn = (opts) => {
+    apiCalls.push({ resume: opts.resume });
+    const child = new FakeChild();
+    apiChildren.push(child);
+    return child as never;
+  };
+  const agent = createAgent(config, () => undefined, spawn, apiSpawn);
   assert.equal(agent.backend, "subscription");
   agent.send("first");
   children[0]!.emitLines([
@@ -478,31 +527,26 @@ test("switching to the api backend restarts the process and starts a new session
   assert.equal(agent.sessionId, null);
   await tick();
   agent.send("second");
-  assert.equal(calls.length, 2);
-  assert.equal(calls[1]!.command, "wsl.exe");
-  assert.deepEqual(calls[1]!.args, apiArgs(apiConfig, null));
-  assert.ok(!calls[1]!.args.includes("--resume"));
+  assert.equal(calls.length, 1, "api backend does not spawn wsl.exe");
+  assert.deepEqual(apiCalls, [{ resume: null }]);
   // Back to the subscription: Claude Code arguments, again without --resume.
-  children[1]!.emitLines([{ type: "result", subtype: "success", is_error: false, result: "ok" }]);
+  apiChildren[0]!.emitLines([
+    { type: "result", subtype: "success", is_error: false, result: "ok" }
+  ]);
   await tick();
   agent.setBackend("subscription");
   agent.send("third");
-  assert.deepEqual(calls[2]!.args, claudeArgs(apiConfig, null));
+  assert.deepEqual(calls[1]!.args, claudeArgs(config, null));
 });
 
-test("a backend change is refused while busy and when the api is not configured", async () => {
-  const { agent, children } = harness();
-  assert.throws(() => agent.setBackend("api"), /Reinstall the panel/);
-  const calls: string[][] = [];
-  const spawn = ((_command: string, args: string[]) => {
-    calls.push(args);
-    return new FakeChild();
-  }) as unknown as Spawn;
-  const busy = createAgent(apiConfig, () => undefined, spawn);
+test("a backend change is refused while busy and when subscription is not configured", async () => {
+  const standalone = createAgent({ schemaVersion: 1, model: null }, () => undefined);
+  assert.throws(() => standalone.setBackend("subscription"), /not configured/);
+  const spawn = (() => new FakeChild()) as unknown as Spawn;
+  const busy = createAgent(config, () => undefined, spawn);
   busy.send("go");
   assert.throws(() => busy.setBackend("api"), /after the current reply/);
   assert.equal(busy.backend, "subscription");
-  assert.equal(children.length, 0);
 });
 
 test("agent config accepts node and apiAgent paths and rejects a stored backend", () => {
@@ -619,112 +663,89 @@ test("message_delta usage counts too, without double-counting message_start", as
   );
 });
 
-function listHarness(lines: string[] | null, opts: { close?: boolean } = {}) {
-  const children: FakeChild[] = [];
-  const calls: { command: string; args: string[] }[] = [];
-  const spawn = ((command: string, args: string[]) => {
-    calls.push({ command, args });
-    const child = new FakeChild();
-    children.push(child);
-    setImmediate(() => {
-      if (lines !== null) for (const line of lines) child.stdout.write(line + "\n");
-      if (opts.close) child.emit("close", 1);
-    });
-    return child;
-  }) as unknown as Spawn;
-  return { children, calls, spawn };
-}
-const MODELS_LINE = JSON.stringify({
-  type: "models",
-  provider: "mistral",
-  label: "Mistral",
-  models: ["ministral-8b-latest", "mistral-large-latest", "bad id!", "mistral-small-latest"],
-  defaultModel: "mistral-large-latest",
-  effort: false,
-  images: true
-});
+test("listModels runs in-process, filters invalid ids and caps at 200", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "runner-models-"));
+  const keyFile = join(dir, "api-key.json");
+  writeFileSync(
+    keyFile,
+    serializeKeyFile({
+      provider: "mistral",
+      key: "sk-FAKEKEY0123456789abcdef",
+      model: "mistral-large-latest"
+    })
+  );
+  const fetchOk = (async () =>
+    new Response(
+      JSON.stringify({
+        data: [
+          { id: "ministral-8b-latest", capabilities: { function_calling: true } },
+          { id: "mistral-large-latest", capabilities: { function_calling: true } },
+          { id: "bad id!" },
+          { id: "mistral-small-latest", capabilities: { function_calling: true } }
+        ]
+      }),
+      { status: 200, headers: { "content-type": "application/json" } }
+    )) as typeof globalThis.fetch;
 
-test("listModels runs --list-models with fixed argv and parses the first models line", async () => {
-  const { children, calls, spawn } = listHarness(["noise", '{"type":"other"}', MODELS_LINE]);
-  const list = await listModels(apiConfig, spawn);
-  assert.deepEqual(calls[0], {
-    command: "wsl.exe",
-    args: ["--cd", apiConfig.workdir, "-e", apiConfig.node!, apiConfig.apiAgent!, "--list-models"]
-  });
-  assert.equal(children[0]!.killed, true, "the process is killed after the line");
+  const list = await listModels(null, { keyFile, fetch: fetchOk });
   assert.deepEqual(list, {
     provider: "mistral",
     label: "Mistral",
-    models: ["ministral-8b-latest", "mistral-large-latest", "mistral-small-latest"],
+    models: ["mistral-large-latest", "ministral-8b-latest", "mistral-small-latest"],
     defaultModel: "mistral-large-latest",
     effort: false,
     images: true
   });
-});
 
-test("listModels keeps an error line's models and error, caps the list and needs the api backend", async () => {
-  const errorLine = JSON.stringify({
-    type: "models",
-    provider: "openrouter",
-    label: "OpenRouter",
-    models: ["openrouter/auto"],
-    defaultModel: "openrouter/auto",
-    effort: false,
-    images: true,
-    error: "OpenRouter refused the model list (HTTP 401: check the key)."
-  });
-  const { spawn } = listHarness([errorLine]);
-  const list = await listModels(apiConfig, spawn);
-  assert.deepEqual(list, {
-    provider: "openrouter",
-    label: "OpenRouter",
-    models: ["openrouter/auto"],
-    defaultModel: "openrouter/auto",
-    effort: false,
-    images: true,
-    error: "OpenRouter refused the model list (HTTP 401: check the key)."
-  });
-  const many = JSON.stringify({
-    type: "models",
-    provider: "groq",
-    label: "Groq",
-    models: Array.from({ length: 250 }, (_, i) => "model-" + i),
-    defaultModel: "model-0",
-    effort: false,
-    images: false
-  });
-  const capped = await listModels(apiConfig, listHarness([many]).spawn);
+  const fetchMany = (async () =>
+    new Response(
+      JSON.stringify({ data: Array.from({ length: 250 }, (_, i) => ({ id: "model-" + i })) }),
+      { status: 200, headers: { "content-type": "application/json" } }
+    )) as typeof globalThis.fetch;
+  const capped = await listModels(null, { keyFile, fetch: fetchMany });
   assert.equal(capped.models.length, 200);
-  await assert.rejects(listModels(config, listHarness([MODELS_LINE]).spawn), /Reinstall the panel/);
 });
 
-test("listModels rejects unreadable lines, ends on close and times out with an error", async () => {
-  const bad = await listModels(
-    apiConfig,
-    listHarness([
-      JSON.stringify({
-        type: "models",
-        provider: 7,
-        label: null,
-        models: [],
-        defaultModel: null,
-        effort: true,
-        images: true
-      })
-    ]).spawn
+test("listModels handles unreadable key file, provider error and timeout", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "runner-models-err-"));
+  const badKeyFile = join(dir, "bad.json");
+  writeFileSync(badKeyFile, "{not valid json");
+  const unreadable = await listModels(null, { keyFile: badKeyFile });
+  assert.equal(unreadable.provider, null);
+  assert.deepEqual(unreadable.models, []);
+  assert.match(unreadable.error ?? "", /not readable/);
+
+  const keyFile = join(dir, "api-key.json");
+  writeFileSync(
+    keyFile,
+    serializeKeyFile({
+      provider: "openrouter",
+      key: "sk-FAKEKEY0123456789abcdef",
+      model: "openrouter/auto"
+    })
   );
-  assert.equal(bad.error, "The model list was unreadable.");
-  assert.deepEqual(bad.models, []);
-  // No models line at all: the process exit ends as an error list.
-  const closed = await listModels(apiConfig, listHarness(null, { close: true }).spawn);
-  assert.match(closed.error ?? "", /did not list any models/);
-  // Timeout: the process is killed and the result carries an error.
-  // listModels unrefs its timer, so hold the event loop open while it runs;
-  // otherwise Node may end the test before the timer fires (seen on CI).
-  const { children, spawn } = listHarness(null);
+  const badReply = await listModels(null, {
+    keyFile,
+    fetch: (async () => new Response("not json", { status: 200 })) as typeof globalThis.fetch
+  });
+  assert.deepEqual(badReply.models, ["openrouter/auto"]);
+  assert.match(badReply.error ?? "", /unreadable model list/);
+
+  // Timeout aborts the fetch signal and returns an error ModelList.
+  let aborted = false;
   const keepAlive = setInterval(() => undefined, 1000);
-  const slow = await listModels(apiConfig, spawn, 20).finally(() => clearInterval(keepAlive));
-  assert.equal(children[0]!.killed, true);
+  const slow = await listModels(null, {
+    keyFile,
+    timeoutMs: 20,
+    fetch: ((_url: unknown, init?: RequestInit) =>
+      new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener("abort", () => {
+          aborted = true;
+          reject(new Error("aborted"));
+        });
+      })) as typeof globalThis.fetch
+  }).finally(() => clearInterval(keepAlive));
+  assert.equal(aborted, true);
   assert.match(slow.error ?? "", /too long/);
   const typed: ModelList = slow;
   assert.equal(typed.provider, null);

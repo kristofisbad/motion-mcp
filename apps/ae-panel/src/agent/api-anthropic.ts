@@ -11,8 +11,12 @@ const FALLBACK_BETA = "server-side-fallback-2026-07-01";
 
 /** The slice of the SDK the adapter uses; tests pass a fake. */
 export interface MessagesApi {
-  stream(params: Params): AsyncIterable<unknown> & {
+  stream(
+    params: Params,
+    options?: { signal?: AbortSignal }
+  ): AsyncIterable<unknown> & {
     finalMessage(): Promise<Anthropic.Beta.Messages.BetaMessage>;
+    abort?: () => void;
   };
 }
 
@@ -42,7 +46,12 @@ export function createAnthropicApi(
     provider: "anthropic",
     label: "Anthropic",
     defaultModel: options?.defaultModel ?? null,
-    async turn(request, emit) {
+    async turn(request, emit, signal) {
+      if (signal?.aborted) {
+        const err = new Error("Aborted.");
+        err.name = "AbortError";
+        throw err;
+      }
       const fallback = FALLBACK_MODELS.includes(request.model);
       // Stable prefix (tools, then system) with a cache breakpoint at its end;
       // the top-level breakpoint caches the conversation so far.
@@ -68,13 +77,33 @@ export function createAnthropicApi(
         ...(request.effort ? { output_config: { effort: request.effort as "low" } } : {}),
         ...(fallback ? { betas: [FALLBACK_BETA], fallbacks: "default" as const } : {})
       };
-      const stream = client.stream(params);
-      for await (const event of stream) emit(event as Record<string, unknown>);
-      const message = await stream.finalMessage();
-      return {
-        content: message.content as unknown as ContentBlock[],
-        stopReason: message.stop_reason ?? "end_turn"
+      const stream = client.stream(params, signal ? { signal } : undefined);
+      const onAbort = () => {
+        stream.abort?.();
       };
+      signal?.addEventListener("abort", onAbort, { once: true });
+      try {
+        for await (const event of stream) {
+          if (signal?.aborted) {
+            const err = new Error("Aborted.");
+            err.name = "AbortError";
+            throw err;
+          }
+          emit(event as Record<string, unknown>);
+        }
+        if (signal?.aborted) {
+          const err = new Error("Aborted.");
+          err.name = "AbortError";
+          throw err;
+        }
+        const message = await stream.finalMessage();
+        return {
+          content: message.content as unknown as ContentBlock[],
+          stopReason: message.stop_reason ?? "end_turn"
+        };
+      } finally {
+        signal?.removeEventListener("abort", onAbort);
+      }
     }
   };
 }

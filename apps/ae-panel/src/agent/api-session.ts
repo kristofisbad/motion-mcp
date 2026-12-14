@@ -47,7 +47,11 @@ export interface ModelApi {
   readonly provider: string; // key file provider id
   readonly label: string; // for error text, e.g. "Mistral"
   readonly defaultModel: string | null;
-  turn(request: ModelRequest, emit: (event: Record<string, unknown>) => void): Promise<ModelTurn>;
+  turn(
+    request: ModelRequest,
+    emit: (event: Record<string, unknown>) => void,
+    signal?: AbortSignal
+  ): Promise<ModelTurn>;
 }
 
 /** The slice of the MCP client the loop uses. */
@@ -67,6 +71,7 @@ export interface ApiSessionOptions {
   effort: string | null;
   resume: string | null;
   emit: (line: Record<string, unknown>) => void;
+  signal?: AbortSignal | undefined;
   now?: () => number;
 }
 
@@ -212,20 +217,61 @@ export function createApiSession(options: ApiSessionOptions): ApiSession {
     model,
     provider: options.api.provider
   });
+  const signal = options.signal;
+  // Race an in-flight tool call against the stop signal so Stop ends the turn
+  // at once while any plan already sent to AE still finishes there.
+  function raceAbort<T>(promise: Promise<T>): Promise<T | null> {
+    if (!signal) return promise;
+    if (signal.aborted) {
+      void promise.catch(() => undefined);
+      return Promise.resolve(null);
+    }
+    return new Promise<T | null>((resolve, reject) => {
+      const onAbort = () => {
+        void promise.catch(() => undefined);
+        resolve(null);
+      };
+      signal.addEventListener("abort", onAbort, { once: true });
+      promise.then(
+        (value) => {
+          signal.removeEventListener("abort", onAbort);
+          resolve(signal.aborted ? null : value);
+        },
+        (error) => {
+          signal.removeEventListener("abort", onAbort);
+          if (signal.aborted) resolve(null);
+          else reject(error);
+        }
+      );
+    });
+  }
   return {
     get id() {
       return id;
     },
     model,
     async send(text: string) {
+      if (signal?.aborted) return;
       try {
         messages.push({ role: "user", content: [{ type: "text", text }] });
         save();
         for (let round = 0; round < MAX_ROUNDS; round++) {
+          if (signal?.aborted) {
+            save();
+            return;
+          }
           const turn = await options.api.turn(
             { model, system, tools, messages, effort: options.effort },
-            (event) => options.emit({ type: "stream_event", session_id: id, event })
+            (event) => {
+              if (!signal?.aborted) options.emit({ type: "stream_event", session_id: id, event });
+            },
+            signal
           );
+          if (signal?.aborted) {
+            messages = repairHistory(messages);
+            save();
+            return;
+          }
           const content = turn.content;
           // An empty assistant turn (refusal before output) is not resendable.
           if (content.length > 0) messages.push({ role: "assistant", content });
@@ -259,6 +305,11 @@ export function createApiSession(options: ApiSessionOptions): ApiSession {
           const invalidIds = new Set(turn.invalidToolIds ?? []);
           const results: ToolResult[] = [];
           for (const call of calls) {
+            if (signal?.aborted) {
+              messages = repairHistory(messages);
+              save();
+              return;
+            }
             if (invalidIds.has(call.id)) {
               results.push({
                 type: "tool_result",
@@ -270,10 +321,14 @@ export function createApiSession(options: ApiSessionOptions): ApiSession {
             }
             let result: ToolResult;
             try {
-              const reply = await options.host.call(
-                call.name,
-                call.input as Record<string, unknown>
+              const reply = await raceAbort(
+                options.host.call(call.name, call.input as Record<string, unknown>)
               );
+              if (reply === null || signal?.aborted) {
+                messages = repairHistory(messages);
+                save();
+                return;
+              }
               result = {
                 type: "tool_result",
                 tool_use_id: call.id,
@@ -281,6 +336,11 @@ export function createApiSession(options: ApiSessionOptions): ApiSession {
                 content: toResultContent(reply.content)
               };
             } catch (error) {
+              if (signal?.aborted) {
+                messages = repairHistory(messages);
+                save();
+                return;
+              }
               result = {
                 type: "tool_result",
                 tool_use_id: call.id,
@@ -289,6 +349,11 @@ export function createApiSession(options: ApiSessionOptions): ApiSession {
               };
             }
             results.push(result);
+          }
+          if (signal?.aborted) {
+            messages = repairHistory(messages);
+            save();
+            return;
           }
           messages.push({ role: "user", content: results });
           save();
@@ -306,6 +371,7 @@ export function createApiSession(options: ApiSessionOptions): ApiSession {
         } catch {
           // The reply below still ends the turn.
         }
+        if (signal?.aborted) return;
         return finish(describeError(error, options.api.label));
       }
     }
@@ -355,7 +421,8 @@ export function readKeyConfig(path: string): KeyConfig {
 
 export async function listModelsForKeyFile(
   keyFile: string | null,
-  fetchFn: typeof globalThis.fetch = globalThis.fetch
+  fetchFn: typeof globalThis.fetch = globalThis.fetch,
+  signal?: AbortSignal
 ): Promise<ModelsListLine> {
   if (!keyFile) {
     return {
@@ -400,7 +467,8 @@ export async function listModelsForKeyFile(
       fetch: fetchFn,
       baseUrl: config.baseUrl,
       key: config.key,
-      provider: config.provider
+      provider: config.provider,
+      ...(signal ? { signal } : {})
     });
     const models = config.model
       ? [config.model, ...fetched.filter((m) => m !== config.model)]
