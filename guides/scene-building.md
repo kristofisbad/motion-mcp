@@ -65,7 +65,7 @@ existing comp, use `ae_apply_plan` instead.
   `stroke` `{ "color", "width" }` (rings, lines, outlined boxes).
 - `solid`: full-comp by default (backgrounds); `fill` defaults to `background`.
 - `image`: `file` = the absolute local path the user gave (PNG/JPEG, e.g.
-  `C:\Users\Name\Desktop\logo.png`), optional `size` fit box. Never invent a
+  `C:\Users\Name\Desktop\logo.png` or `/Users/Name/Desktop/logo.png`), optional `size` fit box. Never invent a
   path; ask the user for it.
 - `group` / `null`: an invisible parent; children set `parent` to its id.
   Opacity keys on a group are copied to each visible child (AE itself never

@@ -497,6 +497,16 @@ test("image elements compile to createImage with an optional fit box", () => {
       ),
     /absolute local PNG\/JPEG path/
   );
+  const macCompiled = compileScene(
+    {
+      schemaVersion: 1,
+      comp: { name: "MacLogo", size: [1920, 1080], frameRate: 30, durationFrames: 60 },
+      elements: [{ id: "logo", type: "image", file: "/Users/K/Desktop/logo.png" }],
+      animations: []
+    },
+    fonts
+  );
+  assert.equal((macCompiled.operations[0] as { file: string }).file, "/Users/K/Desktop/logo.png");
 });
 
 test("opacity on a group or null is keyed on every visible descendant", () => {

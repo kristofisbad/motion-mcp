@@ -8,8 +8,8 @@ generates images.
 ## 1. Get the reference file
 
 - You read the image with your own vision. To compare against it, the tool
-  needs it as a local PNG or JPEG file: an absolute Windows path such as
-  `C:\Users\Name\Desktop\frame.png`. From WSL, map a path with `wslpath -w`.
+  needs it as a local PNG or JPEG file: an absolute local path such as
+  `C:\Users\Name\Desktop\frame.png` or `/Users/Name/Desktop/frame.png`. From WSL, map a path with `wslpath -w`.
 - If the user only pasted the image, ask for its file path; you can still build
   from what you see and skip the comparison.
 

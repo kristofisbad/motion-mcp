@@ -11,7 +11,8 @@
 // 8 bytes (u32 position 0..65535, then A R G B), a u32 stop count and 4 zero bytes.
 import { randomBytes } from "node:crypto";
 import { mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { homedir } from "node:os";
+import { dirname, join, posix, win32 } from "node:path";
 import {
   agentError,
   normalizeOutputCycle,
@@ -146,20 +147,37 @@ export interface PresetIo {
   /** Writes (replacing) the generated preset named by the cycle hash. */
   writePreset(hash: string, bytes: Uint8Array): Promise<void>;
 }
-export function generatedPresetFolder(env: Record<string, string | undefined> = process.env) {
-  const base = env.LOCALAPPDATA;
-  if (!base)
-    throw new MotionAgentError(
-      agentError(
-        "UNSUPPORTED",
-        "Output cycle: LOCALAPPDATA is not set; the server must run on Windows."
-      )
-    );
-  return join(base, "ae-motion-agent", "presets");
+export function generatedPresetFolder(
+  env: Record<string, string | undefined> = process.env,
+  platform: string = process.platform,
+  home: string = homedir()
+): string {
+  if (platform === "win32") {
+    const base = env.LOCALAPPDATA;
+    if (!base)
+      throw new MotionAgentError(
+        agentError(
+          "UNSUPPORTED",
+          "Output cycle: LOCALAPPDATA is not set; the server must run on Windows."
+        )
+      );
+    return win32.join(base, "ae-motion-agent", "presets");
+  }
+  const baseHome = env.HOME || home;
+  if (platform === "darwin")
+    return posix.join(baseHome, "Library", "Application Support", "ae-motion-agent", "presets");
+  if (env.LOCALAPPDATA) return join(env.LOCALAPPDATA, "ae-motion-agent", "presets");
+  return posix.join(
+    env.XDG_CACHE_HOME || posix.join(baseHome, ".cache"),
+    "ae-motion-agent",
+    "presets"
+  );
 }
 export const nodePresetIo: PresetIo = {
   async readTemplate(installPath) {
-    const file = join(installPath, "Presets", "Synthetics", "CD Back.ffx");
+    // On macOS, Folder.appPackage is the .app bundle; Presets sits beside it.
+    const root = /\.app$/i.test(installPath) ? dirname(installPath) : installPath;
+    const file = join(root, "Presets", "Synthetics", "CD Back.ffx");
     let size: number;
     try {
       size = (await stat(file)).size;

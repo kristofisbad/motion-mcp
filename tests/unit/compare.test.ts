@@ -67,13 +67,33 @@ test("reference transparency shows the comp background and aspect mismatches are
   assert.equal(compareFrames(solid(64, 64, BLUE), render, background).aspectMismatch, true);
 });
 
-for (const path of ["/home/k/frame.png", "C:\\frame.gif", "\\\\server\\frame.png", 42])
+for (const path of [
+  "~/frame.png",
+  "frame.png",
+  "//server/frame.png",
+  "/Users/k/../frame.png",
+  "/Users/k/./frame.png",
+  "/Users/k/frame.gif",
+  "C:\\frame.gif",
+  "\\\\server\\frame.png",
+  42
+])
   test("readReference refuses the path " + JSON.stringify(path), () => {
     assert.throws(
       () => readReference(path, () => new Uint8Array()),
       (error: { detail?: { code: string } }) => error.detail?.code === "INVALID_VALUE"
     );
   });
+
+test("readReference accepts a macOS POSIX PNG path", () => {
+  const bytes = encodePng(solid(4, 4, BLUE));
+  const img = readReference(
+    "/Users/k/Desktop/frame.png",
+    () => bytes,
+    () => bytes.byteLength
+  );
+  assert.deepEqual([img.width, img.height], [4, 4]);
+});
 
 test("readReference refuses an oversized file from its size before reading it", () => {
   let reads = 0;

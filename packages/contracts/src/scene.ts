@@ -369,7 +369,10 @@ export function sceneProblem(value: unknown): AgentError | undefined {
       allowed = [...base, "file", "size"];
       required = ["file"];
       if (!imageFile(element.file))
-        return problem("file is an absolute local PNG/JPEG path (C:\\...\\name.png)", path);
+        return problem(
+          "file is an absolute local PNG/JPEG path (C:\\...\\name.png or /Users/.../name.png)",
+          path
+        );
       if (element.size !== undefined && !pair(element.size, 1, 32000))
         return problem("size is a fit box of two numbers 1-32000", path);
     } else if (element.type === "rig") {

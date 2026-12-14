@@ -364,7 +364,7 @@ Discover project item IDs and `projectRevision` with `ae_list_items` (filter by 
 
 ### Import and assets (video, audio, sequences, SVG, layered PSD/AI, source swaps)
 
-In a project-targeted plan, import local Windows files with `importFile` and place them into a comp in the same plan with `placeItem`:
+In a project-targeted plan, import local files (Windows `C:\...` or macOS `/...`) with `importFile` and place them into a comp in the same plan with `placeItem`:
 
 ```json
 {"op": "importFile", "ref": "clip", "file": "C:\\assets\\hero.mp4"}
@@ -417,7 +417,7 @@ an orbit or pivot, driven by Expression Controls that typed operations create
 Plain JavaScript only: no `system`, `eval`, `File`, `app`, `$`, template or regex
 literals; at most 4000 characters. If AE reports an error the expression is
 removed again and the plan fails with AE's message. `applyPreset {layer, file}`
-loads an `.ffx` (absolute Windows path) from AE's own Presets folder or the
+loads an `.ffx` (absolute Windows or macOS path) from AE's own Presets folder or the
 user's User Presets; presets with effects outside `ae_list_effects` are refused.
 For a Colorama palette use `addEffect` with `outputCycle` (effects guide), never
 the generated file.
