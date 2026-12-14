@@ -770,8 +770,8 @@ const RECOVERY: Partial<Record<AgentError["code"], string[]>> = {
     "Call ae_status again. Layer IDs and revisions from before the reconnect are invalid; inspect again."
   ],
   AUTH_FAILED: [
-    "Run npm run panel:install in the motion-mcp repository.",
-    "Reopen the AE panel, then restart this MCP client."
+    "Reinstall the Motion MCP panel and reopen it in After Effects.",
+    "Then restart this MCP client."
   ],
   PROTOCOL_MISMATCH: [MISMATCH_HINT],
   AE_BUSY: [

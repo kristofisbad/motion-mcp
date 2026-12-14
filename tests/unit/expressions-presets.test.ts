@@ -249,7 +249,10 @@ test("the owner setting is off by default and refuses setExpression with a hint 
   );
   assert.equal(result.status, "error");
   assert.equal(result.error?.code, "UNSUPPORTED");
-  assert.match(result.error?.hint ?? "", /npm run settings -- expressions on/);
+  assert.match(
+    result.error?.hint ?? "",
+    /Only the owner can turn them on: add "expressions": true to settings.json/
+  );
   assert.equal(
     ae.requests.some((request) => request.method === "applyBatch"),
     false

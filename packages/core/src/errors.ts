@@ -9,6 +9,6 @@ export class MotionAgentError extends Error {
   }
 }
 export const MISMATCH_HINT =
-  "Panel and MCP server builds differ. Run npm run build and npm run panel:install, reopen the AE panel, then restart the MCP client.";
+  "Panel and MCP server builds differ. Reinstall the Motion MCP panel and reopen it in After Effects, then restart the MCP client.";
 export const AE_NOT_CONNECTED_HINT =
   "Open Window > Extensions > Motion MCP in After Effects (the panel hosts the bridge); keep it docked so it opens with AE.";

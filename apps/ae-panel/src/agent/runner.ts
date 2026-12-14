@@ -197,7 +197,9 @@ export function readAgentConfig(extensionPath: string): AgentConfig {
     raw.apiModel !== undefined ||
     raw.nativeClaude !== undefined
   )
-    throw new Error("The panel agent is not configured. Reinstall the panel from WSL.");
+    throw new Error(
+      "The panel agent is not configured (agent.json is invalid). Reinstall the panel."
+    );
   return raw as unknown as AgentConfig;
 }
 export function subscriptionMode(config: AgentConfig): SubscriptionMode {

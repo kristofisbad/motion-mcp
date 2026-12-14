@@ -495,11 +495,11 @@ Node is the approach Surehand (ConformLabs, MIT) ships.
       folder is `os.tmpdir()` in Node but `Folder.temp` in the host, which may
       differ on macOS; check on the first Mac.
 - [ ] README install section for users; the development setup moves below it.
-- [ ] Standalone leftovers: notices for the SDKs bundled into the panel
-      (`THIRD_PARTY_NOTICES.md`, packaging); bridge-client and MCP server hints
-      still say "npm run panel:install in the motion-mcp repository"; no way
-      to turn expressions on without the repository (a settings row or
-      `/expressions`, mock-up first).
+- [ ] Standalone leftovers: no way to turn expressions on without editing
+      `settings.json` (a settings row or `/expressions`, mock-up first).
+      Notices for bundled packages (`THIRD_PARTY_NOTICES.md`, generated from
+      esbuild metafiles, licence allow-list test, copied into the panel) and
+      repository-free hints merged.
 
 **Checkpoint 19:** on this PC, with the development panel removed and
 `PlayerDebugMode` off: install the signed release like a user, enter a
@@ -663,14 +663,9 @@ that includes the measurement tool), park, or drop.
 
 ## 12. Next action
 
-Stage 19 current. Merged 2026-12-14: in-panel API agent, macOS paths, MCP
-over HTTP, settings redesign, native Claude Code subscription. Next session:
-finish branch `s19-leftovers` (local worktree
-`~/.local/share/ae-motion-agent-wt/s19-leftovers`, commit 7378e1f, not
-pushed): allow `Unlicense` (fast-sha256 via the Anthropic SDK) in the licence
-guard, make `EXPRESSIONS_OFF_HINT` accurate (no settings toggle exists yet),
-fix "Reinstall the panel from WSL" in `runner.ts`, then check and merge.
-Then: expressions toggle mock-up, packaging, README install section,
-Checkpoint 19. Owner checks open: settings UI, `/` commands and a keyed chat
-in the panel. Proposed and blocked by the permission classifier: CI on main
-and PRs only, macOS advisory.
+Stage 19 current. Merged: in-panel API agent, macOS paths, MCP over HTTP,
+settings redesign, native Claude Code subscription, bundled-package notices
+and repository-free hints. Next: expressions toggle mock-up, packaging,
+README install section, Checkpoint 19. Owner checks open: settings UI, `/`
+commands and a keyed chat in the panel. Proposed and blocked by the
+permission classifier: CI on main and PRs only, macOS advisory.

@@ -89,7 +89,10 @@ test("planProblem and batchProblem enforce copyAnimation and copyEffects bounds,
   );
   assert.equal(exprIssue?.code, "UNSUPPORTED");
   assert.match(exprIssue?.message ?? "", /expressions are not copied while expressions are off/);
-  assert.match(exprIssue?.hint ?? "", /npm run settings -- expressions on/);
+  assert.match(
+    exprIssue?.hint ?? "",
+    /Only the owner can turn them on: add "expressions": true to settings.json/
+  );
 
   const structuralCases: [string, unknown, AgentError["code"], boolean][] = [
     [

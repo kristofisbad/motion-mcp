@@ -12,3 +12,5 @@ packages/contracts/src/effect-names.json
 # Pinned owner-action JSX snapshots and .ffx presets (Prettier must not rewrite parens or binary files)
 apps/ae-panel/jsx/owner-actions/
 apps/ae-panel/ffx/
+# Licence texts are copied verbatim from node_modules LICENSE files
+THIRD_PARTY_NOTICES.md

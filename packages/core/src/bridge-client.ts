@@ -81,20 +81,20 @@ export class AeBridgeClient {
     } catch {
       throw new MotionAgentError(
         agentError("AUTH_FAILED", "Pairing file could not be read.", {
-          hint: "Run npm run panel:install in the motion-mcp repository and reopen the AE panel."
+          hint: "Reinstall the Motion MCP panel and reopen it in After Effects."
         })
       );
     }
     if (!isToken(token))
       throw new MotionAgentError(
         agentError("AUTH_FAILED", "Invalid pairing token.", {
-          hint: "Run npm run panel:install in the motion-mcp repository and reopen the AE panel."
+          hint: "Reinstall the Motion MCP panel and reopen it in After Effects."
         })
       );
     if (!Number.isInteger(port) || port < 1 || port > 65535 || port === 38421)
       throw new MotionAgentError(
         agentError("AUTH_FAILED", "Invalid or reserved bridge port.", {
-          hint: "Run npm run panel:install in the motion-mcp repository and reopen the AE panel."
+          hint: "Reinstall the Motion MCP panel and reopen it in After Effects."
         })
       );
     return { token, port };

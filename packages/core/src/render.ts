@@ -124,7 +124,7 @@ export function readReference(
   };
   if (!imageFile(path))
     return refuse(
-      "reference must be an absolute local path to a PNG or JPEG file, such as C:\\Users\\you\\frame.png or /Users/you/frame.png (from WSL, map with wslpath -w)."
+      "reference must be an absolute local path to a PNG or JPEG file, such as C:\\Users\\you\\frame.png or /Users/you/frame.png."
     );
   let bytesOnDisk = 0;
   try {

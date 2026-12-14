@@ -1,8 +1,9 @@
 // Bundling/copy pattern adapted from verified figma-to-ae 1e6e178.
 import { build } from "esbuild";
 import { cp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
-import { resolve } from "node:path";
+import { dirname, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import { BUNDLE_TARGETS, bundledPackages } from "./bundled-packages.mjs";
 import {
   checkOwnerActionCollisions,
   copyOwnerActionFfx,
@@ -12,82 +13,40 @@ import {
 const root = resolve(import.meta.dirname, "..");
 await rm(resolve(root, "dist"), { recursive: true, force: true });
 await mkdir(resolve(root, ".build"), { recursive: true });
-await build({
-  entryPoints: [resolve(root, "packages/contracts/src/index.ts")],
-  bundle: true,
-  platform: "node",
-  target: "node22",
-  format: "esm",
-  outfile: resolve(root, ".build/contracts.mjs")
-});
+// The bundle targets live in scripts/bundled-packages.mjs so the notices
+// test replays the same set; metafile analysis feeds .build/bundled-packages.json.
+const buildTarget = async (target) => {
+  await mkdir(dirname(resolve(root, target.outfile)), { recursive: true });
+  return build({
+    entryPoints: [resolve(root, target.entry)],
+    bundle: true,
+    platform: target.platform,
+    target: target.target,
+    format: target.format,
+    outfile: resolve(root, target.outfile),
+    loader: target.loader,
+    legalComments: target.legalComments,
+    absWorkingDir: root,
+    metafile: true
+  });
+};
+// Contracts first: the host substitutes its data-only HOST_CONTRACT literal.
+const contracts = await buildTarget(BUNDLE_TARGETS[0]);
 const { HOST_CONTRACT, OWNER_ACTION_BUNDLES } = await import(
-  pathToFileURL(resolve(root, ".build/contracts.mjs"))
+  pathToFileURL(resolve(root, BUNDLE_TARGETS[0].outfile))
 );
 const panel = resolve(root, "dist/ae-panel");
 await mkdir(resolve(panel, "jsx"), { recursive: true });
-await Promise.all([
-  build({
-    entryPoints: [resolve(root, "apps/ae-panel/src/bridge/embedded.ts")],
-    bundle: true,
-    platform: "node",
-    target: "node16",
-    format: "cjs",
-    outfile: resolve(panel, "bridge/embedded.cjs"),
-    // Stage 19 mcphttp: the bridge bundle now includes the MCP server, whose
-    // guides are bundled as text like in the mcp-server/api-agent bundles.
-    loader: { ".md": "text" },
-    legalComments: "linked"
-  }),
-  build({
-    entryPoints: [resolve(root, "apps/ae-panel/src/agent/runner.ts")],
-    bundle: true,
-    platform: "node",
-    target: "node16",
-    format: "cjs",
-    outfile: resolve(panel, "agent/runner.cjs"),
-    loader: { ".md": "text" },
-    legalComments: "linked"
-  }),
-  build({
-    entryPoints: [resolve(root, "apps/ae-panel/src/ui/index.ts")],
-    bundle: true,
-    platform: "browser",
-    target: "chrome99",
-    format: "iife",
-    outfile: resolve(panel, "ui.js"),
-    legalComments: "linked"
-  }),
-  build({
-    entryPoints: [resolve(root, "apps/mcp-server/src/main.ts")],
-    bundle: true,
-    platform: "node",
-    target: "node22",
-    format: "cjs",
-    outfile: resolve(root, "dist/mcp-server.cjs"),
-    loader: { ".md": "text" },
-    legalComments: "linked"
-  }),
-  build({
-    entryPoints: [resolve(root, "apps/ae-panel/src/agent/api-agent.ts")],
-    bundle: true,
-    platform: "node",
-    target: "node22",
-    format: "cjs",
-    outfile: resolve(root, "dist/api-agent.cjs"),
-    loader: { ".md": "text" },
-    legalComments: "linked"
-  }),
-  build({
-    entryPoints: [resolve(root, "scripts/query-client.ts")],
-    bundle: true,
-    platform: "node",
-    target: "node22",
-    format: "cjs",
-    outfile: resolve(root, "dist/query-client.cjs"),
-    legalComments: "linked"
-  })
-]);
+const rest = await Promise.all(BUNDLE_TARGETS.slice(1).map(buildTarget));
+const packages = await bundledPackages(root, [contracts.metafile, ...rest.map((r) => r.metafile)]);
+await writeFile(
+  resolve(root, ".build/bundled-packages.json"),
+  JSON.stringify(packages, null, 2) + "\n",
+  "utf8"
+);
 await cp(resolve(root, "apps/ae-panel/CSXS"), resolve(panel, "CSXS"), { recursive: true });
+// The shipped panel carries the third-party notices for its bundled packages.
+await cp(resolve(root, "THIRD_PARTY_NOTICES.md"), resolve(panel, "THIRD_PARTY_NOTICES.md"));
 await cp(resolve(root, "apps/ae-panel/src/ui/index.html"), resolve(panel, "index.html"));
 await cp(resolve(root, "apps/ae-panel/src/ui/panel.css"), resolve(panel, "panel.css"));
 const host = await readFile(resolve(root, "apps/ae-panel/jsx/host.jsx"), "utf8");

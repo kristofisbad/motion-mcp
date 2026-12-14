@@ -748,7 +748,9 @@ test("chat stays off with a clear note when the agent is not configured", async 
   const { startChat } = await import("../../apps/ae-panel/src/ui/chat");
   startChat(
     () => {
-      throw new Error("The panel agent is not configured. Reinstall the panel from WSL.");
+      throw new Error(
+        "The panel agent is not configured (agent.json is invalid). Reinstall the panel."
+      );
     },
     "C:/ext",
     { host: fakeHost().host }

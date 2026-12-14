@@ -140,7 +140,7 @@ test("a peer from another build is refused with rebuild instructions", async (t)
   if (result.kind === "error") {
     assert.equal(result.payload.code, "PROTOCOL_MISMATCH");
     assert.match(result.payload.message, /0\.0\.1\+00000000/);
-    assert.match(result.payload.hint, /panel:install/);
+    assert.match(result.payload.hint, /Reinstall the Motion MCP panel/);
   }
   assert.equal(bridge.peerCount(), 0);
 });
