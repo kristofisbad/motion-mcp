@@ -16,11 +16,11 @@ Read before running a real-AE suite. `PLAN.md` §8 holds the testing model.
   (motion/edit, resource, geometry, timing, duplication, vector-style,
   composition, retime, effects, switches, shape/text (14-1: trim paths,
   roundness, colour keys, tracking/justify), scene-effects (14-2),
-  cross-comp copies, recolor/fitFont, createImage-like, placeComp and time ops
+  cross-comp copies, recolor/fitFont, createImage-like, placeComp, time ops
   (D30: remap keys, freeze frame, stretch/reverse, sequence, precompose
-  leave-attributes) fixtures), insert only trusted batch data into twenty-two
-  guarded ES3
-  harnesses, and verify
+  leave-attributes), keyed dashes, import (D34), convert to shapes (D35),
+  shape geometry (D32) and gradients (D33) fixtures), insert only trusted batch data into the guarded
+  ES3 harnesses listed in `scripts/run-ae-plans.mjs` (35 on 2026-12-14), and verify
   native transforms/easing, text/style preservation/refusals, ordering/rename,
   parenting, owned deletion, key controls, null/solid sources, polygon/Bézier-path
   geometry, native trim/start offsets, distinct clones with independent animation/
@@ -34,7 +34,7 @@ Read before running a real-AE suite. `PLAN.md` §8 holds the testing model.
   Reuses the single current-session authorization and exact shared lease rules;
   never targets existing artwork. Binds only batch comp ID/revision to the fresh
   native fixture; it does not prove MCP or end-to-end CEP executor integration.
-  Restores the panel's prior host module; all 22 harnesses must report trusted
+  Restores the panel's prior host module; every harness must report trusted
   completion. Timeout/missing any report/uncertainty retains the parent lease.
   Exact reservation/completion/release data live in ignored
   `.local/stage-2/native-session.json`; completed records are historical.
