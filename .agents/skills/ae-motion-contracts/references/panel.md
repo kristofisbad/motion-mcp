@@ -7,6 +7,14 @@
   CEP's mixed context: no extra process or listening socket. It emits events
   for streamed text, tool activity, plan results (status, warnings, Ctrl+Z
   hint), render images, turn end and process exit.
+- Startup: after `ensureBridge(pairing)` succeeds the UI also calls
+  `ensureMcpHttp(pairing)`, so the panel serves the MCP tools on loopback HTTP
+  (`http://127.0.0.1:38423/mcp`, pairing token as bearer, stateful sessions up
+  to 8 with a shared tool gate; see runtime.md "MCP server") for Windows/macOS
+  apps, and shuts it down with the bridge on unload (destroying tracked
+  sockets and closing all sessions without waiting for keep-alive timers). If
+  the endpoint cannot start, the chat and bridge keep working and the status
+  line's detail says so.
 - The installer (WSL) writes `agent.json` (WSL paths of Claude Code, an MCP
   config naming only this repo's server, and an empty working directory under
   `~/.cache/ae-motion-agent/agent`); without Claude Code no `agent.json` is

@@ -194,6 +194,34 @@ Cursor (`~/.cursor/mcp.json`) uses the same `mcpServers` shape as Gemini CLI.
 Only Claude Code has been verified end to end; the other clients use the same
 stdio command and should work when they run inside WSL.
 
+### Connect other MCP clients over HTTP
+
+While After Effects is open with the panel showing **● Connected**, the panel
+itself also serves the same MCP tools on loopback HTTP, so a client running on
+Windows (or on the Mac itself) needs no repository clone and no separate Node
+process:
+
+```
+http://127.0.0.1:38423/mcp
+```
+
+Clients running inside WSL cannot reach Windows `127.0.0.1` over NAT loopback
+(use the WSL stdio route above for those).
+
+Every request must carry the pairing token as a bearer token. The token is in
+`pairing.json` next to the installed panel
+(`%APPDATA%\Adobe\CEP\extensions\local.ae-motion-agent\pairing.json`):
+
+```sh
+claude mcp add --transport http motion-mcp http://127.0.0.1:38423/mcp \
+  --header "Authorization: Bearer <token>"
+```
+
+The endpoint listens on `127.0.0.1` only, rejects other `Host`/`Origin`
+values, caps request bodies, limits live sessions to 8 (closing idle sessions
+after 30 minutes) and answers wrong or missing tokens with `401`. The stdio
+server above keeps working unchanged.
+
 Start a new session and ask for motion in plain language, for example "create
 a 1080p 30 fps comp called Intro", "add HELLO in the center and slide it up over
 15 frames", "give the card a white 6 px outline" or "stagger the selected layers

@@ -472,9 +472,12 @@ Node is the approach Surehand (ConformLabs, MIT) ships.
       the levels the current model takes (provider model metadata where it
       exists, a built-in table of known model families, else try once and
       remember a refusal for that model); none means the row says so.
-- [ ] MCP for other apps without Node: the panel serves the MCP tools on
+- [x] MCP for other apps without Node: the panel serves the MCP tools on
       loopback HTTP with the pairing token, so Claude Code, Claude Desktop,
       Cursor and others connect by URL. Never beyond loopback.
+      Merged with stateful sessions (max 8, 30 min idle) and one tool queue
+      shared by all sessions; checked in AE 2026 from a Windows client
+      (auth 401/403, 15 tools, concurrent calls, port freed on panel close).
 - [ ] Packaging: a signed extension (no `PlayerDebugMode`) inside a Windows
       installer and a macOS `.pkg`, built by a script and published as a
       GitHub release. Where the release lives (this repo or a public

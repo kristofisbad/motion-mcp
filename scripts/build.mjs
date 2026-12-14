@@ -33,6 +33,9 @@ await Promise.all([
     target: "node16",
     format: "cjs",
     outfile: resolve(panel, "bridge/embedded.cjs"),
+    // Stage 19 mcphttp: the bridge bundle now includes the MCP server, whose
+    // guides are bundled as text like in the mcp-server/api-agent bundles.
+    loader: { ".md": "text" },
     legalComments: "linked"
   }),
   build({

@@ -181,6 +181,35 @@ Read the section for the feature you change.
   arguments, status, error code, duration and the result's text size and
   image count (`resultChars`, `images`); `ae_apply_plan` also records its
   result; read results are not logged. Write failures never hide a result.
+- Loopback MCP HTTP endpoint (Stage 19): while the panel is connected it also
+  serves the same tools at `http://127.0.0.1:38423/mcp` (`MCP_HTTP_PORT`), MCP
+  Streamable HTTP, so Windows/macOS apps connect by URL with no stdio server
+  (WSL clients cannot reach Windows `127.0.0.1` over NAT and keep using
+  stdio). The panel's bridge module (`apps/ae-panel/src/bridge/mcp-http.ts`,
+  bundled into `bridge/embedded.cjs`) adapts Node `http` to the SDK's
+  `WebStandardStreamableHTTPServerTransport` (CEP Node 17 has no
+  `@hono/node-server`; Chromium 99 has `Request`/`Response`/`ReadableStream`
+  without `Request.prototype.body`, so `POST` bodies are buffered, parsed as
+  JSON with invalid JSON returning a fixed `400` `-32700` Parse error, and
+  passed via `{ parsedBody }` with a bodyless `Request`). Stateful sessions
+  (`sessionIdGenerator: () => randomUUID()`): each MCP session gets its own
+  transport and `createAeMcpServer` over one shared `AeBridgeClient`, one audit
+  log in `userPaths().auditDir`, and one shared `createToolGate()` so
+  per-session state (`ae_undo_last`'s lastPlan, `fromLastPlan`, rendered-frame
+  dedup) works like stdio while tool calls serialize across sessions and
+  `ae_status` during another session's tool returns `statusWhileBusy()`. Live
+  sessions are capped at 8 (`initialize` beyond the cap returns `503`), idle
+  sessions close after 30 minutes, `DELETE` ends a session, and unknown session
+  IDs return `404`. Security on every request: loopback bind only;
+  `Authorization: Bearer <pairing token>` compared with `crypto.timingSafeEqual`
+  (401, no detail, token never in responses or logs); `Host` must be
+  `127.0.0.1:38423`/`localhost:38423` and a present `Origin` must be the
+  matching `http://…` (403); bodies capped at `LIMITS.jsonBytes` (413 with
+  `Connection: close`); only an allowlist of MCP headers is forwarded (never
+  `authorization`); only POST/GET/DELETE on `/mcp` (404/405). One owner per
+  process: a taken port (a second AE or another app) is a startup failure that
+  leaves the chat and bridge working, shown in the status line; the token is
+  never sent to whatever holds the port.
 
 ## Editing, explain and comp listing
 

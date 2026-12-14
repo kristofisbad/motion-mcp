@@ -700,12 +700,66 @@ function args(value: unknown, allowed: string[]): Record<string, unknown> {
 }
 
 // One AE host call is in flight at a time; queue tool calls instead of AE_BUSY.
+export interface ToolGate {
+  holder(): { tool: string; since: number } | undefined;
+  acquire(tool: string, signal?: AbortSignal): Promise<boolean>;
+  release(): void;
+}
+export function createToolGate(): ToolGate {
+  let current: { tool: string; since: number } | undefined;
+  const waiters: { wake(): void; abort(): void }[] = [];
+  return {
+    holder: () => current,
+    acquire(tool: string, signal?: AbortSignal): Promise<boolean> {
+      if (signal?.aborted) return Promise.resolve(false);
+      if (current === undefined) {
+        current = { tool, since: Date.now() };
+        return Promise.resolve(true);
+      }
+      return new Promise<boolean>((resolve) => {
+        const cleanup = (): void => {
+          clearTimeout(timer);
+          signal?.removeEventListener("abort", onAbort);
+        };
+        const waiter = {
+          wake: () => {
+            cleanup();
+            current = { tool, since: Date.now() };
+            resolve(true);
+          },
+          abort: () => {
+            cleanup();
+            const idx = waiters.indexOf(waiter);
+            if (idx !== -1) waiters.splice(idx, 1);
+            resolve(false);
+          }
+        };
+        const onAbort = (): void => waiter.abort();
+        const timer = setTimeout(() => {
+          cleanup();
+          const idx = waiters.indexOf(waiter);
+          if (idx !== -1) waiters.splice(idx, 1);
+          resolve(false);
+        }, LIMITS.busyWaitMs);
+        signal?.addEventListener("abort", onAbort, { once: true });
+        waiters.push(waiter);
+      });
+    },
+    release(): void {
+      const next = waiters.shift();
+      if (next === undefined) current = undefined;
+      else next.wake();
+    }
+  };
+}
 export interface ServerOptions {
   audit?: AuditSink;
   /** Build of the connected panel, when the host is a bridge client. */
   panelBuild?: () => string | undefined;
   /** Reads a reference image file (tests replace it). */
   readFile?: (path: string) => Uint8Array;
+  /** Shared serialization gate across multiple servers (e.g. HTTP sessions). */
+  toolGate?: ToolGate;
 }
 // ae_status answers a lost connection with what to do, not just an error code.
 const RECOVERY: Partial<Record<AgentError["code"], string[]>> = {
@@ -749,47 +803,22 @@ export function createAeMcpServer(host: PlanHost, options: ServerOptions = {}): 
   const shown = new Set<string>();
   // Tool calls run one at a time. A call that cannot start within busyWaitMs gets
   // AE_BUSY instead of queueing behind a long render.
-  let holder: { tool: string; since: number } | undefined;
-  const waiters: { wake(): void }[] = [];
-  const acquire = (tool: string): Promise<boolean> => {
-    if (holder === undefined) {
-      holder = { tool, since: Date.now() };
-      return Promise.resolve(true);
-    }
-    return new Promise<boolean>((resolve) => {
-      const waiter = {
-        wake: () => {
-          clearTimeout(timer);
-          holder = { tool, since: Date.now() };
-          resolve(true);
-        }
-      };
-      const timer = setTimeout(() => {
-        waiters.splice(waiters.indexOf(waiter), 1);
-        resolve(false);
-      }, LIMITS.busyWaitMs);
-      waiters.push(waiter);
-    });
-  };
-  const release = (): void => {
-    const next = waiters.shift();
-    if (next === undefined) holder = undefined;
-    else next.wake();
-  };
+  const gate = options.toolGate ?? createToolGate();
   const busyRefusal = (): MotionAgentError => {
-    const seconds = Math.floor((Date.now() - (holder?.since ?? Date.now())) / 1000);
+    const current = gate.holder();
+    const seconds = Math.floor((Date.now() - (current?.since ?? Date.now())) / 1000);
     return new MotionAgentError(
       agentError(
         "AE_BUSY",
         "After Effects is busy with " +
-          (holder?.tool ?? "another call") +
+          (current?.tool ?? "another call") +
           " (" +
           seconds +
           " s so far); try again or cancel",
         {
           retryable: true,
           hint: "Retry in a few seconds; ae_status answers while busy.",
-          busy: { method: holder?.tool ?? "unknown", seconds }
+          busy: { method: current?.tool ?? "unknown", seconds }
         }
       )
     );
@@ -809,12 +838,13 @@ export function createAeMcpServer(host: PlanHost, options: ServerOptions = {}): 
     return reply;
   }
   function statusWhileBusy(): CallToolResult {
-    const seconds = Math.floor((Date.now() - (holder?.since ?? Date.now())) / 1000);
+    const current = gate.holder();
+    const seconds = Math.floor((Date.now() - (current?.since ?? Date.now())) / 1000);
     return text({
       connected: true,
       serverBuild: BUILD_ID,
       panelBuild: options.panelBuild?.() ?? null,
-      busy: { method: holder?.tool ?? "unknown", seconds },
+      busy: { method: current?.tool ?? "unknown", seconds },
       note: "After Effects is running a host call; try again, or wait for it."
     });
   }
@@ -1705,12 +1735,20 @@ export function createAeMcpServer(host: PlanHost, options: ServerOptions = {}): 
     const name = request.params.name;
     // ae_status never queues: while a call runs it reports that call from here
     // (touching the bridge could collide with the running call's next step).
-    if (name === "ae_status" && holder !== undefined) return statusWhileBusy();
-    if (!(await acquire(name))) return refusal(busyRefusal().detail);
+    if (name === "ae_status" && gate.holder() !== undefined) return statusWhileBusy();
+    if (!(await gate.acquire(name, extra.signal))) {
+      if (extra.signal.aborted)
+        return refusal(
+          agentError("CANCELLED", "The call was cancelled while waiting for After Effects.", {
+            hint: "Nothing changed. Inspect again before a new plan."
+          })
+        );
+      return refusal(busyRefusal().detail);
+    }
     try {
       return await handleTool(request, extra);
     } finally {
-      release();
+      gate.release();
     }
   });
   const handleTool = (
