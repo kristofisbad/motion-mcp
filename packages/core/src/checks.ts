@@ -132,6 +132,14 @@ export function checkFrames(
       for (const key of op.fill.colorKeys) frames.push(key.frame);
     if (op.op === "setStroke" && op.stroke.colorKeys)
       for (const key of op.stroke.colorKeys) frames.push(key.frame);
+    // Keyed dash slots (D20) are keys too: their frames are worth rendering.
+    if (op.op === "setStroke" && op.stroke.dashes) {
+      const dashes = op.stroke.dashes,
+        slots = dashes.pattern.flatMap((pair) => [pair.dash, pair.gap]);
+      if (Array.isArray(dashes.offset)) slots.push(dashes.offset);
+      for (const slot of slots)
+        if (Array.isArray(slot)) for (const key of slot) frames.push(key.frame);
+    }
     if (op.op === "setTrimPaths" || op.op === "addTrimPaths")
       for (const val of Object.values(op.trim))
         if (Array.isArray(val)) for (const key of val) frames.push(key.frame);

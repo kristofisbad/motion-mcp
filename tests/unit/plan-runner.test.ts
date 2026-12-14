@@ -144,6 +144,10 @@ test("fixture preparation uses the real compiler and writes only ignored trusted
       "tests/host/TimeOps-SelfTest.jsx",
       resolve(directory, "tests/host/TimeOps-SelfTest.jsx")
     );
+    await cp(
+      "tests/host/DashKeys-SelfTest.jsx",
+      resolve(directory, "tests/host/DashKeys-SelfTest.jsx")
+    );
     await mkdir(resolve(directory, "dist/ae-panel/jsx"), { recursive: true });
     await writeFile(resolve(directory, "dist/ae-panel/jsx/host.jsx"), hostSource());
     await build({
@@ -356,6 +360,14 @@ test("fixture preparation uses the real compiler and writes only ignored trusted
     assert.match(timeOps, /"op":"freezeFrame"/);
     assert.match(timeOps, /"op":"setTimeStretch"/);
     assert.match(timeOps, /"moveAttributes":false/);
+    const dashKeys = await readFile(
+      resolve(directory, ".local/stage-2/CompiledDashKeys-SelfTest.jsx"),
+      "utf8"
+    );
+    assert.ok(!dashKeys.includes("/* @DASH_SPEC@ */ {}"));
+    assert.match(dashKeys, /"ADBE Vector Stroke Dashes"/);
+    assert.match(dashKeys, /"ADBE Vector Stroke Offset"/);
+    assert.match(dashKeys, /keyBudget = 60,/);
     const projectHousekeeping = await readFile(
       resolve(directory, ".local/stage-2/CompiledProjectHousekeeping-SelfTest.jsx"),
       "utf8"

@@ -1420,21 +1420,37 @@ function paintLayer(layer: FakeLayer, op: PaintOperation, checkTime?: (frame: nu
   );
   for (const [field, value] of entries) {
     if (field === "dashes") {
-      // A dash set replaces the whole group; null empties it.
+      // A dash set replaces the whole group; null empties it, and keyed slots
+      // are rewritten (their keys are removed first, D20).
       const dashes = node.dashes;
       if (dashes === undefined) reject("PROPERTY_NOT_FOUND", "Missing paint property.");
       if (dashes !== null && dashes.expressionEnabled)
         reject("UNSUPPORTED", "Expression-driven paint.");
-      if (dashes !== null && dashes.keyed) reject("INVALID_VALUE", "Keyed paint.");
-      node.dashes =
+      const set =
         value === null
           ? null
+          : (value as {
+              pattern: { dash: number | { frame: number; value: number }[]; gap: number }[];
+              offset?: number | { frame: number; value: number }[];
+            });
+      const slotValue = (slot: number | { frame: number; value: number }[]) => {
+        if (!Array.isArray(slot)) return slot;
+        if (checkTime) for (const key of slot) checkTime(key.frame);
+        return slot[0]!.value;
+      };
+      const slotKeyed = (slot: number | { frame: number; value: number }[]) => Array.isArray(slot);
+      node.dashes =
+        set === null
+          ? null
           : {
-              pattern: structuredClone(
-                (value as { pattern: { dash: number; gap: number }[] }).pattern
-              ),
-              offset: (value as { offset?: number }).offset ?? null,
-              keyed: false,
+              pattern: set.pattern.map((pair) => ({
+                dash: slotValue(pair.dash),
+                gap: slotValue(pair.gap)
+              })),
+              offset: set.offset === undefined ? null : slotValue(set.offset),
+              keyed:
+                set.pattern.some((pair) => slotKeyed(pair.dash) || slotKeyed(pair.gap)) ||
+                (set.offset !== undefined && slotKeyed(set.offset)),
               expressionEnabled: false
             };
       continue;

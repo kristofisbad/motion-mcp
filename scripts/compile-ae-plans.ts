@@ -1163,6 +1163,23 @@ writeFileSync(
   timeOpsSource.replace(timeOpsMarker, () => JSON.stringify(timeOpsFixtures)),
   "utf8"
 );
+// Stage 17 (D20 extension): the dash slot table the keyed-dash harness asserts
+// native matchNames, order and the key budget against. Its batches are
+// hand-written, so only the contract data is injected.
+const dashSource = readFileSync("tests/host/DashKeys-SelfTest.jsx", "utf8"),
+  dashSpecMarker = "/* @DASH_SPEC@ */ {}",
+  dashBudgetMarker = "/* @DASH_KEY_BUDGET@ */ 60";
+if (dashSource.split(dashSpecMarker).length !== 2)
+  throw new Error("Expected one DashKeys spec marker.");
+if (dashSource.split(dashBudgetMarker).length !== 2)
+  throw new Error("Expected one DashKeys key budget marker.");
+writeFileSync(
+  ".local/stage-2/CompiledDashKeys-SelfTest.jsx",
+  dashSource
+    .replace(dashSpecMarker, () => JSON.stringify(BATCH_CONTRACT.strokeDashes))
+    .replace(dashBudgetMarker, () => String(BATCH_CONTRACT.limits.keys)),
+  "utf8"
+);
 process.stdout.write(
   "Prepared seven baseline, three resource, three geometry, three timing, three duplication, three vector style, two effect, six composition, two comp-settings, text animator and five time-op compiler fixtures. No AE requests sent.\n"
 );

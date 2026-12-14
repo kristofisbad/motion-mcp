@@ -233,10 +233,22 @@ function dashSlot(name, node) {
     if (!p.active) throw {description: "property is hidden"};
     baseSetValue(value);
   };
+  // An inactive slot accepts no key writes either (AE 26.5: the property is
+  // hidden). Active slots take keys like any OneD property (D20).
+  var keyWrites = ["setValueAtTime", "setValueAtKey", "removeKey", "setInterpolationTypeAtKey", "setTemporalEaseAtKey", "setTemporalAutoBezierAtKey", "setTemporalContinuousAtKey"];
+  keyWrites.forEach(function (method) {
+    var base = p[method];
+    p[method] = function () {
+      if (!p.active) throw {description: "property is hidden"};
+      return base.apply(p, arguments);
+    };
+  });
   p.remove = function () {
     if (!p.active) return;
     write("dash:remove");
     p.active = false;
+    // A removed slot is gone with its keys; re-adding gives a fresh property.
+    p.keys = [];
     if (node) node.generation++;
   };
   Object.defineProperty(p, "canSetExpression", {
@@ -345,18 +357,42 @@ function dashesGroup(node) {
   return wrapper;
 }
 function vectorItem(owner, list, node) {
-  var captured = owner.generation;
+  var captured = owner.generation, wrapper;
   function live() { if (captured !== owner.generation) throw {description: "Stale indexed-group wrapper"}; }
-  return {matchName: node.name, name: node.label, enabled: node.enabled, propertyIndex: list.indexOf(node) + 1,
-    property: function (key) { live(); if (node.groups && node.groups[key]) return stubModifierGroup(key, node.groups[key]); if (node.children && key === "ADBE Vectors Group") return vectorList(node, node.children, true); if (node.dashes && key === "ADBE Vector Stroke Dashes") return dashesGroup(node); return node.properties[key] || null; },
+  // AE items are groups: their child properties enumerate by index too, which
+  // the host's generic keyed-property walk needs (a stroke's Dashes group, a
+  // group's Contents). Order: plain properties, then Contents or Dashes.
+  function children() {
+    var out = [], key;
+    for (key in node.properties) if (Object.prototype.hasOwnProperty.call(node.properties, key)) out.push({ prop: node.properties[key] });
+    if (node.children) out.push({ contents: true });
+    if (node.dashes) out.push({ dashes: true });
+    return out;
+  }
+  wrapper = {matchName: node.name, name: node.label, enabled: node.enabled, propertyIndex: list.indexOf(node) + 1,
+    property: function (key) {
+      live();
+      if (typeof key === "number") {
+        var child = children()[key - 1];
+        if (!child) return null;
+        if (child.contents) return vectorList(node, node.children, true);
+        if (child.dashes) return dashesGroup(node);
+        return child.prop;
+      }
+      if (node.groups && node.groups[key]) return stubModifierGroup(key, node.groups[key]); if (node.children && key === "ADBE Vectors Group") return vectorList(node, node.children, true); if (node.dashes && key === "ADBE Vector Stroke Dashes") return dashesGroup(node); return node.properties[key] || null;
+    },
     moveTo: function (index) { live(); if (index < 1 || index > list.length) throw {description: "Move outside group"}; write("shape:move"); owner.generation++; list.splice(list.indexOf(node), 1); list.splice(index - 1, 0, node); },
     remove: function () { live(); if (list.indexOf(node) < 0) throw {description: "Item already removed"}; write("shape:remove"); owner.generation++; list.splice(list.indexOf(node), 1); }
   };
+  Object.defineProperty(wrapper, "numProperties", {get: function () { live(); return children().length; }});
+  return wrapper;
 }
 function vectorList(owner, list, staleable) {
   var captured = owner.generation, wrapper;
   function live() { if (staleable && captured !== owner.generation) throw {description: "Stale indexed-group wrapper"}; }
-  wrapper = {groups: list,
+  // A contents group reports AE's own matchName so the host's keyed walk keeps
+  // native matchName paths; the layer root overrides it with the root name.
+  wrapper = {groups: list, matchName: "ADBE Vectors Group",
     property: function (index) { live(); return list[index - 1] ? vectorItem(owner, list, list[index - 1]) : null; },
     canAddProperty: function (name) { return verifiedVectors.indexOf(name) >= 0; },
     addProperty: function (name) {
@@ -368,7 +404,7 @@ function vectorList(owner, list, staleable) {
   Object.defineProperty(wrapper, "numProperties", {get: function () { live(); return list.length; }});
   return wrapper;
 }
-function shapeRoot(layer) { return vectorList({generation: 0}, [], false); }
+function shapeRoot(layer) { var root = vectorList({generation: 0}, [], false); root.matchName = "ADBE Root Vectors Group"; return root; }
 function eachVectorProperty(nodes, run) {
   nodes.forEach(function (node) { Object.values(node.properties).forEach(run); if (node.dashes) node.dashes.forEach(run); if (node.children) eachVectorProperty(node.children, run); });
 }

@@ -729,6 +729,25 @@ test("stroke details compile to explicit batch fields and dashes copy field by f
       {
         op: "setStroke",
         layer: user,
+        vector: [1, 2],
+        stroke: {
+          dashes: {
+            pattern: [
+              {
+                dash: [
+                  { frame: 0, value: 6, ease: "linear" },
+                  { frame: 20, value: 18, ease: "easeOut" }
+                ],
+                gap: 4
+              }
+            ],
+            offset: [{ frame: 0, value: 2, ease: "hold" }]
+          }
+        }
+      },
+      {
+        op: "setStroke",
+        layer: user,
         group: [1],
         index: 5,
         stroke: { color: "#FFFFFF", width: 3, lineCap: "projecting", lineJoin: "bevel" }
@@ -753,6 +772,25 @@ test("stroke details compile to explicit batch fields and dashes copy field by f
       }
     },
     { op: "setStroke", layer: user, vector: [1, 2], stroke: { dashes: null } },
+    {
+      op: "setStroke",
+      layer: user,
+      vector: [1, 2],
+      stroke: {
+        dashes: {
+          pattern: [
+            {
+              dash: [
+                { frame: 0, value: 6, ease: "linear" },
+                { frame: 20, value: 18, ease: "easeOut" }
+              ],
+              gap: 4
+            }
+          ],
+          offset: [{ frame: 0, value: 2, ease: "hold" }]
+        }
+      }
+    },
     {
       op: "addStroke",
       layer: user,
@@ -836,19 +874,6 @@ test("semantic paint preflight refuses keyed or expression-driven stroke details
       code: "UNSUPPORTED"
     },
     {
-      label: "keyed dashes",
-      mutate: (stroke) => {
-        stroke.dashes = {
-          pattern: [{ dash: 4, gap: 2 }],
-          offset: 0,
-          keyed: true,
-          expressionEnabled: false
-        };
-      },
-      stroke: { dashes: null },
-      code: "INVALID_VALUE"
-    },
-    {
       label: "expression dashes",
       mutate: (stroke) => {
         stroke.dashes = {
@@ -895,6 +920,170 @@ test("semantic paint preflight accepts stroke details on an unkeyed stroke", () 
     ]),
     undefined
   );
+});
+test("keyed dash slots are replaceable: keys write, static values and null clear the old keys", () => {
+  const context = shapeContext();
+  (context.layers[1]!.vectors as { items: VectorItemState[] }).items[2]!.dashes = {
+    pattern: [{ dash: 4, gap: 2 }],
+    offset: 0,
+    keyed: true,
+    expressionEnabled: false
+  };
+  const keys = [
+    { frame: 0, value: 10, ease: "linear" as const },
+    { frame: 12, value: 40, ease: "easeOut" as const }
+  ];
+  const keyed = semantic(
+    [
+      {
+        op: "setStroke",
+        layer: user,
+        vector: [1, 2],
+        stroke: { dashes: { pattern: [{ dash: keys, gap: 6 }], offset: keys } }
+      }
+    ],
+    context
+  );
+  assert.equal(keyed, undefined, JSON.stringify(keyed));
+  // A static replacement and null both clear the keyed slots instead of refusing.
+  assert.equal(
+    semantic(
+      [
+        {
+          op: "setStroke",
+          layer: user,
+          vector: [1, 2],
+          stroke: { dashes: { pattern: [{ dash: 3, gap: 3 }] } }
+        }
+      ],
+      context
+    ),
+    undefined
+  );
+  assert.equal(
+    semantic([{ op: "setStroke", layer: user, vector: [1, 2], stroke: { dashes: null } }], context),
+    undefined
+  );
+  // The simulated model keeps the keyed flag of what the set wrote.
+  assert.equal(
+    semantic(
+      [
+        {
+          op: "setStroke",
+          layer: user,
+          vector: [1, 2],
+          stroke: { dashes: { pattern: [{ dash: keys, gap: 3 }] } }
+        },
+        { op: "setStroke", layer: user, vector: [1, 2], stroke: { dashes: null } }
+      ],
+      context
+    ),
+    undefined
+  );
+});
+test("keyed dash slots bound values, key count and frames like trim keys", () => {
+  const keys = (length: number, value = 5) =>
+    Array.from({ length }, (_, index) => ({
+      frame: index,
+      value,
+      ease: "linear" as const
+    }));
+  const cases: [string, unknown][] = [
+    ["61 keys", { pattern: [{ dash: keys(61), gap: 4 }] }],
+    ["no keys", { pattern: [{ dash: [], gap: 4 }] }],
+    ["dash above the stroke width", { pattern: [{ dash: keys(2, 16001), gap: 4 }] }],
+    ["negative dash", { pattern: [{ dash: -1, gap: 4 }] }],
+    ["offset beyond its bound", { pattern: [{ dash: 4, gap: 4 }], offset: keys(1, 16001) }],
+    ["unordered key frames", { pattern: [{ dash: keys(4).reverse(), gap: 4 }] }],
+    ["unknown ease", { pattern: [{ dash: [{ frame: 0, value: 4, ease: "custom" }], gap: 4 }] }],
+    ["frame beyond the comp", { pattern: [{ dash: keys(1, 4), gap: 4 }] }]
+  ];
+  for (const [label, dashes] of cases) {
+    const beyond =
+      label === "frame beyond the comp"
+        ? { pattern: [{ dash: [{ frame: 100000, value: 4, ease: "linear" }], gap: 4 }] }
+        : dashes;
+    const issue = semantic([
+      { op: "setStroke", layer: user, vector: [1, 2], stroke: { dashes: beyond } } as PlanOperation
+    ]);
+    assert.equal(issue?.code, "INVALID_VALUE", label + ": " + JSON.stringify(issue));
+    assert.equal(issue?.operationIndex, 0, label);
+  }
+  // The same key budget and bounds accept 60 keys.
+  assert.equal(
+    semantic([
+      {
+        op: "setStroke",
+        layer: user,
+        vector: [1, 2],
+        stroke: { dashes: { pattern: [{ dash: keys(60), gap: 4 }] } }
+      }
+    ]),
+    undefined
+  );
+});
+test("a stroke addition bounds keyed dash frames like a patch", () => {
+  const add = (frame: number) =>
+    semantic([
+      {
+        op: "setStroke",
+        layer: user,
+        group: [1],
+        index: 5,
+        stroke: {
+          color: "#FFFFFF",
+          width: 2,
+          dashes: {
+            pattern: [
+              {
+                dash: [
+                  { frame: 0, value: 4, ease: "linear" },
+                  { frame, value: 8, ease: "linear" }
+                ],
+                gap: 4
+              }
+            ]
+          }
+        }
+      } as PlanOperation
+    ]);
+  assert.equal(add(20), undefined, JSON.stringify(add(20)));
+  assert.equal(add(100000)?.code, "INVALID_VALUE");
+});
+
+test("keyed dash slots count as keyed paint for key retiming", () => {
+  const batch = (operations: BatchOperation[]) => ({
+    schemaVersion: 1 as const,
+    taskId: "dash_retime",
+    summary: "Dash retime",
+    compId: 12,
+    expectRevision: "r1-dashes",
+    operations
+  });
+  const keyed: BatchOperation = {
+    op: "setStroke",
+    layer: { id: 500 },
+    vector: [1, 2],
+    stroke: { dashes: { pattern: [{ dash: [{ frame: 0, value: 10, ease: "linear" }], gap: 4 }] } }
+  };
+  const keyedOffset: BatchOperation = {
+    op: "setStroke",
+    layer: { id: 500 },
+    vector: [1, 2],
+    stroke: {
+      dashes: { pattern: [{ dash: 4, gap: 4 }], offset: [{ frame: 0, value: 3, ease: "linear" }] }
+    }
+  };
+  const staticSet: BatchOperation = {
+    op: "setStroke",
+    layer: { id: 500 },
+    vector: [1, 2],
+    stroke: { dashes: { pattern: [{ dash: 4, gap: 4 }], offset: 2 } }
+  };
+  const retime: BatchOperation = { op: "offsetKeys", layer: { id: 500 }, frames: 3 };
+  for (const keyedBatch of [keyed, keyedOffset])
+    assert.equal(batchProblem(batch([keyedBatch, retime]))?.code, "VALIDATION_FAILED");
+  assert.equal(batchProblem(batch([staticSet, retime])), undefined);
 });
 test("miterLimit requires a resulting miter join in static, semantic and batch validation", () => {
   const strokeItem = (context: PlanContext) =>
@@ -1333,6 +1522,38 @@ for (const operation of [
     vector: [1, 2],
     stroke: { dashes: { pattern: [{ dash: 1, gap: 1, extra: 0 }] } }
   },
+  {
+    op: "setStroke",
+    layer: user,
+    vector: [1, 2],
+    stroke: { dashes: { pattern: [{ dash: [{ frame: 0, value: 1, ease: "custom" }], gap: 1 }] } }
+  },
+  {
+    op: "setStroke",
+    layer: user,
+    vector: [1, 2],
+    stroke: {
+      dashes: {
+        pattern: [
+          {
+            dash: [
+              { frame: 4, value: 1, ease: "linear" },
+              { frame: 4, value: 2, ease: "linear" }
+            ],
+            gap: 1
+          }
+        ]
+      }
+    }
+  },
+  {
+    op: "setStroke",
+    layer: user,
+    vector: [1, 2],
+    stroke: {
+      dashes: { pattern: [{ dash: [{ frame: 0, value: 16001, ease: "linear" }], gap: 1 }] }
+    }
+  },
   { op: "setFill", layer: user, vector: [1, 3], fill: { lineCap: "round" } }
 ])
   test(
@@ -1571,7 +1792,7 @@ test("ES3 native miter limit models AE 26.5 visibility/reset and refuses stale n
   assert.equal(prop("ADBE Vector Stroke Miter Limit"), 4);
   assert.equal(f.evaluate<number>("groupDepth"), 0);
 });
-test("ES3 7-slot dashes inspect partial or offset-only states, deactivate excess slots and enforce key/expression refusals", () => {
+test("ES3 7-slot dashes inspect partial or offset-only states, deactivate excess and keyed slots and refuse expression-driven sets", () => {
   const inspectStroke = (f: ReturnType<typeof native>, layerId = 500, path = [1, 2]) => {
     const data = f.call("inspectLayers", { layerIds: [layerId] }).data as {
       layers: { vectors: { complete: boolean; items: Record<string, unknown>[] } }[];
@@ -1721,10 +1942,12 @@ test("ES3 7-slot dashes inspect partial or offset-only states, deactivate excess
     });
   }
 
-  // (e) Keyed active Gap refuses setStroke dashes before any write while unkeyed stroke fields succeed;
-  // expression-driven active Offset refuses with UNSUPPORTED.
+  // (e) A keyed active Gap is replaceable: the set clears its keys and writes the
+  // new values; expression-driven active Offset still refuses with UNSUPPORTED.
   {
     const f = native();
+    const slot = (index: number, property: string) =>
+      `shape.root.groups[0].children[1].dashes[${index}].${property}`;
     f.evaluate(
       "var d = shape.root.groups[0].children[1].dashes; d[0].active = true; d[0].value = 10; d[1].active = true; d[1].value = 4; d[1].keys.push({ time: 0, value: 4 });"
     );
@@ -1734,9 +1957,7 @@ test("ES3 7-slot dashes inspect partial or offset-only states, deactivate excess
       keyed: true,
       expressionEnabled: false
     });
-    const writesBefore = f.evaluate<number>("events.length");
-    const revBefore = f.call("inspectComp").revision;
-    const refused = f.apply([
+    let result = f.apply([
       {
         op: "setStroke",
         layer: user,
@@ -1744,16 +1965,16 @@ test("ES3 7-slot dashes inspect partial or offset-only states, deactivate excess
         stroke: { dashes: { pattern: [{ dash: 5, gap: 5 }] } }
       }
     ]);
-    assert.equal(refused.status, "error");
-    assert.equal(refused.error?.code, "INVALID_VALUE");
-    assert.equal(refused.error?.partialChanges, false);
-    assert.equal(f.evaluate<number>("events.length"), writesBefore);
-    assert.equal(f.call("inspectComp").revision, revBefore);
-    const refusedClear = f.apply([
-      { op: "setStroke", layer: user, vector: [1, 2], stroke: { dashes: null } }
-    ]);
-    assert.equal(refusedClear.status, "error");
-    assert.equal(refusedClear.error?.code, "INVALID_VALUE");
+    assert.equal(result.status, "ok", JSON.stringify(result.error));
+    // The replaced keyed gap lost its keys and took the static value.
+    assert.equal(f.evaluate<number>(slot(1, "numKeys")), 0);
+    assert.equal(f.evaluate<number>(slot(1, "value")), 5);
+    assert.deepEqual(inspectStroke(f).stroke.dashes, {
+      pattern: [{ dash: 5, gap: 5 }],
+      offset: null,
+      keyed: false,
+      expressionEnabled: false
+    });
     // Unrelated stroke fields remain writable.
     const widthOk = f.apply([
       { op: "setStroke", layer: user, vector: [1, 2], stroke: { width: 6 } }

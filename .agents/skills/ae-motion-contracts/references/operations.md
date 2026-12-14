@@ -254,16 +254,22 @@ keyed?, keyedTruncated?}` (null for other layer types; older builds without it
   `miterLimit` (1-100; only under a resulting static `miter` join, else
   `INVALID_VALUE`: AE resets the limit to 4 under round/bevel, so a keyed or
   expression-driven join is refused too, and a later join change in the same or
-  another plan resets the limit to 4) and `dashes`: null deactivates every dash, gap and
-  offset slot, or `{pattern: [{dash, gap}, ..] (1-3 pairs, each 0-16000 px),
-offset? (|offset| <= 16000)}` replaces the whole set. The dashes group always
-  holds seven fixed slots (Dash 1, Gap 1 .. Dash 3, Gap 3, Offset); a slot is
-  active only while its `canSetExpression` is true, and a replacement deactivates
-  the unwanted slots, then activates the wanted ones and writes them, so it never
-  merges with the old pairs. Plans and batches name caps and joins; the host
-  writes AE's native
-  1/2/3. Dash values are static only: a keyed or expression-driven dash, gap or
-  offset refuses the whole set (`INVALID_VALUE`/`UNSUPPORTED`). They compile to batch
+  another plan resets the limit to 4) and `dashes`: null deactivates every dash,
+  gap and offset slot, or `{pattern: [{dash, gap}, ..] (1-3 pairs), offset?}`
+  replaces the whole set. The dashes group always holds seven fixed slots
+  (Dash 1, Gap 1 .. Dash 3, Gap 3, Offset); a slot is active only while its
+  `canSetExpression` is true, and a replacement deactivates the unwanted slots,
+  then activates the wanted ones and writes them, so it never merges with the old
+  pairs. Every dash, gap and offset is either a static number (dash and gap
+  0-16000 px, `|offset|` <= 16000) or 1-60 named-ease keys
+  `{frame, value, ease}`, the `setTrimPaths` key format and budget. A set
+  replaces every slot it writes: a slot that is keyed today has its keys removed
+  before the static value or the new keys are written, and a keyed slot the set
+  deactivates loses its keys with the property. An expression-driven dash, gap or
+  offset slot refuses the whole set (`UNSUPPORTED`). Keyed dash slots are keyed
+  paint: they cannot share a layer with `offsetKeys`/`scaleKeyTiming` in one plan,
+  and their frames are `Check:` render frames. Plans and batches name caps and
+  joins; the host writes AE's native 1/2/3. They compile to batch
   `setFill`/`setStroke`/`addFill`/`addStroke`, one per plan operation. Opacity is
   0–100 and width 0–16000 px (AE itself has no maximum and stores unclamped
   colors, so both validators bound them). Paint applies to paths above it in the

@@ -11,6 +11,7 @@ import {
   agentError,
   contextProblem,
   findOwnerAction,
+  keyedDashes,
   planProblem,
   projectContextProblem,
   type AgentError,
@@ -28,6 +29,9 @@ import {
   type ProjectContext,
   type PropertyState,
   type StrokeLineJoin,
+  type StrokeDashes,
+  type BatchTrimKey,
+  type PlanStrokePatch,
   type VectorState,
   type EffectsState,
   type EffectTarget,
@@ -49,6 +53,14 @@ export const EXPRESSIONS_OFF_HINT =
 
 export function layerIdentity(target: LayerTarget): string {
   return "id" in target ? "id:" + target.id : "ref:" + target.ref;
+}
+// Every key of a dash set's keyed slots (D20), for frame bounds.
+function dashKeys(dashes: StrokeDashes): BatchTrimKey[] {
+  const keys: BatchTrimKey[] = [];
+  for (const pair of dashes.pattern)
+    for (const slot of [pair.dash, pair.gap]) if (Array.isArray(slot)) keys.push(...slot);
+  if (Array.isArray(dashes.offset)) keys.push(...dashes.offset);
+  return keys;
 }
 interface Model {
   state: LayerState;
@@ -1307,6 +1319,9 @@ export function validatePlan(
           const group = contents(model, op.group);
           if (op.index > group.length + 1)
             reject("INVALID_VALUE", "The added item's index exceeds the group's item count.");
+          // A fresh stroke's dash slots accept keys too: bound their frames (D20).
+          if (op.op === "setStroke" && op.stroke.dashes)
+            for (const key of dashKeys(op.stroke.dashes)) time(key.frame);
           if (
             op.op === "setStroke" &&
             op.stroke.miterLimit !== undefined &&
@@ -1339,7 +1354,11 @@ export function validatePlan(
             reject("INVALID_VALUE", "miterLimit needs a static miter lineJoin.");
         }
         const patch = op.op === "setFill" ? op.fill : op.stroke;
-        for (const field of Object.keys(patch) as (keyof typeof patch)[]) {
+        // A dash set replaces all seven native slots, so keyed slots are
+        // rewritable: the host clears their keys before writing (D20).
+        const dashes = op.op === "setStroke" ? op.stroke.dashes : undefined;
+        if (dashes) for (const key of dashKeys(dashes)) time(key.frame);
+        for (const field of Object.keys(patch) as (keyof PlanStrokePatch)[]) {
           const paintField = field === "colorKeys" ? "color" : (field as PaintField);
           const paint = node.paint?.[paintField];
           if (!paint) reject("PROPERTY_NOT_FOUND", "The inspected paint property is unavailable.");
@@ -1348,7 +1367,8 @@ export function validatePlan(
           if (field === "colorKeys") {
             for (const key of patch.colorKeys!) time(key.frame);
             paint.keyed = true;
-          } else if (paint.keyed)
+          } else if (field === "dashes") paint.keyed = keyedDashes(dashes ?? null);
+          else if (paint.keyed)
             reject("INVALID_VALUE", "Static paint edits refuse keyed paint properties.");
         }
         if (op.op === "setStroke" && op.stroke.lineJoin !== undefined)

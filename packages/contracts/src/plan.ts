@@ -1041,45 +1041,73 @@ function strokeDashesProblem(value: unknown): string | undefined {
     return "setStroke dashes is null (no dashes) or {pattern, offset?}.";
   if (!Array.isArray(value.pattern) || value.pattern.length < 1 || value.pattern.length > pairs)
     return "setStroke dashes.pattern needs 1-" + pairs + " {dash, gap} pairs.";
-  if (
-    !value.pattern.every(
-      (pair) =>
-        record(pair) &&
-        exact(pair, ["dash", "gap"]) &&
-        typeof pair.dash === "number" &&
-        pair.dash >= 0 &&
-        pair.dash <= BATCH_CONTRACT.strokeWidth &&
-        typeof pair.gap === "number" &&
-        pair.gap >= 0 &&
-        pair.gap <= BATCH_CONTRACT.strokeWidth
-    )
-  )
-    return (
-      "setStroke dash and gap must be numbers 0-" + BATCH_CONTRACT.strokeWidth + " pixels each."
-    );
+  for (const pair of value.pattern) {
+    if (!record(pair) || !exact(pair, ["dash", "gap"]))
+      return "Each dashes.pattern pair is {dash, gap}, each a number or 1-60 {frame, value, ease} keys.";
+    if (!dashSlotProblem(pair.dash, 0, BATCH_CONTRACT.strokeWidth))
+      return (
+        "setStroke dash and gap must be numbers 0-" +
+        BATCH_CONTRACT.strokeWidth +
+        " pixels or 1-" +
+        PLAN_LIMITS.keys +
+        " named-ease keys within that range."
+      );
+    if (!dashSlotProblem(pair.gap, 0, BATCH_CONTRACT.strokeWidth))
+      return (
+        "setStroke dash and gap must be numbers 0-" +
+        BATCH_CONTRACT.strokeWidth +
+        " pixels or 1-" +
+        PLAN_LIMITS.keys +
+        " named-ease keys within that range."
+      );
+  }
   if (
     own(value, "offset") &&
-    !(
-      typeof value.offset === "number" &&
-      value.offset >= -dashes.offsetBound &&
-      value.offset <= dashes.offsetBound
-    )
+    !dashSlotProblem(value.offset, -dashes.offsetBound, dashes.offsetBound)
   )
     return (
       "setStroke dashes.offset must be a number -" +
       dashes.offsetBound +
       " to " +
       dashes.offsetBound +
-      "."
+      " or 1-" +
+      PLAN_LIMITS.keys +
+      " named-ease keys within that range."
     );
   return undefined;
 }
+// One dash, gap or offset slot: a static value or 1-60 named-ease keys with
+// strictly increasing frames, the setTrimPaths key format and budget (D20).
+function dashSlotProblem(value: unknown, min: number, max: number): boolean {
+  if (typeof value === "number") return value >= min && value <= max && Number.isFinite(value);
+  if (!Array.isArray(value) || value.length < 1 || value.length > PLAN_LIMITS.keys) return false;
+  return value.every(
+    (key: unknown, index: number) =>
+      record(key) &&
+      exact(key, ["frame", "value", "ease"]) &&
+      typeof key.frame === "number" &&
+      Number.isSafeInteger(key.frame) &&
+      key.frame >= 0 &&
+      typeof key.value === "number" &&
+      Number.isFinite(key.value) &&
+      key.value >= min &&
+      key.value <= max &&
+      typeof key.ease === "string" &&
+      (NAMED_EASE_CLASSES as readonly string[]).includes(key.ease) &&
+      (index === 0 || key.frame > (value[index - 1] as { frame: number }).frame)
+  );
+}
 // A dash set is copied field by field so no unvalidated key reaches the host.
+function dashSlot(slot: number | PlanTrimKey[]): number | PlanTrimKey[] {
+  return typeof slot === "number"
+    ? slot
+    : slot.map((key) => ({ frame: key.frame, value: key.value, ease: key.ease }));
+}
 function dashSet(dashes: StrokeDashes | null): StrokeDashes | null {
   if (dashes === null) return null;
   return {
-    pattern: dashes.pattern.map((pair) => ({ dash: pair.dash, gap: pair.gap })),
-    ...(dashes.offset === undefined ? {} : { offset: dashes.offset })
+    pattern: dashes.pattern.map((pair) => ({ dash: dashSlot(pair.dash), gap: dashSlot(pair.gap) })),
+    ...(dashes.offset === undefined ? {} : { offset: dashSlot(dashes.offset) })
   };
 }
 // Drops the plan's optional-value form: pairs become two-element tuples and
@@ -2971,22 +2999,21 @@ const dashPatternSchema = {
   minItems: 1,
   maxItems: BATCH_CONTRACT.strokeDashes.pairs.length,
   items: objectSchema({
-    dash: strokeWidthSchema,
-    gap: strokeWidthSchema
+    dash: trimValueSchema(0, BATCH_CONTRACT.strokeWidth),
+    gap: trimValueSchema(0, BATCH_CONTRACT.strokeWidth)
   })
 };
-// null removes every dash; a pattern replaces the whole set.
+// null removes every dash; a pattern replaces the whole set (keyed slots too).
 const dashesSchema = {
   oneOf: [
     { type: "null" },
     objectSchema(
       {
         pattern: dashPatternSchema,
-        offset: {
-          type: "number",
-          minimum: -BATCH_CONTRACT.strokeDashes.offsetBound,
-          maximum: BATCH_CONTRACT.strokeDashes.offsetBound
-        }
+        offset: trimValueSchema(
+          -BATCH_CONTRACT.strokeDashes.offsetBound,
+          BATCH_CONTRACT.strokeDashes.offsetBound
+        )
       },
       ["offset"]
     )

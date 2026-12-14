@@ -150,7 +150,11 @@ items, keyable).
   with `stroke: {lineCap: "butt"}` or
   `stroke: {dashes: {pattern: [{dash: 12, gap: 6}], offset: 0}}` (`dashes: null`
   removes them); `lineJoin` (`miter`/`round`/`bevel`) works the same way, and
-  `miterLimit` (1-100) only with a `miter` join.
+  `miterLimit` (1-100) only with a `miter` join. Dash, gap and offset take
+  keyframes instead of a number, so "marching ants that grow" is one operation:
+  `dashes: {pattern: [{dash: [{frame: 0, value: 4, ease: "linear"}, {frame: 40,
+value: 16, ease: "easeOut"}], gap: 8}], offset: [{frame: 0, value: 0,
+ease: "linear"}, {frame: 40, value: 24, ease: "linear"}]}`.
 - Draw-on with Trim Paths: `setTrimPaths` with `group: [1], index: 3` (or an
   inspected `vector` path) and `trim: {start: 0, end: [{frame: 0, value: 0,
 ease: "easeOut"}, {frame: 20, value: 100, ease: "easeIn"}], offset: 0}`.

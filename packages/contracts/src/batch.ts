@@ -1382,20 +1382,23 @@ export interface StrokePatch extends FillPatch {
   // null removes every dash/gap/offset property; a pattern replaces the whole set.
   dashes?: StrokeDashes | null;
 }
-// One Dash n/Gap n pair; both values are pixels, bounded like the stroke width.
-export interface StrokeDashPair {
-  dash: number;
-  gap: number;
-}
-// AE stores dashes as up to three pairs plus one offset; only the whole set is writable.
+// AE stores dashes as up to three pairs plus one offset; only the whole set is
+// writable. A slot is a static pixel value or named-ease keys, the same format
+// (and 1-60 per-slot budget) as a trim property (D20).
 export interface StrokeDashes {
   pattern: StrokeDashPair[];
-  offset?: number;
+  offset?: StrokeDashSlot;
 }
 export interface BatchTrimKey {
   frame: number;
   value: number;
   ease: NamedEase;
+}
+export type StrokeDashSlot = number | BatchTrimKey[];
+// One Dash n/Gap n pair; both values are pixels, bounded like the stroke width.
+export interface StrokeDashPair {
+  dash: StrokeDashSlot;
+  gap: StrokeDashSlot;
 }
 export interface TrimPatch {
   start?: number | BatchTrimKey[];
@@ -2944,6 +2947,10 @@ function shapeModifierParamsShallow(value: unknown): boolean {
     );
   });
 }
+// A dash, gap or offset slot: a static value or 1-60 named-ease keys (D20).
+function dashSlot(value: unknown, min: number, max: number): boolean {
+  return number(value, min, max) || namedKeys(value, (v) => number(v, min, max));
+}
 function strokeDashesValue(value: unknown): boolean {
   const dashes = BATCH_CONTRACT.strokeDashes;
   if (value === null) return true;
@@ -2959,11 +2966,17 @@ function strokeDashesValue(value: unknown): boolean {
       (pair) =>
         record(pair) &&
         exact(pair, ["dash", "gap"]) &&
-        number(pair.dash, 0, BATCH_CONTRACT.strokeWidth) &&
-        number(pair.gap, 0, BATCH_CONTRACT.strokeWidth)
+        dashSlot(pair.dash, 0, BATCH_CONTRACT.strokeWidth) &&
+        dashSlot(pair.gap, 0, BATCH_CONTRACT.strokeWidth)
     ) &&
-    (!own(value, "offset") || number(value.offset, -dashes.offsetBound, dashes.offsetBound))
+    (!own(value, "offset") || dashSlot(value.offset, -dashes.offsetBound, dashes.offsetBound))
   );
+}
+// A keyed dash slot is keyed paint: it counts as a key write for key retiming.
+export function keyedDashes(dashes: StrokeDashes | null | undefined): boolean {
+  if (dashes === null || dashes === undefined) return false;
+  if (Array.isArray(dashes.offset)) return true;
+  return dashes.pattern.some((pair) => Array.isArray(pair.dash) || Array.isArray(pair.gap));
 }
 function paint(value: unknown, kind: string): boolean {
   const stroke = kind === "strokePatch" || kind === "strokeStyle";
@@ -4118,7 +4131,12 @@ function keyRetimeConflict(operations: BatchOperation[]): AgentError | undefined
     // Trim-only timing never moves keys, so it may accompany a retime.
     if (op.op === "setTiming" && op.timing.startFrame === undefined) continue;
     if (op.op === "setFill" && op.fill.colorKeys === undefined) continue;
-    if (op.op === "setStroke" && op.stroke.colorKeys === undefined) continue;
+    if (
+      op.op === "setStroke" &&
+      op.stroke.colorKeys === undefined &&
+      !keyedDashes(op.stroke.dashes)
+    )
+      continue;
     if (
       (op.op === "setTrimPaths" || op.op === "addTrimPaths") &&
       !Array.isArray(op.trim.start) &&

@@ -1697,6 +1697,8 @@ function validShapeModifierParams(value) {
     }
   return true;
 }
+// A dash, gap or offset slot is a static value or named-ease keys (D20), the
+// same format and 1-60 key budget as a trim property.
 function validStrokeDashes(value) {
   var dashes = contract.batch.strokeDashes,
     key,
@@ -1710,12 +1712,26 @@ function validStrokeDashes(value) {
   for (i = 0; i < value.pattern.length; i += 1) {
     pair = value.pattern[i];
     if (!exactFields(pair, ["dash", "gap"])) return false;
-    if (!boundedNumber(pair.dash, 0, contract.batch.strokeWidth)) return false;
-    if (!boundedNumber(pair.gap, 0, contract.batch.strokeWidth)) return false;
+    if (!validTrimField(pair.dash, 0, contract.batch.strokeWidth)) return false;
+    if (!validTrimField(pair.gap, 0, contract.batch.strokeWidth)) return false;
   }
   return (
-    !own(value, "offset") || boundedNumber(value.offset, -dashes.offsetBound, dashes.offsetBound)
+    !own(value, "offset") || validTrimField(value.offset, -dashes.offsetBound, dashes.offsetBound)
   );
+}
+// Every key of a dash set's keyed slots, for frame bounds and key counts.
+function dashSetKeys(dashes) {
+  var keys = [],
+    slots,
+    i,
+    j;
+  if (!dashes) return keys;
+  for (i = 0; i < dashes.pattern.length; i += 1) {
+    slots = [dashes.pattern[i].dash, dashes.pattern[i].gap];
+    for (j = 0; j < 2; j += 1) if (slots[j] instanceof Array) keys = keys.concat(slots[j]);
+  }
+  if (dashes.offset instanceof Array) keys = keys.concat(dashes.offset);
+  return keys;
 }
 function validPaint(value, type) {
   var isStroke = type === "strokePatch" || type === "strokeStyle",
@@ -3425,7 +3441,8 @@ function nativeVectorNodes(layer) {
     if (!property) return null;
     return { keyed: property.numKeys > 0, expressionEnabled: !!property.expressionEnabled };
   }
-  // Any keyed or expression-driven dash, gap or offset refuses the whole set.
+  // Any expression-driven dash, gap or offset refuses the whole set; keyed
+  // slots are rewritable and report their keys in the aggregate flag (D20).
   function dashesFlags(item) {
     var spec = contract.batch.strokeDashes,
       group = item.property(spec.group),
@@ -3687,6 +3704,7 @@ function preflightPaint(nodes, op, comp) {
     node,
     key,
     paintKey,
+    keyed,
     i;
   if (op.op === "setStroke" || op.op === "addStroke") {
     kind = "stroke";
@@ -3697,6 +3715,9 @@ function preflightPaint(nodes, op, comp) {
     group = vectorGroupNodes(nodes, op.group);
     if (op.index > group.length + 1)
       fail("INVALID_VALUE", "The added item's index exceeds the group's item count.");
+    // A fresh stroke's dash slots accept keys too: bound their frames (D20).
+    keyed = kind === "stroke" ? dashSetKeys(style.dashes) : [];
+    for (i = 0; i < keyed.length; i += 1) frameTime(comp, keyed[i].frame);
     group.splice(op.index - 1, 0, paintVectorNode(shapes[kind]));
     return;
   }
@@ -3715,6 +3736,12 @@ function preflightPaint(nodes, op, comp) {
       if (key === "colorKeys") {
         for (i = 0; i < style.colorKeys.length; i += 1) frameTime(comp, style.colorKeys[i].frame);
         node.paint[paintKey].keyed = true;
+      } else if (key === "dashes") {
+        // A dash set replaces all seven slots, so keyed slots are rewritable:
+        // their keys are removed before the write (D20).
+        keyed = dashSetKeys(style.dashes);
+        for (i = 0; i < keyed.length; i += 1) frameTime(comp, keyed[i].frame);
+        node.paint.dashes.keyed = keyed.length > 0;
       } else if (node.paint[paintKey].keyed)
         fail("INVALID_VALUE", "Static paint edits refuse keyed paint properties.");
     }
@@ -7205,7 +7232,7 @@ function editBatchPaint(layer, op, comp) {
       fail("INVALID_VALUE", "A miter limit needs a Miter line join.");
     vectorItem(layer, path, name).property(shapes.strokeMiterLimit).setValue(style.miterLimit);
   }
-  if (own(style, "dashes")) setStrokeDashes(layer, path, style.dashes);
+  if (own(style, "dashes")) setStrokeDashes(layer, path, style.dashes, comp);
 }
 // The dashes group always holds seven slots (Dash 1, Gap 1 .. Gap 3, Offset);
 // addProperty activates a slot, remove() deactivates it, and only an active
@@ -7235,13 +7262,14 @@ function strokeDashSlot(layer, path, name) {
   if (!slot) fail("UNSUPPORTED", "The stroke's dashes group lacks a native slot.");
   return slot;
 }
-function setStrokeDashes(layer, path, dashes) {
+function setStrokeDashes(layer, path, dashes, comp) {
   var spec = contract.batch.strokeDashes,
     names = strokeDashSlots(),
     wanted = {},
     values = {},
     i,
-    name;
+    name,
+    slot;
   if (dashes !== null) {
     for (i = 0; i < dashes.pattern.length; i += 1) {
       wanted[spec.pairs[i][0]] = true;
@@ -7254,7 +7282,8 @@ function setStrokeDashes(layer, path, dashes) {
       values[spec.offsetProperty] = dashes.offset;
     }
   }
-  // Deactivate unwanted slots first so a replacement never merges.
+  // Deactivate unwanted slots first so a replacement never merges. A removed
+  // slot takes its keys with it, so a later activation starts unkeyed.
   for (i = 0; i < names.length; i += 1) {
     name = names[i];
     if (!wanted[name] && strokeDashSlot(layer, path, name).canSetExpression === true) {
@@ -7271,7 +7300,14 @@ function setStrokeDashes(layer, path, dashes) {
       if (strokeDashSlot(layer, path, name).canSetExpression !== true)
         fail("HOST_EXCEPTION", "Native dash addition did not activate the slot.");
     }
-    strokeDashSlot(layer, path, name).setValue(values[name]);
+    slot = strokeDashSlot(layer, path, name);
+    // A set replaces every slot it writes: old keys go before the new value or
+    // keys, so a static write never leaves stale keys behind (D20).
+    if (values[name] instanceof Array) writeNamedKeys(slot, values[name], comp);
+    else {
+      clearEffectKeys(slot);
+      slot.setValue(values[name]);
+    }
   }
 }
 function editBatchRoundness(layer, op) {

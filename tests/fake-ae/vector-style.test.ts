@@ -357,6 +357,148 @@ test("fake stroke details patch, add, replace and clear dashes with inspection r
   assert.equal(added.opacity!.value, 100);
   assert.equal(user.comment, "User shape comment");
 });
+test("fake keyed dash slots rewrite, replace with static values and clear like trim keys", async () => {
+  const ae = new FakeAe(),
+    user = userShape(ae),
+    target = { id: user.id },
+    dashSet = () => ((user.vectors as FakeVectorNode[])[0]!.children![1] as FakeVectorNode).dashes;
+  let context = await capturePlanContext(ae, 12);
+  // A keyed offset plus a keyed dash slot: the set is keyed, values read the
+  // first key (AE's value at the comp's first frame).
+  let result = await applyPlan(
+    ae,
+    editPlan(context, [
+      {
+        op: "setStroke",
+        layer: target,
+        vector: [1, 2],
+        stroke: {
+          dashes: {
+            pattern: [
+              {
+                dash: [
+                  { frame: 0, value: 6, ease: "linear" },
+                  { frame: 20, value: 18, ease: "easeOut" }
+                ],
+                gap: 4
+              }
+            ],
+            offset: [
+              { frame: 0, value: 0, ease: "hold" },
+              { frame: 30, value: 20, ease: "ease" }
+            ]
+          }
+        }
+      }
+    ]),
+    context,
+    { requestId: "dash_keys_write" }
+  );
+  assert.equal(result.status, "ok", result.error?.message);
+  assert.deepEqual(dashSet(), {
+    pattern: [{ dash: 6, gap: 4 }],
+    offset: 0,
+    keyed: true,
+    expressionEnabled: false
+  });
+  context = await capturePlanContext(ae, 12);
+  assert.equal(
+    context.layers[0]!.vectors!.items.find((item) => item.path.join(".") === "1.2")!.dashes?.keyed,
+    true
+  );
+  // A static set replaces the keyed slots: the model reports them unkeyed.
+  result = await applyPlan(
+    ae,
+    editPlan(context, [
+      {
+        op: "setStroke",
+        layer: target,
+        vector: [1, 2],
+        stroke: { dashes: { pattern: [{ dash: 9, gap: 3 }] } }
+      }
+    ]),
+    context,
+    { requestId: "dash_keys_static" }
+  );
+  assert.equal(result.status, "ok", result.error?.message);
+  assert.deepEqual(dashSet(), {
+    pattern: [{ dash: 9, gap: 3 }],
+    offset: null,
+    keyed: false,
+    expressionEnabled: false
+  });
+  // dashes null clears a keyed set too.
+  context = await capturePlanContext(ae, 12);
+  result = await applyPlan(
+    ae,
+    editPlan(context, [
+      { op: "setStroke", layer: target, vector: [1, 2], stroke: { dashes: null } }
+    ]),
+    context,
+    { requestId: "dash_keys_clear" }
+  );
+  assert.equal(result.status, "ok", result.error?.message);
+  assert.equal(dashSet(), null);
+  // An expression-driven slot still refuses the whole set.
+  ae.edit(user, (shape) => {
+    const node = (shape.vectors as FakeVectorNode[])[0]!.children![1] as FakeVectorNode;
+    node.dashes = {
+      pattern: [{ dash: 4, gap: 2 }],
+      offset: 3,
+      keyed: false,
+      expressionEnabled: true
+    };
+  });
+  context = await capturePlanContext(ae, 12);
+  result = await applyPlan(
+    ae,
+    editPlan(context, [
+      {
+        op: "setStroke",
+        layer: target,
+        vector: [1, 2],
+        stroke: { dashes: { pattern: [{ dash: 1, gap: 1 }] } }
+      }
+    ]),
+    context,
+    { requestId: "dash_keys_expression" }
+  );
+  assert.equal(result.error?.code, "UNSUPPORTED");
+  // A key beyond the comp duration refuses before any write.
+  context = await capturePlanContext(ae, 12);
+  ae.edit(user, (shape) => {
+    const node = (shape.vectors as FakeVectorNode[])[0]!.children![1] as FakeVectorNode;
+    node.dashes = null;
+  });
+  context = await capturePlanContext(ae, 12);
+  result = await applyPlan(
+    ae,
+    editPlan(context, [
+      {
+        op: "setStroke",
+        layer: target,
+        vector: [1, 2],
+        stroke: {
+          dashes: {
+            pattern: [
+              {
+                dash: [
+                  { frame: 0, value: 4, ease: "linear" },
+                  { frame: 100000, value: 8, ease: "linear" }
+                ],
+                gap: 4
+              }
+            ]
+          }
+        }
+      }
+    ]),
+    context,
+    { requestId: "dash_keys_beyond" }
+  );
+  assert.equal(result.error?.code, "INVALID_VALUE");
+});
+
 test("fake stroke miterLimit enforces miter join, resets on non-miter joins and accepts switch-to-miter", async () => {
   const ae = new FakeAe(),
     user = userShape(ae),
