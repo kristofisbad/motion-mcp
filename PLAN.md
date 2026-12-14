@@ -473,10 +473,12 @@ that includes the measurement tool), park, or drop.
   1–2 through the panel. Waived Stage 8 desktop checks: panel restart and
   bridge loss, AE kill mid-plan, the panel Cancel click, a 1-hour 50-plan
   session.
-- Field report (owner's agents, 2026-12-14). Fixed in code, waiting for a
-  real-AE run (panel reinstall, then `test:ae:batch` and `test:ae:plans`):
-  heartbeat tolerance and loss reasons for `AE_NOT_CONNECTED`, the
-  `generated:` preset refusal, and AutoCarousel's folder check in preflight.
+- Field report (owner's agents, 2026-12-14). Fixed (`dfd2b6a`; AE 2026 run:
+  batch 46/46, plans 35/35, read-only 8/8, panel session kept through the
+  run): heartbeat tolerance and loss reasons for `AE_NOT_CONNECTED`, the
+  `generated:` preset refusal, AutoCarousel's folder check in preflight
+  (unit-tested only: the installed panel has its folder). Whether the
+  disconnects stop shows only in real use; the next one names its cause.
   Open:
   - (needs a repro) `ae_status` once threw `HOST_EXCEPTION` "Object is
     invalid".
