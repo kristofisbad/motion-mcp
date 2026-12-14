@@ -449,9 +449,20 @@ Node is the approach Surehand (ConformLabs, MIT) ships.
 - [ ] Chat without WSL: the runner starts the agent in-panel or with the
       bundled Node (no `wsl.exe`); Claude Code stays an option where it is
       installed natively; the API-key path works without it.
-- [ ] API key in the panel: provider, key and model chosen in the settings
-      menu, stored per user with owner-only permissions. New UI: PNG mock-ups
-      to the owner first.
+- [ ] Settings redesign (owner approved 2026-12-14, option A + slash
+      commands): the settings menu shrinks to three rows (Backend, Model,
+      Thinking) that each open a short page in place with a back arrow; the
+      Backend page holds the provider list and the API key form (provider,
+      server URL for custom servers, masked key, Remove/Save), stored in the
+      per-user key file. Typing `/` at the start of the prompt opens a
+      filtered command list (`/model`, `/thinking`, `/key`, `/backend`,
+      `/comp`, `/frame`, `/layers`, `/new`) that opens the same pages or
+      actions. A standalone install with no key shows the key form on the
+      start screen and disables sending.
+- [ ] Per-model thinking levels: the Thinking page and `/thinking` show only
+      the levels the current model takes (provider model metadata where it
+      exists, a built-in table of known model families, else try once and
+      remember a refusal for that model); none means the row says so.
 - [ ] MCP for other apps without Node: the panel serves the MCP tools on
       loopback HTTP with the pairing token, so Claude Code, Claude Desktop,
       Cursor and others connect by URL. Never beyond loopback.
