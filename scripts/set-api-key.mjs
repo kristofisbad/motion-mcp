@@ -6,6 +6,7 @@
 import { existsSync, readFileSync, rmSync } from "node:fs";
 import { createInterface } from "node:readline";
 import {
+  cleanupOldWslKeyFiles,
   currentKeyFile,
   LEGACY_API_KEY_FILE,
   resolveKeyFile,
@@ -15,15 +16,25 @@ import {
 import { setupApiKey } from "./api-key-setup.mjs";
 import { parseKeyFile } from "./api-providers.mjs";
 
-const keyFile = resolveKeyFile();
+function resolveKeyFileOrExit() {
+  try {
+    return resolveKeyFile();
+  } catch (error) {
+    process.stderr.write((error instanceof Error ? error.message : String(error)) + "\n");
+    process.exit(1);
+  }
+}
 
 if (process.argv.includes("--remove")) {
+  const keyFile = resolveKeyFileOrExit();
   rmSync(keyFile, { force: true });
   rmSync(WSL_API_KEY_FILE, { force: true });
   rmSync(LEGACY_API_KEY_FILE, { force: true });
   process.stdout.write("Removed the panel API key (" + keyFile + ").\n");
   process.exit(0);
 }
+
+const keyFile = resolveKeyFileOrExit();
 
 // One-time fallback: if no Windows key file exists yet, offer to keep a valid
 // key from the old WSL location (~/.config/ae-motion-agent/api-key.json).
@@ -64,6 +75,7 @@ const askHidden = (question) =>
   });
 
 try {
+  let removedOldFiles = false;
   await setupApiKey({
     ask,
     askHidden,
@@ -72,9 +84,14 @@ try {
     keyFilePath: keyFile,
     fallbackKeyConfig,
     writeKeyFile(text) {
-      return writeKeyFileAtomically(text, keyFile, null);
+      const saved = writeKeyFileAtomically(text, keyFile, null);
+      removedOldFiles = cleanupOldWslKeyFiles(keyFile);
+      return saved;
     }
   });
+  if (removedOldFiles) {
+    process.stdout.write("Removed the old WSL key file so only one copy remains.\n");
+  }
 } catch (error) {
   process.stderr.write((error instanceof Error ? error.message : String(error)) + "\n");
   process.exitCode = 1;

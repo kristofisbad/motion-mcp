@@ -97,6 +97,6 @@ with read-only `ae:query` after each turn. Replay the recorded events into the
 built UI (`dist/ae-panel/ui.js` with a stub runner) in headless Chromium at
 360×540 to check the layout with real data. Use the smallest model (`claude-haiku-5-5`) for these runs and for A/B token
 comparisons (owner rule 2026-11-20: tests must not burn the owner's usage); the S3 suite plus four self-check cases cost about 15 short requests.
-API-key backend (Stage 18): `listModels(config)` shows what the key file
+API-key backend (Stage 18): `listModels()` shows what the key file
 holds, and `createAgent({...config, backend: "api", apiModel}, onEvent)` runs
 the provider in the key file (`npm run panel:api-key`; never print the key).

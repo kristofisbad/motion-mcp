@@ -1,6 +1,5 @@
 // Interactive API-key setup flow (Stage 18, D37), separated from terminal
 // stdio so unit tests can drive it with scripted answers and a fake fetch.
-import { API_KEY_FILE } from "./api-key-path.mjs";
 import {
   PROVIDERS,
   fetchModels,
@@ -102,7 +101,7 @@ export async function setupApiKey({
   print,
   fetch,
   writeKeyFile,
-  keyFilePath = API_KEY_FILE,
+  keyFilePath = "",
   fallbackKeyConfig = null
 }) {
   if (fallbackKeyConfig !== null) {

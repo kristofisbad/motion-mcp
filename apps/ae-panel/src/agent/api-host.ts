@@ -252,11 +252,11 @@ export class InPanelChild extends EventEmitter {
     super();
     this.handle = startApiAgent({
       ...options,
+      // Startup errors already emit a stream-json `result` error line on stdout;
+      // omitting `onError` prevents the runner from reporting the same message
+      // a second time via `exit.detail`.
       emit: (line) => {
         if (!this.killed && !this.closed) this.stdout.write(JSON.stringify(line) + "\n");
-      },
-      onError: (message) => {
-        if (!this.killed && !this.closed) this.stderr.write(message + "\n");
       }
     });
     const rl = createInterface({ input: this.stdin });

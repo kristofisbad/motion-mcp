@@ -1,8 +1,9 @@
-// API-key backend (Stage 11-1, Stage 18 D37): a tool loop over this project's
-// MCP tools that talks to one ModelApi adapter (Anthropic Messages or
-// OpenAI-compatible Chat Completions) and speaks the same stream-json lines as
-// headless Claude Code, so the panel runner handles both backends alike. Runs
-// in Windows Node 22 (see api-agent.ts); the key never reaches this module.
+// API-key backend (Stage 11-1, Stage 18 D37, Stage 19 D38): a tool loop over
+// this project's MCP tools that talks to one ModelApi adapter (Anthropic
+// Messages or OpenAI-compatible Chat Completions) and speaks the same
+// stream-json lines as headless Claude Code, so the panel runner handles both
+// backends alike. Runs in-process inside the panel's CEP Node context (and
+// backs the api-agent CLI); the key never reaches this module.
 import { randomUUID } from "node:crypto";
 import {
   existsSync,
@@ -157,7 +158,7 @@ function resolveModel(api: ModelApi, requested: string | null): string {
     return model;
   }
   const model = requested ?? api.defaultModel;
-  if (model === null) throw new Error("Choose a model: run npm run panel:api-key.");
+  if (model === null) throw new Error("No model is configured for this API key.");
   if (!validModelId(model)) throw new Error("Unknown model.");
   return model;
 }
@@ -382,7 +383,7 @@ export function createApiSession(options: ApiSessionOptions): ApiSession {
 export function describeError(error: unknown, label = "The provider"): string {
   const status = (error as { status?: unknown } | null)?.status;
   if (status === 401 || status === 403)
-    return `${label} refused the key. Set a new one with npm run panel:api-key.`;
+    return `${label} refused the key. Update the API key for the panel.`;
   if (status === 402) return `${label} needs credit or a paid plan for this request.`;
   if (status === 404) return `${label} does not offer this model or endpoint.`;
   if (status === 429) return `${label} rate limit was reached. Try again in a moment.`;
@@ -414,7 +415,7 @@ export function readKeyConfig(path: string): KeyConfig {
   try {
     raw = readFileSync(path, "utf8");
   } catch {
-    throw new Error("No API key. In WSL run npm run panel:api-key in the motion-mcp repository.");
+    throw new Error("No API key. Add an API key for the panel.");
   }
   return parseKeyFile(raw);
 }
@@ -422,7 +423,8 @@ export function readKeyConfig(path: string): KeyConfig {
 export async function listModelsForKeyFile(
   keyFile: string | null,
   fetchFn: typeof globalThis.fetch = globalThis.fetch,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  timeoutMs?: number
 ): Promise<ModelsListLine> {
   if (!keyFile) {
     return {
@@ -433,7 +435,7 @@ export async function listModelsForKeyFile(
       defaultModel: null,
       effort: false,
       images: false,
-      error: "No API key. In WSL run npm run panel:api-key in the motion-mcp repository."
+      error: "No API key. Add an API key for the panel."
     };
   }
   let config: KeyConfig;
@@ -468,7 +470,8 @@ export async function listModelsForKeyFile(
       baseUrl: config.baseUrl,
       key: config.key,
       provider: config.provider,
-      ...(signal ? { signal } : {})
+      ...(signal ? { signal } : {}),
+      ...(timeoutMs !== undefined ? { timeoutMs } : {})
     });
     const models = config.model
       ? [config.model, ...fetched.filter((m) => m !== config.model)]

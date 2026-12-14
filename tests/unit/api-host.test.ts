@@ -442,3 +442,248 @@ test("InPanelChild kill() aborts an Anthropic SDK stream", async () => {
     env.cleanup();
   }
 });
+
+test("InPanelChild startup failure reports the error once (empty stderr detail)", async () => {
+  const env = makeTempEnv();
+  try {
+    const events: AgentEvent[] = [];
+    const agent = createAgent(
+      { schemaVersion: 1, model: null, backend: "api" },
+      (ev) => events.push(ev),
+      (() => {
+        throw new Error("should not spawn");
+      }) as never,
+      (opts) =>
+        new InPanelChild({
+          keyFile: join(env.root, "missing-key.json"),
+          tokenSupplier: () => "unused",
+          sessionsDir: env.sessionsDir,
+          auditDir: env.auditDir,
+          model: opts.model,
+          effort: opts.effort,
+          resume: opts.resume
+        }) as never
+    );
+
+    const exited = new Promise<void>((resolve) => {
+      const check = () => {
+        if (events.some((e) => e.type === "exit")) resolve();
+        else setTimeout(check, 5);
+      };
+      check();
+    });
+    agent.send("hello");
+    await exited;
+
+    const turnEnds = events.filter((e) => e.type === "turn-end");
+    assert.equal(turnEnds.length, 1);
+    assert.equal(turnEnds[0]!.ok, false);
+    assert.match(turnEnds[0]!.error ?? "", /Add an API key for the panel\./);
+    const exitEvent = events.find((e) => e.type === "exit");
+    assert.ok(exitEvent && exitEvent.type === "exit");
+    assert.equal(exitEvent.code, 1);
+    assert.equal(exitEvent.detail, "", "no duplicate error text on stderr");
+    agent.dispose();
+  } finally {
+    env.cleanup();
+  }
+});
+
+test("InPanelChild kill() before host is ready closes cleanly without creating a session file", async () => {
+  const env = makeTempEnv();
+  try {
+    let resolveHost!: () => void;
+    let hostClosed = false;
+    const hostGate = new Promise<void>((resolve) => {
+      resolveHost = resolve;
+    });
+
+    const child = new InPanelChild({
+      keyFile: env.keyFile,
+      tokenSupplier: () => "unused",
+      sessionsDir: env.sessionsDir,
+      auditDir: env.auditDir,
+      model: null,
+      effort: null,
+      resume: null,
+      createHost: async () => {
+        await hostGate;
+        return {
+          host: {
+            tools: [],
+            instructions: "",
+            async call() {
+              return { content: [], isError: false };
+            }
+          },
+          async close() {
+            hostClosed = true;
+          }
+        };
+      }
+    });
+
+    let closeCount = 0;
+    const closed = new Promise<number | null>((resolve) => {
+      child.on("close", (code: number | null) => {
+        closeCount++;
+        resolve(code);
+      });
+    });
+
+    // Kill before createHost resolves.
+    assert.equal(child.kill(), true);
+    resolveHost();
+    assert.equal(await closed, null);
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(closeCount, 1);
+    assert.equal(hostClosed, true);
+    assert.equal(
+      readdirSync(env.root).includes("sessions")
+        ? readdirSync(env.sessionsDir).filter((f) => f.endsWith(".json")).length
+        : 0,
+      0,
+      "no session file created when killed before ready"
+    );
+  } finally {
+    env.cleanup();
+  }
+});
+
+test("InPanelChild stop() racing ended fires close exactly once", async () => {
+  const env = makeTempEnv();
+  try {
+    const child = new InPanelChild({
+      keyFile: join(env.root, "missing-key.json"),
+      tokenSupplier: () => "unused",
+      sessionsDir: env.sessionsDir,
+      auditDir: env.auditDir,
+      model: null,
+      effort: null,
+      resume: null
+    });
+
+    let closeCount = 0;
+    const closed = new Promise<void>((resolve) => {
+      child.on("close", () => {
+        closeCount++;
+        resolve();
+      });
+    });
+
+    // Race kill() and stdin.end() against startup failure's ended resolution.
+    child.kill();
+    child.stdin.end();
+    await closed;
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(closeCount, 1);
+  } finally {
+    env.cleanup();
+  }
+});
+
+test("InPanelChild Stop while real in-memory MCP callTool is in flight closes without unhandled rejections", async () => {
+  const env = makeTempEnv();
+  const unhandled: unknown[] = [];
+  const onUnhandled = (reason: unknown) => unhandled.push(reason);
+  process.on("unhandledRejection", onUnhandled);
+  try {
+    let statusCalled!: () => void;
+    const waitForStatus = new Promise<void>((resolve) => {
+      statusCalled = resolve;
+    });
+
+    // Real createAeMcpServer backed by a PlanHost whose status call never resolves.
+    const hangingAe = new FakeAe();
+    const baseRequest = hangingAe.request.bind(hangingAe);
+    hangingAe.request = (input, pin) => {
+      if (input.method === "status") {
+        statusCalled();
+        return new Promise(() => undefined);
+      }
+      return baseRequest(input, pin);
+    };
+
+    const toolCallTurn = sse([
+      {
+        choices: [
+          {
+            delta: {
+              tool_calls: [
+                {
+                  index: 0,
+                  id: "call_hang",
+                  type: "function",
+                  function: { name: "ae_status", arguments: "{}" }
+                }
+              ]
+            },
+            finish_reason: "tool_calls"
+          }
+        ]
+      },
+      "data: [DONE]"
+    ]);
+    const fakeFetch = (async () => sseResponse(toolCallTurn)) as typeof globalThis.fetch;
+
+    const child = new InPanelChild({
+      keyFile: env.keyFile,
+      tokenSupplier: () => "unused",
+      sessionsDir: env.sessionsDir,
+      auditDir: env.auditDir,
+      model: null,
+      effort: null,
+      resume: null,
+      fetch: fakeFetch,
+      createHost: async (auditDir, auditId) => {
+        const audit = createAuditLog(auditDir, auditId);
+        const server = createAeMcpServer(hangingAe, { audit: audit.write });
+        const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
+        await server.connect(serverSide);
+        const mcp = new Client({ name: "test-hang", version: "1" });
+        await mcp.connect(clientSide);
+        const listed = await mcp.listTools();
+        return {
+          host: {
+            tools: listed.tools.map((tool) => ({
+              name: tool.name,
+              ...(tool.description ? { description: tool.description } : {}),
+              inputSchema: tool.inputSchema as Record<string, unknown>
+            })),
+            instructions: mcp.getInstructions() ?? "",
+            async call(name: string, input: Record<string, unknown>) {
+              const reply = await mcp.callTool({ name, arguments: input });
+              return {
+                content: Array.isArray(reply.content) ? (reply.content as unknown[]) : [],
+                isError: reply.isError === true
+              };
+            }
+          },
+          async close() {
+            await Promise.allSettled([mcp.close(), server.close()]);
+          }
+        };
+      }
+    });
+
+    const closed = new Promise<number | null>((resolve) => {
+      child.on("close", (code: number | null) => resolve(code));
+    });
+
+    child.stdin.write(
+      JSON.stringify({
+        type: "user",
+        message: { role: "user", content: [{ type: "text", text: "check status" }] }
+      }) + "\n"
+    );
+
+    await waitForStatus;
+    child.kill();
+    assert.equal(await closed, null);
+    await new Promise((r) => setTimeout(r, 30));
+    assert.deepEqual(unhandled, [], "no unhandled rejections when closing MCP mid-callTool");
+  } finally {
+    process.off("unhandledRejection", onUnhandled);
+    env.cleanup();
+  }
+});

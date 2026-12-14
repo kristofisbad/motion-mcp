@@ -263,8 +263,8 @@ true` and no images. `ae_compare_frames` likewise returns its review
   returns numbers only. There is no per-task render cap: the server cannot
   see task boundaries, and the repeat rule removes the wasted renders.
 - Large replies ("IDAT chunk too big", hangs at ~100 KB+ frames): the WSL
-  launchers (`scripts/mcp-server.mjs`, `scripts/api-agent.mjs`) relay the
-  Windows process's stdout through a Node pipe and exit on `close`. With
+  launcher (`scripts/mcp-server.mjs`) relays the Windows process's stdout
+  through a Node pipe and exits on `close`. With
   inherited stdio the Windows server wrote into the MCP client's non-blocking
   pipe, and WSL interop drops writes that hit EAGAIN ("write failed 11:
   Resource temporarily unavailable"), corrupting or stalling large image

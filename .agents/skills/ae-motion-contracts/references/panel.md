@@ -44,15 +44,18 @@
   `ChildProcess`-compatible stream-json handle (`stdin`/`stdout`/`stderr`,
   `kill()`, `killed`, `close`/`error`) so `runner.ts` keeps one event path.
   Paths come from `userPaths()` (`%APPDATA%\ae-motion-agent\api-key.json`,
-  `…\api-sessions`, `…\logs\audit`; `~/Library/Application Support/ae-motion-agent`
-  on macOS), the pairing token from `pairing.json` (`readPairing`), and
-  expressions from `expressionsEnabled()`. From WSL, `npm run panel:api-key`
-  resolves `%APPDATA%`, writes atomically (`--remove` deletes it), and offers
-  once to copy an existing `~/.config/ae-motion-agent/api-key.json` when no
-  Windows file exists yet; the key is never printed, logged, bundled or passed
-  as a value. `listModels(config)` runs `listModelsForKeyFile` in-process on
-  the user key file (same result shape, `validModelId` filtering, 200 cap, 20 s
-  `AbortController` + `setTimeout` timeout — no `AbortSignal.timeout`). Models
+  `…\settings.json`, `…\api-sessions`, `…\logs\audit`;
+  `~/Library/Application Support/ae-motion-agent` on macOS), the pairing token
+  from `pairing.json` (`readPairing`), and expressions from
+  `expressionsEnabled()` (reading `userPaths().settingsFile`). From WSL,
+  `npm run panel:api-key` resolves `%APPDATA%`, writes atomically (`--remove`
+  deletes it), offers once to copy an existing
+  `~/.config/ae-motion-agent/api-key.json` when no Windows file exists yet, and
+  removes the old WSL key files after saving; the key is never printed, logged,
+  bundled or passed as a value. `listModels()` runs `listModelsForKeyFile`
+  in-process on the user key file (same result shape, `validModelId` filtering,
+  200 cap, 20 s `AbortController` + `setTimeout` timeout — no
+  `AbortSignal.timeout`). Models
   are per backend: `AgentConfig.apiModel` (any `validModelId`; never read from
   agent.json) applies only on the API backend, `model` only to Claude Code, and
   switching backends keeps each choice. Usage also comes from a `message_delta`
@@ -161,15 +164,15 @@ owner's Dribbble reference (shot 26918673).
   after the last "/", cut to 24 characters with "…", and the level shows only
   when the provider takes an effort setting. Its menu, without headings: a
   "Subscription | API key" segmented control (Subscription disabled without
-  `agent.json`; a switch calls `setBackend`, is stored as
+  a valid `agent.json`; a switch calls `setBackend`, is stored as
   `ae-motion-agent.backend`, restored only when available, and clears a
   non-empty thread like New chat); the model items — the four models Haiku,
   Sonnet, Opus, Fable (dimmed, still selectable) on the subscription and for an
   Anthropic key, else one item per model from `listModels` (label = id, the
   key-file default first, chosen one `on`; while loading one disabled
   "Loading models…"; on a list error the returned models plus one disabled
-  "Could not list models: <error>"; on an empty list one disabled "No model:
-  run npm run panel:api-key"); a Low/Med/High/XHigh/Max segment row for
+  "Could not list models: <error>"; on an empty list one disabled "No model
+  configured"); a Low/Med/High/XHigh/Max segment row for
   Claude Code `--effort` / API `effort` (choosing the active level returns to
   the default; disabled while the provider has no effort setting — the stored
   level is kept). Model and level apply from the next message and resume the

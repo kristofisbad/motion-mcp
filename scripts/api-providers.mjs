@@ -1,7 +1,7 @@
 // Stage 18 (D37): the providers the panel's API-key backend can use and the
-// key file that names one. Shared by `npm run panel:api-key` (WSL Node) and
-// dist/api-agent.cjs (Windows Node, bundled). Nothing here prints, logs or
-// returns the key in an error message.
+// key file that names one. Shared by `npm run panel:api-key` (WSL Node), the
+// panel's in-process API agent and `dist/api-agent.cjs`. Nothing here prints,
+// logs or returns the key in an error message.
 
 // api: "anthropic" uses the Anthropic Messages adapter; "openai" the
 // OpenAI-compatible Chat Completions adapter.
@@ -164,37 +164,37 @@ export function parseKeyFile(text) {
   const raw = String(text).trim();
   if (!raw.startsWith("{")) {
     if (!ANTHROPIC_KEY.test(raw))
-      throw new Error("The API key file is not readable. Run npm run panel:api-key again.");
+      throw new Error("The API key file is not readable. Add an API key for the panel.");
     return keyConfig({ provider: "anthropic", key: raw, model: null });
   }
   let data;
   try {
     data = JSON.parse(raw);
   } catch {
-    throw new Error("The API key file is not readable. Run npm run panel:api-key again.");
+    throw new Error("The API key file is not readable. Add an API key for the panel.");
   }
   if (data === null || typeof data !== "object" || data.schemaVersion !== 1)
-    throw new Error("The API key file is not readable. Run npm run panel:api-key again.");
+    throw new Error("The API key file is not readable. Add an API key for the panel.");
   return keyConfig(data);
 }
 function keyConfig(data) {
   const provider = data.provider;
   if (typeof provider !== "string" || !Object.hasOwn(PROVIDERS, provider))
-    throw new Error("The API key file names an unknown provider. Run npm run panel:api-key again.");
+    throw new Error("The API key file names an unknown provider. Add an API key for the panel.");
   const preset = PROVIDERS[provider];
   const key = data.key ?? "";
   if (!validKey(provider, key))
     throw new Error(
       "The API key file does not hold a valid " +
         preset.label +
-        " key. Run npm run panel:api-key again."
+        " key. Add an API key for the panel."
     );
   const baseUrl = preset.baseUrl ?? normalizeBaseUrl(data.baseUrl);
   const model = data.model ?? null;
   if (model !== null && !validModelId(model))
-    throw new Error("The API key file names an invalid model. Run npm run panel:api-key again.");
+    throw new Error("The API key file names an invalid model. Add an API key for the panel.");
   if (data.images !== undefined && typeof data.images !== "boolean")
-    throw new Error("The API key file is not readable. Run npm run panel:api-key again.");
+    throw new Error("The API key file is not readable. Add an API key for the panel.");
   return {
     provider,
     label: preset.label,
@@ -227,8 +227,11 @@ export async function fetchModels({ fetch, baseUrl, key, provider, signal, timeo
     if (signal.aborted) controller.abort();
     else signal.addEventListener("abort", onAbort, { once: true });
   }
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  timer.unref?.();
+  const timer =
+    typeof timeoutMs === "number" && timeoutMs > 0
+      ? setTimeout(() => controller.abort(), timeoutMs)
+      : undefined;
+  timer?.unref?.();
   try {
     let response;
     try {

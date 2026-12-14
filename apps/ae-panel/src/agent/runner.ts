@@ -250,10 +250,7 @@ function sanitizeModelList(raw: unknown): ModelList {
 }
 // Lists the provider's models in-process from the per-user key file with a
 // 20 s AbortController timeout (CEP Chromium 99 has no AbortSignal.timeout).
-export async function listModels(
-  _config?: AgentConfig | null,
-  options: ListModelsOptions = {}
-): Promise<ModelList> {
+export async function listModels(options: ListModelsOptions = {}): Promise<ModelList> {
   const keyFile = options.keyFile ?? userPaths().keyFile;
   const fetchFn = options.fetch ?? globalThis.fetch;
   const timeoutMs = options.timeoutMs ?? LIST_MODELS_TIMEOUT_MS;
@@ -261,12 +258,14 @@ export async function listModels(
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timeout = new Promise<ModelList>((resolve) => {
     timer = setTimeout(() => {
-      controller.abort();
+      // Resolve before aborting so the timeout message wins Promise.race.
       resolve(badModelList("Listing the models took too long."));
+      controller.abort();
     }, timeoutMs);
     (timer as unknown as { unref?: () => void }).unref?.();
   });
-  const work = listModelsForKeyFile(keyFile, fetchFn, controller.signal)
+  // Disable fetchModels's inner 15 s timer so this 20 s timeout is the one that fires.
+  const work = listModelsForKeyFile(keyFile, fetchFn, controller.signal, 0)
     .then((raw) => sanitizeModelList(raw))
     .catch((error: unknown) =>
       badModelList(

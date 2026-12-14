@@ -329,7 +329,7 @@ export function startChat(
     const note = list.error
       ? "Could not list models: " + list.error
       : ordered.length === 0
-        ? "No model: run npm run panel:api-key"
+        ? "No model configured"
         : null;
     if (note !== null) {
       const info = item(null, note) as HTMLButtonElement;
@@ -965,7 +965,7 @@ export function startChat(
     if ((agent?.backend ?? "subscription") !== "api") return;
     modelsLoading = true;
     runner
-      .listModels(agentConfig)
+      .listModels()
       .then((list) => {
         modelsLoading = false;
         modelList = list;
@@ -1034,9 +1034,9 @@ export function startChat(
     let config: RunnerModule.AgentConfig;
     try {
       config = runner!.readAgentConfig(extensionPath);
-    } catch (error) {
-      if ((error as { code?: unknown } | null)?.code !== "ENOENT") throw error;
-      // Standalone install: no agent.json (WSL Claude Code), API-key backend only.
+    } catch {
+      // Missing, unreadable or invalid agent.json: fall back to API-key-only
+      // mode (subscription backend disabled).
       config = { schemaVersion: 1, model: null };
     }
     agentConfig = { ...config, extensionPath };

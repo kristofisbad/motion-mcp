@@ -1216,7 +1216,7 @@ test("an empty model list shows one disabled item naming panel:api-key", async (
   const items = menuItems(elements.popup!);
   assert.deepEqual(
     items.map((item) => item.textContent + ":" + item.disabled),
-    ["No model: run npm run panel:api-key:true"]
+    ["No model configured:true"]
   );
 });
 
@@ -1290,4 +1290,27 @@ test("switching to the API key backend fetches the model list on each switch to 
   elements.popup!.children[0]!.children[1]!.click();
   await tick();
   assert.equal(state.listModelsCalls, 2);
+});
+
+test("corrupt or unreadable agent.json falls back to API-key-only mode", async () => {
+  const { module, state } = fakeRunner(true, MISTRAL_LIST);
+  const corruptRunner = {
+    ...module,
+    readAgentConfig() {
+      throw new SyntaxError("Unexpected token } in JSON");
+    }
+  };
+  const { elements } = setup();
+  const { startChat } = await import("../../apps/ae-panel/src/ui/chat");
+  startChat(() => corruptRunner, "C:/ext", { host: fakeHost().host });
+  await tick();
+  assert.equal(elements["chat-note"]!.textContent, "", "chat stays enabled on corrupt agent.json");
+  assert.equal(elements.send!.disabled, false);
+  assert.equal(state.configs[0]!.backend, "api");
+  elements["settings-button"]!.click();
+  const segs = elements.popup!.children[0]!;
+  assert.deepEqual(
+    segs.children.map((button) => button.textContent + ":" + button.disabled),
+    ["Subscription:true", "API key:false"]
+  );
 });

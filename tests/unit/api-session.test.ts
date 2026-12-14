@@ -223,7 +223,7 @@ test("an API 401 explains the key fix and never contains the key", async () => {
   await s.session.send("go");
   const r = result(s.lines);
   assert.equal(r.is_error, true);
-  assert.match(r.result, /panel:api-key/);
+  assert.match(r.result, /Update the API key for the panel\./);
   assert.ok(!JSON.stringify(s.lines).includes(FAKE_KEY));
   assert.deepEqual(
     s.stored().messages.map((m: any) => m.role),
@@ -234,7 +234,7 @@ test("an API 401 explains the key fix and never contains the key", async () => {
 test("describeError maps statuses and network failures", () => {
   assert.match(
     describeError({ status: 403 }, "Anthropic"),
-    /Anthropic refused the key.*panel:api-key/
+    /Anthropic refused the key\. Update the API key for the panel\./
   );
   assert.match(describeError({ status: 402 }, "OpenRouter"), /OpenRouter needs credit/);
   assert.match(describeError({ status: 404 }, "Mistral"), /Mistral does not offer/);
@@ -512,7 +512,7 @@ test("non-Anthropic providers accept any validModelId and require a model", () =
         resume: null,
         emit: () => undefined
       }),
-    /Choose a model: run npm run panel:api-key\./
+    /No model is configured for this API key\./
   );
   const lines: Line[] = [];
   const session = createApiSession({

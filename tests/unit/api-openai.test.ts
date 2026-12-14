@@ -489,7 +489,7 @@ test("429 retries with injected sleep (including retry-after cap) then succeeds"
   assert.equal(result(s.lines).is_error, false);
 });
 
-test("401 names panel:api-key and never leaks the key in emitted lines or session file", async () => {
+test("401 explains the key fix and never leaks the key in emitted lines or session file", async () => {
   const s = setupSession(makeConfig({ provider: "mistral", label: "Mistral" }), [
     () =>
       new Response(JSON.stringify({ error: { message: `Invalid key ${FAKE_KEY} rejected` } }), {
@@ -500,7 +500,7 @@ test("401 names panel:api-key and never leaks the key in emitted lines or sessio
 
   const r = result(s.lines);
   assert.equal(r.is_error, true);
-  assert.match(r.result, /Mistral refused the key.*panel:api-key/);
+  assert.match(r.result, /Mistral refused the key\. Update the API key for the panel\./);
   assert.ok(!JSON.stringify(s.lines).includes(FAKE_KEY));
   const rawSession = readFileSync(join(s.dir, s.session.id + ".json"), "utf8");
   assert.ok(!rawSession.includes(FAKE_KEY));

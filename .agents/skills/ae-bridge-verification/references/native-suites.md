@@ -75,13 +75,18 @@ Read before running a real-AE suite. `PLAN.md` §8 holds the testing model.
   folder; refuses foreign/duplicate bundles.
 - `npm run panel:uninstall` — remove only our ownership-checked CEP folder.
 - `npm run panel:api-key` — store a provider API key for the panel's API-key
-  backend (hidden input, `~/.config/ae-motion-agent/api-key.json`, 0600; the
-  old `anthropic-api-key` file is still read when the new one is missing);
-  `-- --remove` deletes both.
+  backend (hidden input, `%APPDATA%\ae-motion-agent\api-key.json` on Windows,
+  `~/Library/Application Support/ae-motion-agent/api-key.json` on macOS; from
+  WSL offers once to copy an existing `~/.config/ae-motion-agent/api-key.json`
+  or legacy `anthropic-api-key` and deletes the old WSL files after saving);
+  `-- --remove` deletes the per-user and legacy files.
 - `npm run settings -- expressions on|off` — owner setting for AI-written
-  expressions (`~/.config/ae-motion-agent/settings.json`, D15). Plan harnesses
-  compile their fixtures with it on (`ExpressionsPresets-SelfTest.jsx`); the
-  host enforces its guards either way, so no host flag exists.
+  expressions (`%APPDATA%\ae-motion-agent\settings.json` on Windows, next to
+  `api-key.json`, D15; from WSL copies an existing
+  `~/.config/ae-motion-agent/settings.json` once if no Windows file exists).
+  Plan harnesses compile their fixtures with it on
+  (`ExpressionsPresets-SelfTest.jsx`); the host enforces its guards either way,
+  so no host flag exists.
 - `npm run mcp` — stdio MCP server (`claude mcp add motion-mcp -- node
 <repo>/scripts/mcp-server.mjs`); on WSL it runs `dist/mcp-server.cjs` with
   Windows Node and stdout is protocol only.

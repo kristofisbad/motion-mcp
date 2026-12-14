@@ -11,6 +11,7 @@ export const USER_DATA_FOLDER = "ae-motion-agent";
 export interface UserPaths {
   dir: string;
   keyFile: string;
+  settingsFile: string;
   sessionsDir: string;
   auditDir: string;
 }
@@ -32,6 +33,7 @@ export function userPaths(dir: string = userDataDir()): UserPaths {
   return {
     dir,
     keyFile: path.join(dir, "api-key.json"),
+    settingsFile: path.join(dir, "settings.json"),
     sessionsDir: path.join(dir, "api-sessions"),
     auditDir: path.join(dir, "logs", "audit")
   };

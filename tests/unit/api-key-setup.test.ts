@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import {
+  cleanupOldWslKeyFiles,
   currentKeyFile,
   resolveKeyFile,
   writeKeyFileAtomically
@@ -353,4 +354,32 @@ test("setupApiKey offers to keep an existing WSL fallback key and never prints i
     fallbackKeyConfig
   });
   assert.equal(JSON.parse(writtenNew!).provider, "anthropic");
+});
+
+test("cleanupOldWslKeyFiles deletes old WSL and legacy key files after migration", () => {
+  const dir = mkdtempSync(join(tmpdir(), "ae-key-cleanup-"));
+  const target = join(dir, "win", "api-key.json");
+  const oldWsl = join(dir, "wsl-api-key.json");
+  const legacy = join(dir, "anthropic-api-key");
+  writeKeyFileAtomically('{"ok":true}\n', target, null);
+  writeFileSync(oldWsl, "old-secret");
+  writeFileSync(legacy, "legacy-secret");
+
+  assert.equal(cleanupOldWslKeyFiles(target, [oldWsl, legacy]), true);
+  assert.equal(existsSync(target), true);
+  assert.equal(existsSync(oldWsl), false);
+  assert.equal(existsSync(legacy), false);
+  assert.equal(cleanupOldWslKeyFiles(target, [oldWsl, legacy]), false);
+});
+
+test("resolveKeyFile throws a readable error when Windows %APPDATA% is unavailable", () => {
+  assert.throws(
+    () =>
+      resolveKeyFile({
+        platform: "linux",
+        env: {},
+        readAppData: () => ""
+      }),
+    /Windows %APPDATA% is unavailable/
+  );
 });

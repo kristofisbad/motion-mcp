@@ -687,7 +687,7 @@ test("listModels runs in-process, filters invalid ids and caps at 200", async ()
       { status: 200, headers: { "content-type": "application/json" } }
     )) as typeof globalThis.fetch;
 
-  const list = await listModels(null, { keyFile, fetch: fetchOk });
+  const list = await listModels({ keyFile, fetch: fetchOk });
   assert.deepEqual(list, {
     provider: "mistral",
     label: "Mistral",
@@ -702,7 +702,7 @@ test("listModels runs in-process, filters invalid ids and caps at 200", async ()
       JSON.stringify({ data: Array.from({ length: 250 }, (_, i) => ({ id: "model-" + i })) }),
       { status: 200, headers: { "content-type": "application/json" } }
     )) as typeof globalThis.fetch;
-  const capped = await listModels(null, { keyFile, fetch: fetchMany });
+  const capped = await listModels({ keyFile, fetch: fetchMany });
   assert.equal(capped.models.length, 200);
 });
 
@@ -710,7 +710,7 @@ test("listModels handles unreadable key file, provider error and timeout", async
   const dir = mkdtempSync(join(tmpdir(), "runner-models-err-"));
   const badKeyFile = join(dir, "bad.json");
   writeFileSync(badKeyFile, "{not valid json");
-  const unreadable = await listModels(null, { keyFile: badKeyFile });
+  const unreadable = await listModels({ keyFile: badKeyFile });
   assert.equal(unreadable.provider, null);
   assert.deepEqual(unreadable.models, []);
   assert.match(unreadable.error ?? "", /not readable/);
@@ -724,7 +724,7 @@ test("listModels handles unreadable key file, provider error and timeout", async
       model: "openrouter/auto"
     })
   );
-  const badReply = await listModels(null, {
+  const badReply = await listModels({
     keyFile,
     fetch: (async () => new Response("not json", { status: 200 })) as typeof globalThis.fetch
   });
@@ -734,7 +734,7 @@ test("listModels handles unreadable key file, provider error and timeout", async
   // Timeout aborts the fetch signal and returns an error ModelList.
   let aborted = false;
   const keepAlive = setInterval(() => undefined, 1000);
-  const slow = await listModels(null, {
+  const slow = await listModels({
     keyFile,
     timeoutMs: 20,
     fetch: ((_url: unknown, init?: RequestInit) =>

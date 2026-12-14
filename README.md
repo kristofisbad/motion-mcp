@@ -95,8 +95,13 @@ permissions.
 npm run settings -- expressions on    # or off; no argument prints the state
 ```
 
-Writes `~/.config/ae-motion-agent/settings.json`; restart the MCP client or the
-panel chat afterwards. While off, `setExpression` is refused and unlisted.
+Writes `%APPDATA%\ae-motion-agent\settings.json` on Windows (or
+`~/Library/Application Support/ae-motion-agent/settings.json` on macOS), next
+to `api-key.json`, so the in-panel agent, HTTP endpoint and stdio MCP server
+all read the same file. From WSL, `npm run settings` writes to the Windows
+folder and copies an existing `~/.config/ae-motion-agent/settings.json` once if
+no Windows file exists yet. Restart the MCP client or the panel chat
+afterwards. While off, `setExpression` is refused and unlisted.
 
 ### Using an API key instead of the subscription
 
@@ -113,8 +118,9 @@ separate Node required). The config and key are stored in
 `%APPDATA%\ae-motion-agent\api-key.json` on Windows (or
 `~/Library/Application Support/ae-motion-agent/api-key.json` on macOS), never
 in the repository, logs or panel files; from WSL, `npm run panel:api-key`
-writes to the Windows folder and offers once to copy an existing
-`~/.config/ae-motion-agent/api-key.json` if no Windows file exists yet. Choose
+writes to the Windows folder, offers once to copy an existing
+`~/.config/ae-motion-agent/api-key.json` if no Windows file exists yet, and
+removes the old WSL key file afterwards so only one copy remains. Choose
 **API key** in the panel's settings menu (without `agent.json`, API key is the
 only enabled backend). Requests are billed to that key; switching between
 Subscription and API key starts a new chat.
