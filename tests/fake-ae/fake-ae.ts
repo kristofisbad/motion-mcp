@@ -1225,6 +1225,9 @@ export type FakeProjectItem =
       hasAudio?: boolean;
       filePath?: string;
       placeholder?: boolean;
+      // Stage 17 item 15 (D35): file name for file footage (null fill), so the
+      // fake can tell vector footage (AI/EPS/PDF/SVG) from raster/video.
+      fileName?: string;
     };
 export interface FakeComp {
   id: number;
@@ -1580,6 +1583,20 @@ function createdVectors(
 function reject(code: AgentError["code"], message: string, operationIndex?: number): never {
   throw new MotionAgentError(
     agentError(code, message, operationIndex === undefined ? {} : { operationIndex })
+  );
+}
+// Stage 17 item 15 (D35): a vector footage layer is a file-footage layer whose
+// source file is AI/EPS/PDF/SVG; solids and raster/video files are not vector.
+function isVectorFootage(ae: FakeAe, layer: FakeLayer): boolean {
+  if (layer.type !== "footage" || layer.sourceId === undefined) return false;
+  if (ae.comps.has(layer.sourceId)) return false;
+  const source = ae.items.get(layer.sourceId);
+  if (source?.kind !== "footage" || source.fill !== null) return false;
+  const fileName = source.fileName ?? source.name;
+  const dot = fileName.lastIndexOf(".");
+  if (dot < 0) return false;
+  return (BATCH_CONTRACT.convertToShapes.vectorExtensions as readonly string[]).includes(
+    fileName.slice(dot + 1).toLowerCase()
   );
 }
 // Stage 17 item 10 (D30): AE 26.5 remaps only a source with duration - a comp
@@ -2596,7 +2613,9 @@ export class FakeAe implements PlanHost {
           "ref" in op &&
           op.op !== "duplicate" &&
           op.op !== "addMask" &&
-          op.op !== "addTextAnimator"
+          op.op !== "addTextAnimator" &&
+          // D35: convertToShapes has an optional ref handled separately below.
+          op.op !== "convertToShapes"
         ) {
           if (
             (op.op === "createNull" || op.op === "createSolid" || op.op === "createAdjustment") &&
@@ -2813,6 +2832,23 @@ export class FakeAe implements PlanHost {
             matte: model.matte ?? null,
             alive: true
           });
+          continue;
+        }
+        if (op.op === "convertToShapes") {
+          // D35: text or vector footage only; the created layer is a shape
+          // layer whose contents the fake does not model.
+          if (++layerCount > LIMITS.inspectLayers)
+            reject("LIMIT_EXCEEDED", "Comp layer limit exceeded.");
+          if (model.layer.type !== "text" && !isVectorFootage(this, model.layer))
+            reject(
+              "UNSUPPORTED",
+              "convertToShapes needs a text layer or a vector footage (AI/EPS/PDF/SVG) layer."
+            );
+          if (op.ref !== null) {
+            const shape = newLayer(0, "shape", [comp.width / 2, comp.height / 2]);
+            shape.comment = "AEMotionAgent:v1 task=" + batch.taskId;
+            models.set("ref:" + op.ref, { layer: shape, parent: null, alive: true });
+          }
           continue;
         }
         if (op.op === "setParent") {
@@ -5116,7 +5152,13 @@ export class FakeAe implements PlanHost {
       presets: ({ operationIndex: number } & FakePresetReport)[] = [],
       recolored: Record<string, JsonValue>[] = [],
       fitFonts: Record<string, JsonValue>[] = [],
-      createdImages: Record<string, JsonValue>[] = [];
+      createdImages: Record<string, JsonValue>[] = [],
+      // Stage 17 item 15 (D35): {operationIndex, createdLayerId, sourceLayerId} per convertToShapes.
+      converted: {
+        operationIndex: number;
+        createdLayerId: number;
+        sourceLayerId: number;
+      }[] = [];
     let completed = 0;
     const tokens: EffectTokens = new WeakMap();
     tokenEffects(comp.layers, tokens);
@@ -5241,6 +5283,30 @@ export class FakeAe implements PlanHost {
           created.push(clone.id);
           changed.push(clone.id);
           comp.layers.splice(comp.layers.indexOf(source), 0, clone);
+        } else if (op.op === "convertToShapes") {
+          // D35: AE's command inserts one shape layer directly above the source
+          // and turns the source's video switch off; the source stays.
+          const source = layer(op.layer);
+          if (source.type !== "text" && !isVectorFootage(this, source))
+            reject(
+              "UNSUPPORTED",
+              "convertToShapes needs a text layer or a vector footage (AI/EPS/PDF/SVG) layer."
+            );
+          const shape = newLayer(this.nextId++, "shape", [comp.width / 2, comp.height / 2]);
+          shape.name = source.name + " Outlines";
+          shape.comment = "AEMotionAgent:v1 task=" + batch.taskId;
+          shape.timing = { ...source.timing };
+          comp.layers.splice(comp.layers.indexOf(source), 0, shape);
+          source.enabled = false;
+          created.push(shape.id);
+          changed.push(shape.id);
+          if (!changed.includes(source.id)) changed.push(source.id);
+          if (op.ref !== null) refs[op.ref] = shape.id;
+          converted.push({
+            operationIndex: index,
+            createdLayerId: shape.id,
+            sourceLayerId: source.id
+          });
         } else if (op.op === "setCompSettings") {
           this.applyFakeCompSettings(comp, op);
         } else if (op.op === "createComp") {
@@ -6027,7 +6093,8 @@ export class FakeAe implements PlanHost {
           ...(presets.length > 0 ? { presets: presets as unknown as JsonValue } : {}),
           ...(recolored.length > 0 ? { recolored } : {}),
           ...(fitFonts.length > 0 ? { fitFonts } : {}),
-          ...(createdImages.length > 0 ? { createdImages } : {})
+          ...(createdImages.length > 0 ? { createdImages } : {}),
+          ...(converted.length > 0 ? { converted } : {})
         },
         createdLayerIds: created,
         changedLayerIds: changed,

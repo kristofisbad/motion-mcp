@@ -648,9 +648,40 @@ export async function applyPlan(
           for (const id of entry.createdLayerIds as number[]) ownerActionCreatedIds.add(id);
         }
       }
+      // D35: every convertToShapes reports {operationIndex, createdLayerId, sourceLayerId}.
+      const convertOps = compiled.batch.operations
+        .map((op, index) => ({ op, index }))
+        .filter((entry) => entry.op.op === "convertToShapes");
+      const convertedCreatedIds: number[] = [];
+      if (convertOps.length > 0) {
+        if (!Array.isArray(data.converted) || data.converted.length !== convertOps.length)
+          fail("PROTOCOL_MISMATCH", "Host omitted convertToShapes results.", true);
+        for (const [idx, entry] of data.converted.entries()) {
+          const expected = convertOps[idx]!;
+          const convertOp = expected.op as Extract<BatchOperation, { op: "convertToShapes" }>;
+          const sourceId =
+            "id" in convertOp.layer ? convertOp.layer.id : createdRefs[convertOp.layer.ref];
+          if (
+            !isRecord(entry) ||
+            entry.operationIndex !== expected.index ||
+            typeof entry.createdLayerId !== "number" ||
+            !Number.isSafeInteger(entry.createdLayerId) ||
+            entry.createdLayerId < 1 ||
+            inspectedIds.has(entry.createdLayerId) ||
+            !result.createdLayerIds.includes(entry.createdLayerId) ||
+            (convertOp.ref !== null && entry.createdLayerId !== createdRefs[convertOp.ref]) ||
+            entry.sourceLayerId !== sourceId
+          )
+            fail("PROTOCOL_MISMATCH", "convertToShapes result did not match the plan.", true);
+          if (convertedCreatedIds.includes(entry.createdLayerId as number))
+            fail("PROTOCOL_MISMATCH", "Duplicate convertToShapes createdLayerId.", true);
+          convertedCreatedIds.push(entry.createdLayerId as number);
+        }
+      }
       const expectedCreated = new Set<number>([
         ...(Object.values(createdRefs) as number[]),
-        ...ownerActionCreatedIds
+        ...ownerActionCreatedIds,
+        ...convertedCreatedIds
       ]);
       const keptContainers = keptPrecompose.map((op) => createdRefs[op.ref]);
       for (const id of keptContainers) expectedCreated.delete(id as number);
@@ -1134,7 +1165,11 @@ export async function applyPlan(
         const ids = checkTargets(
           compiled.batch.operations,
           (result.data as { createdRefs?: Record<string, number> } | null)?.createdRefs ?? {},
-          result.changedLayerIds
+          result.changedLayerIds,
+          Array.isArray((result.data as { converted?: unknown }).converted)
+            ? (result.data as { converted: { operationIndex: number; createdLayerId: number }[] })
+                .converted
+            : []
         );
         if (ids.length > 0) {
           const frames = checkFrames(

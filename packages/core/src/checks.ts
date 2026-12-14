@@ -49,7 +49,9 @@ const VISUAL = new Set<string>([
   // D29: a shape modifier changes what the layer draws.
   "addShapeModifier",
   "setShapeModifier",
-  "removeShapeModifier"
+  "removeShapeModifier",
+  // D35: convertToShapes creates a visible shape layer from the source.
+  "convertToShapes"
 ]);
 // Evenly samples sorted distinct frames down to the render/check frame limit.
 export function sampleFrames(frames: Iterable<number>): number[] {
@@ -61,22 +63,36 @@ export function sampleFrames(frames: Iterable<number>): number[] {
   );
 }
 // Layers a compiled batch created or visibly changed, after deletions.
+// converted carries the host's per-op {operationIndex, createdLayerId} report
+// for convertToShapes, whose created layer only exists after the host ran.
 export function checkTargets(
   operations: BatchOperation[],
   createdRefs: Record<string, number>,
-  changedLayerIds: number[] = []
+  changedLayerIds: number[] = [],
+  converted: { operationIndex: number; createdLayerId: number }[] = []
 ): number[] {
   const ids: number[] = [],
     deleted = new Set<number>();
   const resolve = (target: { id: number } | { ref: string }) =>
     "id" in target ? target.id : createdRefs[target.ref];
-  for (const op of operations) {
+  for (const [index, op] of operations.entries()) {
     if (op.op === "delete") {
       const id = resolve(op.layer);
       if (id !== undefined) deleted.add(id);
       continue;
     }
     if (!VISUAL.has(op.op)) continue;
+    if (op.op === "convertToShapes") {
+      // D35: the visible result is the created shape layer - via the ref when
+      // the plan named one, else via the host's converted report - never the
+      // source layer (AE turns its video switch off).
+      const created =
+        op.ref !== null
+          ? createdRefs[op.ref]
+          : converted.find((entry) => entry.operationIndex === index)?.createdLayerId;
+      if (created !== undefined) ids.push(created);
+      continue;
+    }
     if (op.op === "copyAnimation" || op.op === "copyEffects") {
       if (Array.isArray(op.to)) {
         for (const target of op.to) {
@@ -105,6 +121,7 @@ export function checkTargets(
     }
     const id =
       "ref" in op &&
+      op.ref !== null &&
       op.op !== "createComp" &&
       op.op !== "createFolder" &&
       op.op !== "importFile" &&

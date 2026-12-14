@@ -2777,6 +2777,19 @@ function validateBatch(batch) {
           batchFail("VALIDATION_FAILED", "Key retiming targets an inspected layer ID.", i);
         continue;
       }
+      if (op.op === "convertToShapes") {
+        // D35: every conversion creates one shape layer, ref or not; an
+        // optional ref names it for later operations.
+        if (op.ref !== null) {
+          if (own(refs, "$" + op.ref))
+            batchFail("VALIDATION_FAILED", "Duplicate created-layer reference.", i);
+          refs["$" + op.ref] = true;
+        }
+        created += 1;
+        if (created > contract.batch.limits.createdLayers)
+          batchFail("LIMIT_EXCEEDED", "Too many layers or comps created by one batch.", i);
+        continue;
+      }
       if (
         op.op === "delete" ||
         op.op === "setText" ||
@@ -5561,6 +5574,8 @@ function preflightBatch(batch) {
     selections = [],
     originalItems = null,
     simContains = {},
+    // Stage 17 item 15 (D35): layer identity -> resolved whitelisted command.
+    convertCommands = {},
     layerCount = comp.numLayers,
     i,
     j,
@@ -6177,6 +6192,22 @@ function preflightBatch(batch) {
         };
         continue;
       }
+      if (op.op === "convertToShapes") {
+        // D35: resolve the one whitelisted command now; 0 (not found, e.g. a
+        // localized AE) refuses UNSUPPORTED before any mutation.
+        preflightConvertToShapes(layer, op, comp, identity, createdTypes, convertCommands);
+        layerCount += 1;
+        if (layerCount > contract.limits.inspectLayers)
+          fail("LIMIT_EXCEEDED", "Created layers would exceed the comp state-fencing limit.");
+        if (op.ref !== null) {
+          targets["$ref:" + op.ref] = null;
+          origins["$ref:" + op.ref] = layer;
+          lockedState["$ref:" + op.ref] = false;
+          graph["$ref:" + op.ref] = graph[identity];
+          createdTypes["$ref:" + op.ref] = "createShape";
+        }
+        continue;
+      }
       if (op.op === "setExpression") {
         if (op.effect === null && hasCopiedProp(copiedProps, identity, op.property.join("/")))
           fail(
@@ -6629,7 +6660,8 @@ function preflightBatch(batch) {
     selections: selections,
     compSelections: compSelections,
     installed: installed,
-    originalItems: originalItems
+    originalItems: originalItems,
+    convertCommands: convertCommands
   };
 }
 function preflightProject(batch) {
@@ -7872,6 +7904,150 @@ function applyLayerStyle(comp, layer, op) {
   }
   styleGroup.enabled = op.params.enabled !== false;
 }
+// ---------------------------------------------------------------------------
+// Stage 17 item 15 (D35): convertToShapes runs exactly ONE whitelisted menu
+// command per layer kind - "Create Shapes from Text" on a text layer,
+// "Create Shapes from Vector Layer" on a vector footage layer (an AI/EPS/PDF/
+// SVG source). Command ids are resolved natively with app.findMenuCommandId
+// because a localized AE returns 0; 0 refuses UNSUPPORTED before any write,
+// and no other command is ever executed. The command acts on the selected
+// layers of the comp in the active viewer, so the op saves the selection,
+// makes the target comp the active viewer when needed (its only UI side
+// effect), selects only the target, runs the command and restores both.
+// Exactly one new shape layer must exist afterwards; anything else fails as a
+// partial change ("outcome unknown" style). The new layer gets the ownership
+// marker and ref; the source layer STAYS in the comp (AE turns its video
+// switch off) and is never deleted. Keyed/expression Source Text converts as
+// it stands on the current frame.
+function convertShapesKind(layer) {
+  var source, file, path, dot, ext, k;
+  if (typeof TextLayer === "function" && layer instanceof TextLayer) return "text";
+  if (
+    typeof FootageItem === "function" &&
+    typeof SolidSource === "function" &&
+    layer.source instanceof FootageItem
+  ) {
+    source = layer.source;
+    if (source.mainSource instanceof SolidSource) return null;
+    file = source.file;
+    path = file && file.fsName ? file.fsName : source.name;
+    if (!path) return null;
+    dot = path.lastIndexOf(".");
+    if (dot < 0) return null;
+    ext = path.substr(dot + 1).toLowerCase();
+    for (k = 0; k < contract.batch.convertToShapes.vectorExtensions.length; k += 1)
+      if (contract.batch.convertToShapes.vectorExtensions[k] === ext) return "vector";
+  }
+  return null;
+}
+function preflightConvertToShapes(layer, op, comp, identity, createdTypes, commandMap) {
+  var kind = layer ? convertShapesKind(layer) : null,
+    name,
+    id;
+  // A same-batch {ref} resolves to no native layer yet (only duplicates carry
+  // an origin), so its kind comes from the created-type record: createText is
+  // a text layer; every other created kind refuses (a same-plan createImage is
+  // raster, never vector).
+  if (!kind && !layer && own(createdTypes, identity) && createdTypes[identity] === "createText")
+    kind = "text";
+  if (!kind)
+    fail(
+      "UNSUPPORTED",
+      "convertToShapes needs a text layer or a vector footage (AI/EPS/PDF/SVG) layer; this layer is neither."
+    );
+  if (typeof app.findMenuCommandId !== "function" || typeof app.executeCommand !== "function")
+    fail("UNSUPPORTED", "Menu commands are unavailable in this After Effects session.");
+  if (typeof comp.openInViewer !== "function")
+    fail("UNSUPPORTED", "This comp cannot be opened in a viewer.");
+  name =
+    kind === "text"
+      ? contract.batch.convertToShapes.commands.text
+      : contract.batch.convertToShapes.commands.vector;
+  id = app.findMenuCommandId(name);
+  if (!id)
+    fail(
+      "UNSUPPORTED",
+      'After Effects reports no menu command "' +
+        name +
+        '" (localized build?); convertToShapes refuses instead of guessing an id.'
+    );
+  commandMap[identity] = { kind: kind, name: name, id: id };
+}
+function applyConvertToShapes(comp, layer, op, index, batch, context, result, refs, converted) {
+  var identity = targetIdentity(op.layer),
+    spec = context.convertCommands[identity],
+    before = {},
+    savedIds = [],
+    newLayers = [],
+    shapeLayers = [],
+    previous,
+    selected,
+    newLayer,
+    candidate,
+    i,
+    k;
+  if (!spec) fail("HOST_EXCEPTION", "convertToShapes preflight did not record its command.");
+  for (i = 1; i <= comp.numLayers; i += 1) before["$" + comp.layer(i).id] = true;
+  previous = project().activeItem;
+  selected = comp.selectedLayers;
+  for (k = 0; k < selected.length; k += 1) savedIds[savedIds.length] = selected[k].id;
+  try {
+    if (!(previous instanceof CompItem) || previous.id !== comp.id) {
+      comp.openInViewer();
+      if (app.activeViewer && typeof app.activeViewer.setActive === "function")
+        app.activeViewer.setActive();
+    }
+    // comp.selectedLayers is a fresh array on every read: deselect through the
+    // snapshot, or deselecting while re-reading it skips every other layer.
+    for (k = 0; k < selected.length; k += 1) selected[k].selected = false;
+    layer.selected = true;
+    app.executeCommand(spec.id);
+  } finally {
+    try {
+      restoreBatchSelection(comp, savedIds);
+    } catch (selectionError) {}
+    if (previous instanceof CompItem && previous !== comp && previous.id !== comp.id) {
+      try {
+        previous.openInViewer();
+      } catch (viewerError) {}
+    }
+  }
+  for (i = 1; i <= comp.numLayers; i += 1) {
+    candidate = comp.layer(i);
+    if (!own(before, "$" + candidate.id)) newLayers[newLayers.length] = candidate;
+  }
+  for (i = 0; i < newLayers.length; i += 1)
+    if (
+      typeof ShapeLayer === "function" &&
+      newLayers[i] instanceof ShapeLayer &&
+      newLayers[i].containingComp &&
+      newLayers[i].containingComp.id === comp.id
+    )
+      shapeLayers[shapeLayers.length] = newLayers[i];
+  if (newLayers.length !== 1 || shapeLayers.length !== 1)
+    fail(
+      "HOST_EXCEPTION",
+      'The "' +
+        spec.name +
+        '" command did not leave exactly one new shape layer; inspect AE and do not replay this plan (one manual Ctrl+Z reverts its undo group).'
+    );
+  newLayer = shapeLayers[0];
+  uniqueId(result.createdLayerIds, newLayer.id);
+  uniqueId(result.changedLayerIds, newLayer.id);
+  // AE turns the source layer's video switch off; the layer itself stays.
+  uniqueId(result.changedLayerIds, layer.id);
+  markCreated(newLayer, batch.taskId);
+  if (op.ref !== null) {
+    refs[op.ref] = newLayer.id;
+    context.targets["$ref:" + op.ref] = newLayer;
+  }
+  converted[converted.length] = {
+    operationIndex: index,
+    createdLayerId: newLayer.id,
+    sourceLayerId: layer.id
+  };
+}
+// ---------------------------------------------------------------------------
 function restoreBatchSelection(comp, ids) {
   var i,
     layer,
@@ -11321,6 +11497,9 @@ function applyBatch(batch, result) {
     createdImages = [],
     importedItems = [],
     replacedFootage = [],
+    // Stage 17 item 15 (D35): the {operationIndex, createdLayerId, sourceLayerId}
+    // report per convertToShapes (the resolved commands travel in the context).
+    converted = [],
     likeTargetComp,
     placeTargetComp,
     placeSourceItem,
@@ -11695,6 +11874,8 @@ function applyBatch(batch, result) {
         else if (op.op === "setGuideLayer") layer.guideLayer = op.guide;
         else if (op.op === "setLayerSwitches") applyLayerSwitches(layer, op);
         else if (op.op === "setLayerStyle") applyLayerStyle(comp, layer, op);
+        else if (op.op === "convertToShapes")
+          applyConvertToShapes(comp, layer, op, i, batch, context, result, refs, converted);
         else if (op.op === "setTrackMatte") {
           if (op.matte === null) layer.removeTrackMatte();
           else {
@@ -11856,6 +12037,7 @@ function applyBatch(batch, result) {
   if (createdImages.length > 0) result.data.createdImages = createdImages;
   if (importedItems.length > 0) result.data.importedItems = importedItems;
   if (replacedFootage.length > 0) result.data.replacedFootage = replacedFootage;
+  if (converted.length > 0) result.data.converted = converted;
   try {
     if (comp) result.revision = stateRevision(comp);
     else result.revision = projectRevision();

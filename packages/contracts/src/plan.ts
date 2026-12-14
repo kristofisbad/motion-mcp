@@ -450,6 +450,9 @@ export type PlanOperation =
       overlapFrames?: number;
       startFrame?: number;
     }
+  // Stage 17 item 15 (D35): turn one text layer or one vector footage layer
+  // (AI/EPS/PDF/SVG) into an editable shape layer. ref names the new shape layer.
+  | { op: "convertToShapes"; layer: LayerTarget; ref?: string }
   // Macro: the first layer in order keeps its visible in-point; each next one
   // moves whole (keys included) to start stepFrames after the previous one.
   | { op: "stagger"; layers: { id: number }[]; stepFrames: number; order: StaggerOrder }
@@ -1261,6 +1264,9 @@ export function planOperations(
               }))
       };
     if (op.op === "freezeFrame" || op.op === "setTimeStretch") return { ...op };
+    // Stage 17 item 15 (D35): ref is optional; the batch carries null without it.
+    if (op.op === "convertToShapes")
+      return { op: "convertToShapes", layer: op.layer, ref: op.ref ?? null };
     if (op.op === "addMarkers")
       return {
         op: op.op,
@@ -1745,6 +1751,7 @@ export function planProblem(
       setTimeRemap: ["layer", "enabled"],
       freezeFrame: ["layer", "frame"],
       setTimeStretch: ["layer", "percent"],
+      convertToShapes: ["layer"],
       offsetKeys: ["layer", "frames"],
       scaleKeyTiming: ["layer", "factor", "anchorFrame"],
       setFill: own(op, "group") ? ["layer", "group", "index", "fill"] : ["layer", "vector", "fill"],
@@ -1905,7 +1912,10 @@ export function planProblem(
                                                                         ]
                                                                       : op.op === "replaceFootage"
                                                                         ? ["sequence"]
-                                                                        : ["name"];
+                                                                        : op.op ===
+                                                                            "convertToShapes"
+                                                                          ? ["ref"]
+                                                                          : ["name"];
     if (
       !own(fields, op.op) ||
       !exact(
@@ -1936,7 +1946,8 @@ export function planProblem(
           op.op === "setTimeRemap" ||
           op.op === "sequenceLayers" ||
           op.op === "importFile" ||
-          op.op === "replaceFootage"
+          op.op === "replaceFootage" ||
+          op.op === "convertToShapes"
           ? optional
           : []
       )
@@ -4470,6 +4481,10 @@ const operationSchemas = [
     },
     ["sequence"]
   ),
+  // Stage 17 item 15 (D35): ref is optional and names the created shape layer.
+  // Kept before the macro entries so the schema order matches
+  // BATCH_CONTRACT.operations keys followed by MACRO_OPERATIONS.
+  objectSchema({ op: { const: "convertToShapes" }, layer: targetSchema, ref: refSchema }, ["ref"]),
   objectSchema({
     op: { const: "stagger" },
     layers: {
@@ -4592,6 +4607,7 @@ export const DETAIL_OPERATIONS = [
   "importFile",
   "placeItem",
   "replaceSource",
-  "replaceFootage"
+  "replaceFootage",
+  "convertToShapes"
 ] as const;
 export type DetailOperation = (typeof DETAIL_OPERATIONS)[number];

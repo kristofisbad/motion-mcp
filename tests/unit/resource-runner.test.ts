@@ -51,6 +51,8 @@ const textAnimatorsReport =
 const timeOpsReport = "PASS CompiledTimeOps-SelfTest.jsx: 60 passed, 0 failed; AE 27.0\n";
 const dashKeysReport = "PASS CompiledDashKeys-SelfTest.jsx: 30 passed, 0 failed; AE 27.0\n";
 const importReport = "PASS CompiledImport-SelfTest.jsx: 40 passed, 0 failed; AE 27.0\n";
+const convertShapesReport =
+  "PASS CompiledConvertShapes-SelfTest.jsx: 20 passed, 0 failed; AE 27.0\n";
 const allReports =
   planReport +
   resourceReport +
@@ -83,7 +85,8 @@ const allReports =
   textAnimatorsReport +
   timeOpsReport +
   dashKeysReport +
-  importReport;
+  importReport +
+  convertShapesReport;
 for (const [label, output, complete, failed] of [
   ["all complete", allReports, true, false],
   ["only baseline", planReport, false, true],
@@ -360,7 +363,7 @@ for (const [label, output, complete, failed] of [
     assert.equal(released, complete);
     assert.equal(launched, true);
     assert.equal(dispatched.length, 1);
-    assert.equal(dispatched[0]!.filter((arg) => arg.endsWith("-SelfTest.jsx")).length, 32);
+    assert.equal(dispatched[0]!.filter((arg) => arg.endsWith("-SelfTest.jsx")).length, 33);
     assert.deepEqual(JSON.parse(writes.get("/fixture/.local/stage-2/selftest-owner.json")!), owner);
     const review = JSON.parse(writes.get("/fixture/.local/stage-2/native-session.json")!) as {
       knownHostCompletion: boolean;

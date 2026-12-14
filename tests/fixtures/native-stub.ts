@@ -44,7 +44,7 @@ var MaskMode = { NONE: 6812, ADD: 6813, SUBTRACT: 6814, INTERSECT: 6815, LIGHTEN
 var ParagraphJustification = { LEFT_JUSTIFY: 1, CENTER_JUSTIFY: 2, RIGHT_JUSTIFY: 3, FULL_JUSTIFY_LASTLINE_LEFT: 4 };
 // AE 24.0+: the one writable caps state; TextDocument allCaps/smallCaps are read-only.
 var FontCapsOption = { FONT_NORMAL_CAPS: 8001, FONT_SMALL_CAPS: 8002, FONT_ALL_CAPS: 8003, FONT_ALL_SMALL_CAPS: 8004 };
-var events = [], groupDepth = 0, nextLayerId = 100, failAt = "";
+var events = [], groupDepth = 0, nextLayerId = 100, failAt = "", menuLookups = [];
 function CompItem() {}
 function TextLayer() {}
 function ShapeLayer() {}
@@ -1144,6 +1144,8 @@ app.project.importFile = function (options) {
   item.usedIn = [];
   item.footageMissing = false;
   item.parentFolder = rootFolder;
+  // D35: keep the file so the host can read the source extension (vector footage).
+  item.file = options.file;
   var src = new FileSource();
   src.file = options.file;
   src.isStill = options.sequence ? false : (known.isStill !== undefined ? known.isStill : item.duration === 0);
@@ -1169,6 +1171,39 @@ app.project.importFile = function (options) {
   nativeItems.push(item);
   app.project.numItems = nativeItems.length;
   return item;
+};
+// D35: the two whitelisted Layer > Create commands. Ids match what AE 26.5
+// reports in the wild (logged via menuLookups for the tests); any other name
+// returns 0 like a localized AE.
+app.findMenuCommandId = function (name) {
+  menuLookups.push(name);
+  if (name === "Create Shapes from Text") return 3781;
+  if (name === "Create Shapes from Vector Layer") return 3973;
+  return 0;
+};
+app.activeViewer = { setActive: function () { write("viewer:setActive"); } };
+// Acts on the selected layers of the active viewer's comp, like AE's menu
+// commands: the convert commands insert one shape layer directly above each
+// selected text/vector-footage layer, named "<source> Outlines", and turn the
+// source's video switch off.
+app.executeCommand = function (id) {
+  write("command:" + id);
+  if (id !== 3781 && id !== 3973) throw { description: "Unknown command " + id };
+  var active = app.project.activeItem, layers, selected, i, layer, out;
+  if (!active || !(active instanceof CompItem)) throw { description: "No active comp viewer" };
+  layers = active.nativeLayers ? active.nativeLayers : allLayers;
+  selected = active.selectedLayers.slice(0);
+  for (i = 0; i < selected.length; i += 1) {
+    layer = selected[i];
+    if (!(layer instanceof TextLayer) && !(layer.source instanceof FootageItem)) continue;
+    out = makeLayer("shape");
+    out.name = layer.name + " Outlines";
+    out.comment = "";
+    out.containingComp = active;
+    layers.splice(layers.indexOf(layer), 0, out);
+    layer.enabled = false;
+  }
+  active.selectedLayers.forEach(function (l) { l.selected = false; });
 };
 comp.layers.add = function (item) {
   write("create:footage");

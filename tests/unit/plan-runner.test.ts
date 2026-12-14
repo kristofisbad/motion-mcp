@@ -152,6 +152,10 @@ test("fixture preparation uses the real compiler and writes only ignored trusted
       "tests/host/Import-SelfTest.jsx",
       resolve(directory, "tests/host/Import-SelfTest.jsx")
     );
+    await cp(
+      "tests/host/ConvertShapes-SelfTest.jsx",
+      resolve(directory, "tests/host/ConvertShapes-SelfTest.jsx")
+    );
     await mkdir(resolve(directory, "dist/ae-panel/jsx"), { recursive: true });
     await writeFile(resolve(directory, "dist/ae-panel/jsx/host.jsx"), hostSource());
     await build({
@@ -382,6 +386,14 @@ test("fixture preparation uses the real compiler and writes only ignored trusted
     assert.match(importHarness, /"op":"placeItem"/);
     assert.match(importHarness, /"op":"replaceSource"/);
     assert.match(importHarness, /"op":"replaceFootage"/);
+    const convertShapes = await readFile(
+      resolve(directory, ".local/stage-2/CompiledConvertShapes-SelfTest.jsx"),
+      "utf8"
+    );
+    assert.ok(!convertShapes.includes("/* @CONVERT_SHAPES_SPEC@ */ {}"));
+    assert.match(convertShapes, /"Create Shapes from Text"/);
+    assert.match(convertShapes, /"Create Shapes from Vector Layer"/);
+    assert.match(convertShapes, /"svg"/);
     const projectHousekeeping = await readFile(
       resolve(directory, ".local/stage-2/CompiledProjectHousekeeping-SelfTest.jsx"),
       "utf8"

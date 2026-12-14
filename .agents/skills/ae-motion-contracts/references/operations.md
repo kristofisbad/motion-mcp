@@ -88,7 +88,8 @@ The unit the AI submits for create/edit work.
   `delete` (owned layers only unless the user explicitly asked), `createComp`,
   `placeComp`, `precompose`.
 - Macros: `stagger`, `sequenceLayers`. Key retiming: `offsetKeys`,
-  `scaleKeyTiming`. Time: `setTimeRemap`, `freezeFrame`, `setTimeStretch`. Effects,
+  `scaleKeyTiming`. Time: `setTimeRemap`, `freezeFrame`, `setTimeStretch`.
+  Convert to shapes (D35): `convertToShapes`. Effects,
   masks, layer switches, comp settings and transform control (D27): see their
   sections below.
 - Ease classes: `linear`, `hold`, `ease`, `easeIn`, `easeOut`, plus
@@ -565,6 +566,53 @@ overlapFrames?: integer |·| ≤ 1000000, startFrame?: integer}` is the Keyframe
   `stagger` or `sequenceLayers` of the same layers, or any layer whose start or
   trim points are off whole comp frames (`UNSUPPORTED`); native timing bounds
   (`INVALID_VALUE`); locked/3D layers as for every write.
+
+### Convert to shapes (D35)
+
+- `convertToShapes {layer, ref?}` turns **one** text layer or **one** vector
+  footage layer into an editable shape layer, in one plan step, by running
+  exactly one whitelisted menu command chosen by layer kind: text →
+  "Create Shapes from Text", vector footage → "Create Shapes from Vector
+  Layer". The command ids are looked up natively with
+  `app.findMenuCommandId(<English name>)`; a 0 (not found, e.g. a localized AE)
+  refuses `UNSUPPORTED` **before any mutation**. No other command is ever
+  executed and Undo is never run.
+- Vector footage means `layer.source instanceof FootageItem` whose file
+  extension is ai/eps/pdf/svg (not a solid, raster or video file); the
+  inspection omits the source file, so the host preflight is authoritative for
+  this check. The core allows inspected `text` and `footage` layers and refuses
+  every other kind (shape, null, precomp, camera, light) `UNSUPPORTED`, plus
+  locked (`LAYER_LOCKED`) and 3D layers as for every write. Keyed or
+  expression-driven Source Text is **fine**: AE converts the text as it stands
+  on the current frame.
+- Menu commands act on the selected layers of the active viewer's comp, so the
+  op saves the user's selection, makes the target comp the active viewer when it
+  is not already (`comp.openInViewer()` — the op's only UI side effect),
+  selects only the target, runs the command and restores both the selection and
+  the previously active comp.
+- Result: the host compares layer ids before and after; **exactly one new layer
+  of kind shape** must exist, else it fails `HOST_EXCEPTION` with partial-change
+  reporting (the batch may be partially applied; inspect, do not replay). The
+  new layer is inserted directly above the source, is named
+  "<source name> Outlines" (text produces one group per character), gets the
+  ownership marker, and is reported as `{createdLayerId, sourceLayerId}` in the
+  batch data's `converted` list; `ref` resolves to it for later operations in
+  the plan. The **source layer stays** in the comp — AE turns its video switch
+  off — and is never deleted. One plan = one undo group: the command's change
+  sits inside the plan's undo group (one manual Ctrl+Z reverts it); the native
+  harness asserts this only informationally and never executes Undo.
+- The Node model of the created shape layer (when `ref` names one) assumes the
+  **comp centre for both position and anchor** until the layer is inspected;
+  vector contents are unknown (`vectors: null`), so fill/stroke edits on the
+  ref refuse. Later operations on the ref that depend on its current transform
+  should inspect first.
+- A same-plan `{ref}` source converts only when that ref was created by
+  `createText` (kind text); any other created kind — including `createImage`,
+  which is raster, never vector — refuses `UNSUPPORTED` in the core validator
+  and in the host preflight alike. Every conversion, ref or not, counts against
+  the batch's `createdLayers` limit.
+- A layer retimed by `offsetKeys`/`scaleKeyTiming` earlier in the same plan
+  refuses (`VALIDATION_FAILED`, key-retiming exclusivity), like duplicate.
 
 ### Effect operations
 

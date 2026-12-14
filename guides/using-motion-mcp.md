@@ -333,6 +333,12 @@ keys: [{frame, value, ease?}]}` replaces keys (all `path` keys in one call
   (default 0) and each next where the previous one ends minus `overlapFrames`
   (negative leaves a gap); durations and trim points are kept, and re-running
   the same sequence changes nothing.
+- `convertToShapes` turns a text layer or a vector artwork layer (AI/EPS/PDF/SVG
+  footage) into an editable shape layer with AE's own Layer > Create command:
+  `{"op": "convertToShapes", "layer": {"id": 501}, "ref": "shapes"}`. The result
+  reports `{createdLayerId, sourceLayerId}` and `ref` names the new shape layer
+  for later ops. The source layer stays with its video switch off. Locked, 3D
+  and other layer kinds refuse.
 
 ### Place existing comps (Figma to AE screens)
 

@@ -1201,6 +1201,20 @@ writeFileSync(
   importSource.replace(importMarker, () => JSON.stringify(importFixtures)),
   "utf8"
 );
+// Stage 17 item 15 (D35): the convertToShapes contract table the harness
+// asserts the English menu command names and vector extensions against. Its
+// batches are hand-written, so only the contract data is injected.
+const convertShapesSource = readFileSync("tests/host/ConvertShapes-SelfTest.jsx", "utf8"),
+  convertShapesMarker = "/* @CONVERT_SHAPES_SPEC@ */ {}";
+if (convertShapesSource.split(convertShapesMarker).length !== 2)
+  throw new Error("Expected one ConvertShapes spec marker.");
+writeFileSync(
+  ".local/stage-2/CompiledConvertShapes-SelfTest.jsx",
+  convertShapesSource.replace(convertShapesMarker, () =>
+    JSON.stringify(BATCH_CONTRACT.convertToShapes)
+  ),
+  "utf8"
+);
 process.stdout.write(
   "Prepared seven baseline, three resource, three geometry, three timing, three duplication, three vector style, two effect, six composition, two comp-settings, text animator and five time-op compiler fixtures. No AE requests sent.\n"
 );

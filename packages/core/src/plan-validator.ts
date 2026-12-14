@@ -785,7 +785,9 @@ export function validatePlan(
         "ref" in op &&
         op.op !== "duplicate" &&
         op.op !== "addMask" &&
-        op.op !== "addTextAnimator"
+        op.op !== "addTextAnimator" &&
+        // D35: convertToShapes has an optional ref handled separately below.
+        op.op !== "convertToShapes"
       ) {
         if (
           (op.op === "createNull" || op.op === "createSolid" || op.op === "createAdjustment") &&
@@ -1420,6 +1422,64 @@ export function validatePlan(
                   token: "copy"
                 }))
         });
+        continue;
+      }
+      if (op.op === "convertToShapes") {
+        // D35: one whitelisted menu command turns a text layer or a vector
+        // footage layer into a shape layer. Whether a footage layer's source
+        // is vector (AI/EPS/PDF/SVG) is native state the inspection omits, so
+        // the host preflight is authoritative for it; here only the inspected
+        // kind is checked. Keyed or expression Source Text is fine: AE
+        // converts the text as it stands on the current frame.
+        if (++layerCount > LIMITS.inspectLayers)
+          reject("LIMIT_EXCEEDED", "Created layers would exceed the comp inspection limit.");
+        if ("ref" in op.layer && model.state.type !== "text")
+          // A same-plan ref has no inspected native state; only a createText
+          // ref (or a duplicate of a text layer) is convertible. A createImage
+          // ref is raster, never vector, so it refuses here too.
+          reject(
+            "UNSUPPORTED",
+            "convertToShapes on a same-plan ref needs a createText ref, not a " +
+              model.state.type +
+              " layer."
+          );
+        if (model.state.type !== "text" && model.state.type !== "footage")
+          reject(
+            "UNSUPPORTED",
+            "convertToShapes needs a text layer or a vector footage (AI/EPS/PDF/SVG) layer, not " +
+              model.state.type +
+              "."
+          );
+        if (op.ref !== undefined) {
+          // The created shape layer's contents are unknown until AE runs the
+          // command, so vector edits on the ref refuse; basic writes work.
+          const center: [number, number] = [context.comp.width / 2, context.comp.height / 2];
+          models.set("ref:" + op.ref, {
+            alive: true,
+            parent: null,
+            matte: null,
+            vectors: null,
+            effects: [],
+            masks: [],
+            animators: null,
+            state: {
+              id: 0,
+              parentId: null,
+              trackMatte: null,
+              type: "shape",
+              locked: false,
+              threeD: false,
+              owned: true,
+              canSetCollapseTransformation: false,
+              timing: structuredClone(model.state.timing),
+              properties: defaultProperties(center, center),
+              vectors: null,
+              effects: { complete: true, items: [] },
+              maskItems: { complete: true, items: [] },
+              textAnimators: null
+            }
+          });
+        }
         continue;
       }
       if (op.op === "setFill" || op.op === "setStroke") {

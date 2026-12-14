@@ -1707,3 +1707,15 @@ export function importPlans(
     }
   };
 }
+
+// Stage 17 item 15 (D35): convertToShapes fixtures. The fixture comp's layer
+// 431 is a text layer; vector-footage fixtures add a footage layer per test.
+export function convertShapesPlans(context: PlanContext): Record<string, EditPlan> {
+  return {
+    convertTextWithRef: editPlan(context, [
+      { op: "convertToShapes", layer: { id: 431 }, ref: "shapes" },
+      { op: "rename", layer: { ref: "shapes" }, name: "Outlined title" }
+    ]),
+    convertTextNoRef: editPlan(context, [{ op: "convertToShapes", layer: { id: 431 } }])
+  };
+}

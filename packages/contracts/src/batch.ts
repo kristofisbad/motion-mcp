@@ -530,6 +530,17 @@ export const BATCH_CONTRACT = {
     stretchMax: 10000,
     sequenceOverlapBound: 1000000
   },
+  // Stage 17 item 15 (D35): convertToShapes runs exactly one whitelisted menu
+  // command, chosen by layer kind; the ids are looked up natively with
+  // app.findMenuCommandId(<English name>) because a localized AE returns 0.
+  // Only vector footage (AI/EPS/PDF/SVG sources) takes the vector command.
+  convertToShapes: {
+    commands: {
+      text: "Create Shapes from Text",
+      vector: "Create Shapes from Vector Layer"
+    },
+    vectorExtensions: ["ai", "eps", "pdf", "svg"] as readonly string[]
+  },
   // Product bound for created comps (PLAN limits); AE 26.5 itself accepts
   // 4-30000 px, PAR 0.01-100, 1-999 fps and up to 10800 s.
   createdCompSeconds: 120,
@@ -1060,7 +1071,11 @@ export const BATCH_CONTRACT = {
       above: "optionalLayer"
     },
     replaceSource: { layer: "layer", item: "projectItemId" },
-    replaceFootage: { item: "projectItem", file: "importFile", sequence: "boolean" }
+    replaceFootage: { item: "projectItem", file: "importFile", sequence: "boolean" },
+    // Stage 17 item 15 (D35): turn one text or vector footage layer into an
+    // editable shape layer with exactly one whitelisted menu command. ref
+    // (optional) names the created shape layer for later operations.
+    convertToShapes: { layer: "layer", ref: "optionalRef" }
   },
   projectOperations: [
     "createComp",
@@ -1159,7 +1174,10 @@ export const BATCH_CONTRACT = {
     "distribute",
     // Time Remapping keys are keys too (D30); enabling or disabling is not.
     "setTimeRemap",
-    "freezeFrame"
+    "freezeFrame",
+    // Stage 17 item 15 (D35): converting reads the layer's current state, so a
+    // layer retimed earlier in the same batch cannot be converted.
+    "convertToShapes"
   ],
   timeFactor: { min: 0.01, max: 100 },
   // Marker operations: markers per operation, comment length, AE label colours
@@ -1715,6 +1733,8 @@ export type BatchOperation =
   | { op: "setTimeRemap"; layer: LayerTarget; enabled: boolean; keys: BatchTimeRemapKey[] | null }
   | { op: "freezeFrame"; layer: LayerTarget; frame: number }
   | { op: "setTimeStretch"; layer: LayerTarget; percent: number }
+  // Stage 17 item 15 (D35): ref names the created shape layer (null = no ref).
+  | { op: "convertToShapes"; layer: LayerTarget; ref: string | null }
   | { op: "offsetKeys"; layer: { id: number }; frames: number }
   | { op: "scaleKeyTiming"; layer: { id: number }; factor: number; anchorFrame: number }
   | {
@@ -3366,9 +3386,14 @@ export function batchProblem(
             ? ["box"]
             : [];
     // An omitted moveAttributes means AE's default: move all attributes, so it is
-    // optional everywhere and validated below when present.
+    // optional everywhere and validated below when present. D35: convertToShapes
+    // takes an optional ref naming the created shape layer.
     const optionalForOp =
-      op.op === "precompose" ? [...optionalFields, "moveAttributes"] : optionalFields;
+      op.op === "precompose"
+        ? [...optionalFields, "moveAttributes"]
+        : op.op === "convertToShapes"
+          ? [...optionalFields, "ref"]
+          : optionalFields;
     if (!exact(op, ["op", ...Object.keys(fields)], optionalForOp))
       return problem("VALIDATION_FAILED", "Missing or unexpected operation field.", index);
     if (op.op === "setKeyframes" && own(op, "replace") && typeof op.replace !== "boolean")
@@ -3926,6 +3951,19 @@ export function batchProblem(
       const layer = op.layer as LayerTarget;
       if ("ref" in layer && !refs.has(layer.ref))
         return problem("VALIDATION_FAILED", "Layer reference must be created before use.", index);
+      if (op.op === "convertToShapes") {
+        // D35: every conversion creates one shape layer, ref or not; an
+        // optional ref names it for later operations.
+        const convertRef = (op as { ref: string | null }).ref;
+        if (convertRef !== null) {
+          if (refs.has(convertRef))
+            return problem("VALIDATION_FAILED", "Duplicate created-layer reference.", index);
+          refs.add(convertRef);
+        }
+        if (++created > BATCH_CONTRACT.limits.createdLayers)
+          return problem("LIMIT_EXCEEDED", "Too many layers or comps created by one batch.", index);
+        continue;
+      }
       if (op.op === "setParent") {
         const parent = op.parent as LayerTarget | null;
         if (parent !== null && "ref" in parent && !refs.has(parent.ref))

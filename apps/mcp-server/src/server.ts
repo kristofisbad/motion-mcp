@@ -206,6 +206,8 @@ const SHAPE_MODIFIER_NOTES =
   SHAPE_MODIFIER_SPECS;
 const TIME_NOTES =
   "Time (D30): keys {frame, sourceFrame, ease?: linear|hold}[] - frame is the comp frame of the key, sourceFrame the source time it shows, in comp frames. Needs a layer whose source has duration (a precomp or timed footage); solids, stills and adjustment layers are refused. A layer retimed by offsetKeys/scaleKeyTiming cannot get remap keys in the same plan.";
+const CONVERT_NOTES =
+  "Convert to shapes (D35): {layer, ref?} turns one text layer or one vector footage layer (AI/EPS/PDF/SVG source) into an editable shape layer via AE's own Layer > Create command (Create Shapes from Text / Create Shapes from Vector Layer), run once on that layer alone. ref names the new shape layer for later ops; the result reports {createdLayerId, sourceLayerId}. The source layer stays in the comp with its video switch off (never deleted). Keyed or expression-driven Source Text converts as it stands on the current frame. Refuses locked layers, 3D layers, and any other layer kind; a localized AE without the English menu command refuses UNSUPPORTED.";
 const OP_NOTES: Record<string, string> = {
   addMask: MASK_NOTES,
   setMask: MASK_NOTES,
@@ -262,7 +264,8 @@ const OP_NOTES: Record<string, string> = {
     "Replaces an existing footage/precomp layer's source (AVLayer.replaceSource(item, false)). Refuses text/shape/camera/light/null/solid/adjustment layers, locked layers and comp cycles (3D layers are allowed).",
   replaceFootage:
     PROJECT_HOUSEKEEPING_NOTES +
-    " Replaces a file-based FootageItem's file (or image sequence when sequence: true). Refuses solids, placeholders, comps and folders, and kind changes (video<->audio, still->video). Reports data.replacedFootage with the usedIn comp ids."
+    " Replaces a file-based FootageItem's file (or image sequence when sequence: true). Refuses solids, placeholders, comps and folders, and kind changes (video<->audio, still->video). Reports data.replacedFootage with the usedIn comp ids.",
+  convertToShapes: CONVERT_NOTES
 };
 export function operationNames(expressions: boolean): string[] {
   return [...new Set(PLAN_OPERATIONS.map(opName))].filter(

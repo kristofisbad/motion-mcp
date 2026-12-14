@@ -288,3 +288,18 @@ test("check targets include a created image ref", () => {
   ] as unknown as BatchOperation[];
   assert.deepEqual(checkTargets(ops, { pic: 77 }), [77]);
 });
+
+// Regression (review item 6): a ref-less convertToShapes is checked at the
+// created shape layer from the host's converted report, never the source.
+test("check targets point convertToShapes at the created shape layer", () => {
+  const ops = [
+    { op: "convertToShapes", layer: { id: 431 }, ref: null },
+    { op: "convertToShapes", layer: { id: 431 }, ref: "shapes" }
+  ] as unknown as BatchOperation[];
+  assert.deepEqual(
+    checkTargets(ops, { shapes: 90 }, [], [{ operationIndex: 0, createdLayerId: 80 }]),
+    [80, 90]
+  );
+  // Without the converted report there is nothing visible to check.
+  assert.deepEqual(checkTargets(ops, { shapes: 90 }), [90]);
+});
