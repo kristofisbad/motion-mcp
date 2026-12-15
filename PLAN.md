@@ -485,8 +485,8 @@ Node is the approach Surehand (ConformLabs, MIT) ships.
       (auth 401/403, 15 tools, concurrent calls, port freed on panel close).
 - [ ] Packaging: a signed extension (no `PlayerDebugMode`) inside a Windows
       installer and a macOS `.pkg`, built by a script and published as a
-      GitHub release. Where the release lives (this repo or a public
-      release-only repo) is open question 4.
+      GitHub release of this repository (D39: MIT, self-signed ZXP for
+      the beta, unsigned Windows installer).
 - [ ] macOS: Mac paths accepted wherever a Windows path is today (reference
       images, imports, `.ffx` presets, preset and render folders), the Mac CEP
       folder, and a macOS CI job for build and unit tests. Effect catalog:
@@ -648,10 +648,7 @@ that includes the measurement tool), park, or drop.
 2. Which owner scripts become owner actions after the first three (Stage 12
    proposes Path+, Bounds+)?
 3. Which 10–20 SaaS moves should be captured as the first templates? (Stage 13)
-4. Distribution (Stage 19): keep `motion-mcp` public, or make it private and
-   publish releases from a public release-only repository? The repository
-   has no LICENSE file yet (all rights reserved): choose one (for example
-   MIT) or stay closed. Other AE MCP servers are MIT and free.
+4. Answered 2026-12-15 (D39): releases from this repository, MIT.
 5. Wording of a stopped plan chip in the panel ("outcome unknown" or keep
    "Stopped.")?
 6. The effect catalog was captured in AE 2027 (`scripts/capture-effects.mjs`
