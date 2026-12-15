@@ -6,7 +6,7 @@ import { join, resolve } from "node:path";
 import { test, type TestContext } from "node:test";
 
 const windowsOnly = { skip: process.platform !== "win32" };
-const helper = resolve(".agents/skills/ae-bridge-verification/scripts/panel-window.ps1");
+const helper = resolve("scripts/panel-window.ps1");
 async function fixture(t: TestContext) {
   const root = await mkdtemp(join(tmpdir(), "motion-mcp-window-guard-"));
   t.after(() => rm(root, { recursive: true, force: true }));

@@ -33,3 +33,15 @@ ehthumbs.db
 
 # Claude Code local settings
 .claude/settings.local.json
+
+# Private working notes (kristofisbad/motion-mcp-private, cloned here and
+# linked into place by .private/link.sh)
+.private/
+/PLAN.md
+/AGENTS.md
+/CLAUDE.md
+/GEMINI.md
+/.agents/skills/ae-motion-contracts
+/.agents/skills/ae-bridge-verification
+/.claude/skills/ae-motion-contracts
+/.claude/skills/ae-bridge-verification
