@@ -1701,6 +1701,10 @@ export function planOperations(
     };
   });
 }
+const REVISION_PATTERN = /^r1-[A-Za-z0-9_-]{1,240}$/;
+function validRevision(value: unknown): value is string {
+  return typeof value === "string" && REVISION_PATTERN.test(value);
+}
 // Names the first wrong header field so the AI fixes it in one retry.
 function headerProblem(value: unknown): string {
   if (!record(value)) return "the plan must be an object";
@@ -1718,6 +1722,8 @@ function headerProblem(value: unknown): string {
     )
   )
     return "target must be {compId, expectRevision} or {project: true, expectRevision}";
+  if (!validRevision(value.target.expectRevision))
+    return "target.expectRevision must be the revision string from ae_status, ae_list_comps or ae_list_items (project plans) or ae_inspect_comp (comp plans); never a number or a guess";
   if (!text(value.intent, PLAN_LIMITS.intentLength))
     return "intent must be text of 1-" + PLAN_LIMITS.intentLength + " characters";
   if (!Array.isArray(value.operations)) return "operations must be a list";
@@ -1746,6 +1752,7 @@ export function planProblem(
       exact(value.target, ["compId", "expectRevision"]) ||
       (exact(value.target, ["project", "expectRevision"]) && value.target.project === true)
     ) ||
+    !validRevision(value.target.expectRevision) ||
     !text(value.intent, PLAN_LIMITS.intentLength) ||
     !Array.isArray(value.assumptions) ||
     value.assumptions.length > PLAN_LIMITS.assumptions ||
@@ -1850,6 +1857,17 @@ export function planProblem(
       replaceSource: ["layer", "item"],
       replaceFootage: ["item", "file"]
     };
+    if (
+      own(fields, op.op) &&
+      "project" in value.target &&
+      !(BATCH_CONTRACT.projectOperations as readonly string[]).includes(op.op)
+    )
+      return issue(
+        "VALIDATION_FAILED",
+        op.op +
+          " needs a comp-targeted plan: apply createComp in a project plan first, then target {compId, expectRevision} with the new comp's id and its revision from createdCompRevisions.",
+        index
+      );
     if (op.op === "createShape") {
       if (typeof op.shape !== "string" || !own(BATCH_CONTRACT.shapeFields, op.shape))
         return issue("UNSUPPORTED", "Unsupported shape geometry.", index);
@@ -2519,8 +2537,6 @@ export function planProblem(
     }
     if (op.op === "align" || op.op === "distribute") {
       const name = op.op;
-      if (record(value.target) && "project" in value.target)
-        return issue("VALIDATION_FAILED", "Project plans may contain only createComp.", index);
       const layout = BATCH_CONTRACT.layout;
       const targets = op.layers;
       if (
@@ -2605,8 +2621,6 @@ export function planProblem(
         );
     }
     if (op.op === "ownerAction") {
-      if (record(value.target) && "project" in value.target)
-        return issue("VALIDATION_FAILED", "Project plans may contain only createComp.", index);
       if (
         !Array.isArray(op.targets) ||
         op.targets.length === 0 ||
@@ -2645,8 +2659,6 @@ export function planProblem(
       if (paramIssue) return paramIssue;
     }
     if (op.op === "stagger") {
-      if (record(value.target) && "project" in value.target)
-        return issue("VALIDATION_FAILED", "Project plans may contain only createComp.", index);
       if (
         !Array.isArray(op.layers) ||
         op.layers.length < 2 ||
@@ -2680,8 +2692,6 @@ export function planProblem(
             "precompose moveAttributes: false accepts exactly one layer; AE refuses it for more.",
             index
           );
-        if (record(value.target) && "project" in value.target)
-          return issue("VALIDATION_FAILED", "Project plans may contain only createComp.", index);
       }
     }
     if (op.op === "setTimeRemap") {
@@ -2743,8 +2753,6 @@ export function planProblem(
     }
     if (op.op === "sequenceLayers") {
       const overlapBound = BATCH_CONTRACT.timeOps.sequenceOverlapBound;
-      if (record(value.target) && "project" in value.target)
-        return issue("VALIDATION_FAILED", "Project plans may contain only createComp.", index);
       if (
         !Array.isArray(op.layers) ||
         op.layers.length < 2 ||

@@ -48,7 +48,11 @@ import { EFFECT_CATALOG } from "@motion-mcp/contracts/effects";
 import { MotionAgentError } from "./errors";
 import { expandPlan } from "./plan-expander";
 import { resolvePlanEffects } from "./plan-effects";
-import { describeRevisionMismatch } from "./stale-state";
+import {
+  describeRevisionMismatch,
+  isProjectRevisionForComp,
+  PROJECT_REVISION_FOR_COMP_MESSAGE
+} from "./stale-state";
 import { expressionsEnabled } from "./settings";
 
 export const EXPRESSIONS_OFF_HINT =
@@ -56,6 +60,50 @@ export const EXPRESSIONS_OFF_HINT =
 
 export function layerIdentity(target: LayerTarget): string {
   return "id" in target ? "id:" + target.id : "ref:" + target.ref;
+}
+
+function normalizeFontName(name: string): string {
+  const stripped = name
+    .trim()
+    .replace(/(?:PS|MT)+(?=[-\s]|$)/gi, "")
+    .replace(/[\s-]+/g, "")
+    .toLowerCase();
+  return stripped.length > 0 ? stripped : name.replace(/[\s-]+/g, "").toLowerCase();
+}
+
+const REGULAR_FONT_SUFFIXES = new Set(["", "regular", "roman", "book", "normal"]);
+
+export function suggestInstalledFonts(
+  requested: string,
+  installed: readonly string[],
+  limit = 5
+): string[] {
+  const query = normalizeFontName(requested);
+  if (query.length === 0) return [];
+  const seen = new Set<string>();
+  const matches: { name: string; tier: number; normLen: number }[] = [];
+  for (const name of installed) {
+    if (seen.has(name)) continue;
+    const norm = normalizeFontName(name);
+    if (!norm.includes(query)) continue;
+    seen.add(name);
+    let tier = 3;
+    if (norm === query) tier = 0;
+    else if (norm.startsWith(query)) {
+      const rest = norm.slice(query.length);
+      tier = REGULAR_FONT_SUFFIXES.has(rest) ? 1 : 2;
+    }
+    matches.push({ name, tier, normLen: norm.length });
+  }
+  matches.sort((a, b) => a.tier - b.tier || a.normLen - b.normLen || a.name.localeCompare(b.name));
+  return matches.slice(0, limit).map((entry) => entry.name);
+}
+
+function missingFontHint(requested: string, installed: readonly string[]): string | undefined {
+  const matches = suggestInstalledFonts(requested, installed);
+  return matches.length > 0
+    ? "Installed matches: " + matches.join(", ") + ". Use one exactly."
+    : undefined;
 }
 // Every key of a dash set's keyed slots (D20), for frame bounds.
 function dashKeys(dashes: StrokeDashes): BatchTrimKey[] {
@@ -525,6 +573,16 @@ export function validatePlan(
   if (!("compId" in typed.target) || typed.target.compId !== context.comp.id)
     return agentError("COMP_NOT_FOUND", "The plan targets a different comp than the inspection.");
   if (typed.target.expectRevision !== context.revision) {
+    if (isProjectRevisionForComp(typed.target.expectRevision, context.revision)) {
+      return agentError("STALE_STATE", PROJECT_REVISION_FOR_COMP_MESSAGE, {
+        hint:
+          "Nothing was changed. Use data.createdCompRevisions[" +
+          context.comp.id +
+          "] from the createComp result or call ae_inspect_comp for comp " +
+          context.comp.id +
+          " and resubmit with its revision."
+      });
+    }
     const diff = describeRevisionMismatch(typed.target.expectRevision, context.revision);
     return agentError(
       "STALE_STATE",
@@ -910,7 +968,11 @@ export function validatePlan(
         if (++layerCount > LIMITS.inspectLayers)
           reject("LIMIT_EXCEEDED", "Created layers would exceed the comp inspection limit.");
         if (op.op === "createText" && !context.fonts.includes(op.style.font))
-          reject("FONT_MISSING", "The exact PostScript font is not installed.");
+          reject(
+            "FONT_MISSING",
+            "The exact PostScript font is not installed.",
+            missingFontHint(op.style.font, context.fonts)
+          );
         const center: [number, number] = [context.comp.width / 2, context.comp.height / 2];
         if (op.op === "placeComp") {
           if (op.comp === context.comp.id)
@@ -1448,7 +1510,11 @@ export function validatePlan(
       if (op.op === "fitFont") {
         time(op.frame ?? 0);
         if (!context.fonts.includes(op.font))
-          reject("FONT_MISSING", "Requested PostScript font is not installed.");
+          reject(
+            "FONT_MISSING",
+            "Requested PostScript font is not installed.",
+            missingFontHint(op.font, context.fonts)
+          );
         if (op.respace === true && op.layers.length < 2)
           reject("INVALID_VALUE", "fitFont with respace: true requires at least 2 layers.");
         for (const target of op.layers) {
@@ -2089,7 +2155,11 @@ export function validatePlan(
           reject("INVALID_VALUE", "Source Text has an unexpected value type.");
         if (op.op === "setText") source.value = op.text;
         else if (op.style.font !== undefined && !context.fonts.includes(op.style.font))
-          reject("FONT_MISSING", "The exact PostScript font is not installed.");
+          reject(
+            "FONT_MISSING",
+            "The exact PostScript font is not installed.",
+            missingFontHint(op.style.font, context.fonts)
+          );
         continue;
       }
       if (op.op === "setExpression") {
@@ -2351,7 +2421,11 @@ export function validatePlan(
         if (source.keys.length > 0)
           reject("INVALID_VALUE", "Static range style edits refuse keyed Source Text.");
         if (op.style.font !== undefined && !context.fonts.includes(op.style.font))
-          reject("FONT_MISSING", "The exact PostScript font is not installed.");
+          reject(
+            "FONT_MISSING",
+            "The exact PostScript font is not installed.",
+            missingFontHint(op.style.font, context.fonts)
+          );
         continue;
       }
       // Stage 17 item 4 (D27): layer-level transform control.

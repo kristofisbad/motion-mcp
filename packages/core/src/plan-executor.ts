@@ -23,7 +23,11 @@ import {
 import { compilePlan } from "./plan-compiler";
 import { writeGeneratedPresets, type PresetIo } from "./colorama-preset";
 import { MotionAgentError } from "./errors";
-import { describeRevisionMismatch } from "./stale-state";
+import {
+  describeRevisionMismatch,
+  isProjectRevisionForComp,
+  PROJECT_REVISION_FOR_COMP_MESSAGE
+} from "./stale-state";
 import { checkFrames, checkTargets, opacityKeys, structuralWarnings } from "./checks";
 
 export interface PlanHost {
@@ -554,6 +558,11 @@ export async function applyPlan(
       compiled.hostSessionId
     );
     if (current.result.revision !== compiled.batch.expectRevision) {
+      if (
+        compId !== null &&
+        isProjectRevisionForComp(compiled.batch.expectRevision, current.result.revision)
+      )
+        fail("STALE_STATE", PROJECT_REVISION_FOR_COMP_MESSAGE);
       const diff = describeRevisionMismatch(compiled.batch.expectRevision, current.result.revision);
       fail(
         "STALE_STATE",
@@ -1239,13 +1248,36 @@ export async function applyPlan(
         checks.push("Check: structural check unavailable; render frames to verify.");
       }
     }
+    let resultData: JsonValue = result.data;
+    if (
+      result.status === "ok" &&
+      compId === null &&
+      isRecord(result.data) &&
+      isRecord(result.data.createdCompRefs)
+    ) {
+      const createdIds = Object.values(result.data.createdCompRefs)
+        .filter((id): id is number => typeof id === "number" && Number.isSafeInteger(id) && id > 0)
+        .slice(0, 8);
+      if (createdIds.length > 0) {
+        const createdCompRevisions: Record<string, string> = {};
+        for (const id of createdIds) {
+          try {
+            const inspected = await capturePlanContext(host, id);
+            createdCompRevisions[String(id)] = inspected.revision;
+          } catch {
+            checks.push("Call ae_inspect_comp for comp " + id + " before planning in it.");
+          }
+        }
+        resultData = { ...result.data, createdCompRevisions };
+      }
+    }
     return {
       ...result,
       tool: base.tool,
       hostSessionId: reply.hostSessionId,
       status: result.error?.partialChanges ? "partial" : result.status,
       durationMs: Date.now() - started,
-      data: result.data,
+      data: resultData,
       warnings: [...result.warnings, ...compiled.assumptions, ...checks]
     };
   } catch (error) {

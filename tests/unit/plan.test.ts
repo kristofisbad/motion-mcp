@@ -862,3 +862,136 @@ test("a wrong plan header names the field to fix", () => {
     /target must be/
   );
 });
+
+test("target.expectRevision refuses non-string or malformed values before the host", () => {
+  const base = {
+    schemaVersion: 1,
+    intent: "Create comp",
+    assumptions: [],
+    operations: [
+      { op: "createComp", ref: "main", size: [1920, 1080], frameRate: 24, durationFrames: 120 }
+    ]
+  };
+  for (const target of [
+    { project: true, expectRevision: 0 },
+    { project: true, expectRevision: "not-a-revision" },
+    { compId: 12, expectRevision: 42 },
+    { compId: 12, expectRevision: "" }
+  ]) {
+    const issue = planProblem({ ...base, target });
+    assert.equal(issue?.code, "VALIDATION_FAILED");
+    assert.match(
+      issue?.message ?? "",
+      /target\.expectRevision must be the revision string from ae_status, ae_list_comps or ae_list_items \(project plans\) or ae_inspect_comp \(comp plans\); never a number or a guess\./
+    );
+  }
+});
+
+test("project plan refuses comp-only operations with index and fix message", () => {
+  const issue = planProblem({
+    schemaVersion: 1,
+    target: { project: true, expectRevision: "r1-abc_123_1_500_2_p_hash1" },
+    intent: "Create comp and text",
+    assumptions: [],
+    operations: [
+      { op: "createComp", ref: "main", size: [2048, 1080], frameRate: 24, durationFrames: 120 },
+      {
+        op: "createText",
+        ref: "title",
+        text: "Hello",
+        style: { font: "ArialMT", size: 72, fill: "#FFFFFF" },
+        position: [1024, 540]
+      },
+      {
+        op: "setKeyframes",
+        layer: { ref: "title" },
+        property: "position",
+        keys: [
+          { frame: 0, value: [1024, 640], ease: "easeOut" },
+          { frame: 24, value: [1024, 540], ease: "easeIn" }
+        ]
+      }
+    ]
+  });
+  assert.equal(issue?.code, "VALIDATION_FAILED");
+  assert.equal(issue?.operationIndex, 1);
+  assert.equal(
+    issue?.message,
+    "createText needs a comp-targeted plan: apply createComp in a project plan first, then target {compId, expectRevision} with the new comp's id and its revision from createdCompRevisions."
+  );
+});
+
+test("FONT_MISSING suggests up to 5 matching installed PostScript fonts without auto-substituting", () => {
+  const context = planContext();
+  context.fonts = [
+    "Arial-Black",
+    "Arial-BoldItalicMT",
+    "Arial-BoldMT",
+    "Arial-ItalicMT",
+    "ArialMT",
+    "ArialNarrow",
+    "HelveticaNeue-Bold",
+    "HelveticaNeue-Regular"
+  ];
+  const createIssue = validatePlan(
+    editPlan(context, [
+      {
+        op: "createText",
+        ref: "t",
+        text: "Hi",
+        style: { font: "Arial", size: 60, fill: "#FFFFFF" },
+        position: [960, 540]
+      }
+    ]),
+    context
+  );
+  assert.equal(createIssue?.code, "FONT_MISSING");
+  assert.equal(
+    createIssue?.hint,
+    "Installed matches: ArialMT, Arial-BoldMT, Arial-Black, Arial-ItalicMT, ArialNarrow. Use one exactly."
+  );
+
+  const regularFirst = validatePlan(
+    editPlan(context, [
+      {
+        op: "setTextStyle",
+        layer: { id: context.layers[0]!.id },
+        style: { font: "Helvetica Neue" }
+      }
+    ]),
+    context
+  );
+  assert.equal(regularFirst?.code, "FONT_MISSING");
+  assert.equal(
+    regularFirst?.hint,
+    "Installed matches: HelveticaNeue-Regular, HelveticaNeue-Bold. Use one exactly."
+  );
+
+  const fitIssue = validatePlan(
+    editPlan(context, [
+      {
+        op: "fitFont",
+        layers: [{ id: context.layers[0]!.id }],
+        font: "Arial"
+      }
+    ]),
+    context
+  );
+  assert.equal(fitIssue?.code, "FONT_MISSING");
+  assert.match(fitIssue?.hint ?? "", /^Installed matches: ArialMT,/);
+
+  const noMatch = validatePlan(
+    editPlan(context, [
+      {
+        op: "createText",
+        ref: "t2",
+        text: "Hi",
+        style: { font: "NoSuchFont", size: 60, fill: "#FFFFFF" },
+        position: [960, 540]
+      }
+    ]),
+    context
+  );
+  assert.equal(noMatch?.code, "FONT_MISSING");
+  assert.equal(noMatch?.hint, "Inspect AE before trying again.");
+});

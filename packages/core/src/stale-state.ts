@@ -22,6 +22,23 @@ export function parseRevision(revision: string): RevisionParts | null {
   };
 }
 
+export const PROJECT_REVISION_FOR_COMP_MESSAGE =
+  "That is the project revision; comp plans need the comp's revision from createdCompRevisions or ae_inspect_comp.";
+
+export function isProjectRevision(revision: string): boolean {
+  const parsed = parseRevision(revision);
+  if (parsed) return parsed.target === "p";
+  return /^r1-[A-Za-z0-9_-]+_p$/.test(revision);
+}
+
+export function isProjectRevisionForComp(expected: string, actual: string | undefined): boolean {
+  if (actual === undefined) return false;
+  const exp = parseRevision(expected);
+  const act = parseRevision(actual);
+  if (exp && act) return exp.target === "p" && act.target !== "p";
+  return isProjectRevision(expected) && !isProjectRevision(actual);
+}
+
 export function describeRevisionMismatch(
   expected: string,
   actual: string | undefined

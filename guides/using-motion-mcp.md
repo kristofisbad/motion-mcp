@@ -59,8 +59,9 @@ items, keyable).
   one question unless the request states them or says to match an existing
   comp; never pick defaults.
 - New comps: target `{"project": true, "expectRevision": projectRevision}`
-  with `createComp` operations (project plans also take the copy ops below), then inspect the new comp and build in
-  it with a second plan.
+  with `createComp` operations (project plans also take the copy ops below),
+  then build in the new comp with a second plan using its id and revision from
+  `data.createdCompRevisions` (or `ae_inspect_comp`).
 - Existing layers: `{"id": 431}` from the inspection. Layers created earlier in
   the same plan: `{"ref": "title"}`. Never guess ids or use names as identity.
 
@@ -85,8 +86,11 @@ items, keyable).
 
 ## Recipes
 
-- Create centered text: `createText` with `position` at the comp center and
-  a font from `ae_list_fonts`.
+- Create centered text: `createText` with `style.justify: "center"` and a font
+  from `ae_list_fonts`, then `centerAnchor` on `{"ref": "..."}` in the same
+  plan, then `setProperty` on `position` to `[width / 2, height / 2]` (for a
+  slide-in or slide-up animation, use `setKeyframes` on `position` after
+  `centerAnchor` with `[width / 2, height / 2]` as the final key).
 - Find a comp: `ae_list_comps` with a `query` from the user's words; `usedIn: 0`
   marks top-level comps, `active` the open one.
 - Change keyed values but keep the user's easing: read each key's `planEase`

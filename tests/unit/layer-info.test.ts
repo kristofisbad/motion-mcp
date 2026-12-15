@@ -289,3 +289,43 @@ test("STALE_STATE diagnostics name the changed revision part", async () => {
   assert.equal(err?.code, "STALE_STATE");
   assert.match(err?.message ?? "", /native project revision/);
 });
+
+test("STALE_STATE tells the model when a comp plan carries a project revision", async () => {
+  const ae = new FakeAe();
+  const layer = ae.addLayer("shape");
+  const ctx = await capturePlanContext(ae, 12);
+  ctx.revision = "r1-abc_123_1_501_2_12_hash1";
+  const err = validatePlan(
+    {
+      schemaVersion: 1,
+      target: { compId: 12, expectRevision: "r1-abc_123_1_501_2_p_hash0" },
+      intent: "Comp plan with project revision",
+      assumptions: [],
+      operations: [{ op: "rename", layer: { id: layer.id }, name: "X" }]
+    },
+    ctx
+  );
+  assert.equal(err?.code, "STALE_STATE");
+  assert.equal(
+    err?.message,
+    "That is the project revision; comp plans need the comp's revision from createdCompRevisions or ae_inspect_comp."
+  );
+
+  // Also works with FakeAe's short project revision format.
+  const liveCtx = await capturePlanContext(ae, 12);
+  const fakeErr = validatePlan(
+    {
+      schemaVersion: 1,
+      target: { compId: 12, expectRevision: ae.revision("p") },
+      intent: "Comp plan with fake project revision",
+      assumptions: [],
+      operations: [{ op: "rename", layer: { id: layer.id }, name: "Y" }]
+    },
+    liveCtx
+  );
+  assert.equal(fakeErr?.code, "STALE_STATE");
+  assert.equal(
+    fakeErr?.message,
+    "That is the project revision; comp plans need the comp's revision from createdCompRevisions or ae_inspect_comp."
+  );
+});
