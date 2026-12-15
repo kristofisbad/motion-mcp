@@ -519,7 +519,7 @@ export const TOOLS = [
         plan: {
           type: "object",
           properties: {
-            schemaVersion: { const: 1 },
+            schemaVersion: { type: "integer", const: 1 },
             target: { type: "object" },
             intent: { type: "string" },
             assumptions: { type: "array", items: { type: "string" } },
@@ -549,7 +549,7 @@ export const TOOLS = [
         scene: {
           type: "object",
           properties: {
-            schemaVersion: { const: 1 },
+            schemaVersion: { type: "integer", const: 1 },
             comp: { type: "object" },
             elements: { type: "array", items: { type: "object" } },
             animations: { type: "array", items: { type: "object" } }

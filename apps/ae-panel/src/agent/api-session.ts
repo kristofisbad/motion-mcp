@@ -83,6 +83,36 @@ export const DEFAULT_API_MODEL = "claude-opus-5-5";
 export const MAX_TOKENS = 32000;
 // Tool rounds per request: a runaway loop stops instead of spending the key.
 export const MAX_ROUNDS = 40;
+// The same tool error this many times in one request means the model is
+// stuck: stop instead of spending the rest of MAX_ROUNDS on it.
+export const MAX_SAME_ERROR = 3;
+export const SAME_ERROR_STOP =
+  "Stopped: the model sent the same failing request " +
+  MAX_SAME_ERROR +
+  " times. Nothing more was changed. Try again, rephrase the request or pick a stronger model.";
+// Tool name + error code + message, without per-call ids, or null when the
+// result is not an error.
+export function toolErrorSignature(name: string, result: ToolResult): string | null {
+  const blocks = Array.isArray(result.content) ? result.content : [];
+  const text =
+    typeof result.content === "string"
+      ? result.content
+      : blocks
+          .map((block) =>
+            (block as { type?: string; text?: unknown }).type === "text"
+              ? String((block as { text?: unknown }).text)
+              : ""
+          )
+          .join("\n");
+  try {
+    const body = JSON.parse(text) as { error?: { code?: unknown; message?: unknown } | null };
+    if (body && typeof body === "object" && body.error && typeof body.error === "object")
+      return name + "|" + String(body.error.code) + "|" + String(body.error.message).slice(0, 300);
+  } catch {
+    // Plain text result.
+  }
+  return result.is_error === true ? name + "|" + text.slice(0, 300) : null;
+}
 export const SESSION_TTL_MS = 14 * 24 * 3600 * 1000;
 export const SESSION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 export const STOPPED =
@@ -263,6 +293,7 @@ export function createApiSession(options: ApiSessionOptions): ApiSession {
       try {
         messages.push({ role: "user", content: [{ type: "text", text }] });
         save();
+        const errorCounts = new Map<string, number>();
         for (let round = 0; round < MAX_ROUNDS; round++) {
           if (signal?.aborted) {
             save();
@@ -370,6 +401,16 @@ export function createApiSession(options: ApiSessionOptions): ApiSession {
             session_id: id,
             message: { role: "user", content: results }
           });
+          let stuck = false;
+          results.forEach((result, index) => {
+            const call = calls[index];
+            const signature = call ? toolErrorSignature(call.name, result) : null;
+            if (signature === null) return;
+            const count = (errorCounts.get(signature) ?? 0) + 1;
+            errorCounts.set(signature, count);
+            if (count >= MAX_SAME_ERROR) stuck = true;
+          });
+          if (stuck) return finish(SAME_ERROR_STOP);
         }
         return finish("Stopped after " + MAX_ROUNDS + " tool calls in one request.");
       } catch (error) {

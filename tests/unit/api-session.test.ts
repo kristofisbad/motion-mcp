@@ -7,6 +7,8 @@ import { createAnthropicApi, type MessagesApi } from "../../apps/ae-panel/src/ag
 import {
   DEFAULT_API_MODEL,
   MAX_ROUNDS,
+  MAX_SAME_ERROR,
+  SAME_ERROR_STOP,
   createApiSession,
   describeError,
   pruneSessions,
@@ -357,6 +359,42 @@ test("the round cap ends a runaway tool loop with an error result", async () => 
   const r = result(s.lines);
   assert.equal(r.is_error, true);
   assert.match(r.result, new RegExp("Stopped after " + MAX_ROUNDS));
+});
+
+test("the same tool error repeated in one request stops the turn early", async () => {
+  // A weak model kept resending "schemaVersion": "1" 37 times (Checkpoint 19).
+  const replies = Array.from({ length: 10 }, (_, i) => toolUse("t" + i));
+  let n = 0;
+  const s = setup(replies, {}, async () => ({
+    content: [
+      {
+        type: "text",
+        text: JSON.stringify({
+          status: "error",
+          requestId: "req-" + n++,
+          error: { code: "VALIDATION_FAILED", message: "schemaVersion must be the number 1" }
+        })
+      }
+    ],
+    isError: true
+  }));
+  await s.session.send("loop");
+  assert.equal(s.calls.length, MAX_SAME_ERROR);
+  const r = result(s.lines);
+  assert.equal(r.is_error, true);
+  assert.equal(r.result, SAME_ERROR_STOP);
+});
+
+test("different tool errors and successes do not trip the repeat stop", async () => {
+  const replies = [...Array.from({ length: 4 }, (_, i) => toolUse("t" + i)), text("done")];
+  let n = 0;
+  const s = setup(replies, {}, async () => ({
+    content: [{ type: "text", text: "failure " + n++ }],
+    isError: true
+  }));
+  await s.session.send("vary");
+  assert.equal(s.calls.length, 4);
+  assert.notEqual(result(s.lines).result, SAME_ERROR_STOP);
 });
 
 test("toResultContent and repairHistory handle edge cases", () => {

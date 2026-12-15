@@ -857,6 +857,11 @@ test("a wrong plan header names the field to fix", () => {
     operations: []
   };
   assert.match(planProblem(plan)!.message, /missing assumptions \(assumptions may be \[\]\)/);
+  // Mistral sent "1" as text 37 times when the message only said "must be 1".
+  assert.match(
+    planProblem({ ...plan, assumptions: [], schemaVersion: "1" })!.message,
+    /schemaVersion must be the number 1, not the text "1" \(write "schemaVersion": 1 without quotes\)/
+  );
   assert.match(
     planProblem({ ...plan, assumptions: [], target: { compId: 1 } })!.message,
     /target must be/

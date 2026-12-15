@@ -1713,7 +1713,12 @@ function headerProblem(value: unknown): string {
   if (missing.length > 0) return "missing " + missing.join(", ") + " (assumptions may be [])";
   const extra = Object.keys(value).filter((key) => !keys.includes(key));
   if (extra.length > 0) return "unknown field " + extra.join(", ");
-  if (value.schemaVersion !== 1) return "schemaVersion must be 1";
+  if (value.schemaVersion !== 1)
+    return typeof value.schemaVersion === "string"
+      ? 'schemaVersion must be the number 1, not the text "' +
+          value.schemaVersion.slice(0, 20) +
+          '" (write "schemaVersion": 1 without quotes)'
+      : "schemaVersion must be the number 1";
   if (
     !record(value.target) ||
     !(
@@ -4654,7 +4659,7 @@ const operationSchemas = [
 ];
 
 export const EDIT_PLAN_SCHEMA = objectSchema({
-  schemaVersion: { const: 1 },
+  schemaVersion: { type: "integer", const: 1 },
   target: {
     oneOf: [
       objectSchema({
@@ -4662,7 +4667,7 @@ export const EDIT_PLAN_SCHEMA = objectSchema({
         expectRevision: { type: "string", pattern: "^r1-[A-Za-z0-9_-]{1,240}$" }
       }),
       objectSchema({
-        project: { const: true },
+        project: { type: "boolean", const: true },
         expectRevision: { type: "string", pattern: "^r1-[A-Za-z0-9_-]{1,240}$" }
       })
     ]
