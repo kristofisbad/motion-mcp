@@ -1510,7 +1510,8 @@ export function startChat(
       showingKeyCard = true;
       el.start.replaceChildren();
       const card = make("div", "start-card");
-      card.appendChild(make("h1", "", "Add an API key"));
+      const title = make("h1", "", "Add an API key");
+      card.appendChild(title);
       const wrap = make("div");
       card.appendChild(wrap);
       el.start.appendChild(card);
@@ -1519,17 +1520,16 @@ export function startChat(
         initialUrl: "",
         hasSavedKey: false,
         canRemove: false,
-        onOpenProviders: (current, onPick) =>
-          openMenu(
-            el["settings-button"],
-            el.popup,
-            (panel) =>
-              openProvidersPage(panel, current, (chosen) => {
-                closeMenu();
-                onPick(chosen);
-              }),
-            false
-          ),
+        // The list replaces the form inside the card, as on the settings
+        // key page, instead of the composer menu covering the form.
+        onOpenProviders: (current, onPick) => {
+          const list = make("div", "provider-list");
+          openProvidersPage(list, current, (chosen) => {
+            card.replaceChildren(title, wrap);
+            onPick(chosen);
+          });
+          card.replaceChildren(title, list);
+        },
         onSaved: () => syncStartScreen()
       });
       (el.send as HTMLButtonElement).disabled = true;

@@ -323,6 +323,11 @@ textarea:disabled {
 .start-card h1 {
   margin-bottom: 10px;
 }
+.provider-list {
+  display: flex;
+  flex-direction: column;
+  padding-left: 6px;
+}
 .cmd-name {
   font-family: Consolas, monospace;
   color: var(--accent-text);

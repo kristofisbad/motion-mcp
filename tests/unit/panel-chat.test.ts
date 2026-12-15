@@ -1448,6 +1448,18 @@ test("key form saves atomically, handles errors without leaking key, removes via
   assert.equal(card.className, "start-card");
   assert.equal(card.children[0]!.textContent, "Add an API key");
 
+  // The provider list opens in place of the form inside the card, never in the
+  // composer menu over it; picking a provider brings the form back.
+  const firstWrap = card.children[1]!;
+  firstWrap.children[0]!.click();
+  assert.equal(elements.popup!.hidden, true);
+  assert.match(card.children[1]!.className, /provider-list/);
+  const mistralRow = card.children[1]!.children.find((c) => /Mistral/.test(c.textContent));
+  assert.ok(mistralRow);
+  mistralRow!.click();
+  assert.equal(card.children[1], firstWrap);
+  assert.match(firstWrap.children[0]!.textContent, /Mistral/);
+
   // Type key and click Save -> fails verification, keeps form open, never leaks key.
   const formWrap = card.children[1]!;
   const keyInput = formWrap.children[1]!;

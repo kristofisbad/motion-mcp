@@ -242,7 +242,15 @@ test("panel forwards the actual fixed host call and reports last task", async ()
     assert.equal(html.match(/<textarea/g)?.length, 1);
     assert.equal(html.match(/<button/g)?.length, 7);
     assert.match(html, /img-src data:/);
-    assert.match(html, /connect-src 'none'/);
+    // The in-panel API-key agent fetches the provider from the page: HTTPS
+    // anywhere, plain http only to a local model server (normalizeBaseUrl).
+    const connect = /connect-src ([^;]*);/.exec(html)?.[1]?.split(/\s+/) ?? [];
+    assert.deepEqual(connect, [
+      "https:",
+      "http://127.0.0.1:*",
+      "http://localhost:*",
+      "http://[::1]:*"
+    ]);
   } finally {
     f.dispose();
   }
