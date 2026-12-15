@@ -2,7 +2,7 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { WebSocket } from "ws";
 import { BRIDGE_PORT, MCP_HTTP_PORT, isId, isRecord, isToken, LIMITS } from "@motion-mcp/contracts";
 import {
@@ -38,8 +38,55 @@ let ownedHttpToken: string | undefined;
 let ownedHttpClient: AeBridgeClient | undefined;
 let startingHttp: Promise<McpHttpStartup> | undefined;
 
-export function readPairing(extensionPath: string): Pairing {
-  const raw: unknown = JSON.parse(readFileSync(join(extensionPath, "pairing.json"), "utf8"));
+// The development installer writes pairing.json into the extension folder,
+// and that file wins. A released panel ships without one: its token lives in
+// the per-user data folder (Stage 19 packaging), created once on first start
+// (exclusive create, owner-only mode) and kept across panel updates.
+export function readPairing(
+  extensionPath: string,
+  userPairingFile: string = userPaths().pairingFile
+): Pairing {
+  try {
+    return parsePairing(readFileSync(join(extensionPath, "pairing.json"), "utf8"));
+  } catch (error) {
+    if (!isMissing(error)) throw error;
+  }
+  try {
+    return parsePairing(readFileSync(userPairingFile, "utf8"), userPairingFile);
+  } catch (error) {
+    if (!isMissing(error)) throw error;
+  }
+  const created: Pairing = {
+    schemaVersion: 1,
+    port: BRIDGE_PORT,
+    token: randomBytes(32).toString("hex")
+  };
+  mkdirSync(dirname(userPairingFile), { recursive: true });
+  try {
+    writeFileSync(userPairingFile, JSON.stringify(created) + "\n", { flag: "wx", mode: 0o600 });
+  } catch (error) {
+    // Another panel instance created it first: use that one.
+    if ((error as NodeJS.ErrnoException).code === "EEXIST")
+      return parsePairing(readFileSync(userPairingFile, "utf8"), userPairingFile);
+    throw error;
+  }
+  return created;
+}
+function isMissing(error: unknown): boolean {
+  return (error as NodeJS.ErrnoException | undefined)?.code === "ENOENT";
+}
+// userFile: the per-user pairing file, which a reinstall does not replace.
+function parsePairing(text: string, userFile?: string): Pairing {
+  const message =
+    userFile === undefined
+      ? "The panel is not paired. Reinstall the panel."
+      : "The pairing file " + userFile + " is damaged. Delete it and reopen the panel.";
+  let raw: unknown;
+  try {
+    raw = JSON.parse(text);
+  } catch {
+    throw new Error(message);
+  }
   if (
     !isRecord(raw) ||
     raw.schemaVersion !== 1 ||
@@ -47,7 +94,7 @@ export function readPairing(extensionPath: string): Pairing {
     !isToken(raw.token) ||
     Object.keys(raw).length !== 3
   )
-    throw new Error("The panel is not paired. Reinstall the panel.");
+    throw new Error(message);
   return { schemaVersion: 1, port: raw.port, token: raw.token };
 }
 export function instanceId(): string {

@@ -33,6 +33,7 @@ test("userPaths uses the folder's own separator and includes settingsFile and in
     dir: "C:\\d\\ae-motion-agent",
     keyFile: "C:\\d\\ae-motion-agent\\api-key.json",
     settingsFile: "C:\\d\\ae-motion-agent\\settings.json",
+    pairingFile: "C:\\d\\ae-motion-agent\\pairing.json",
     instructionsFile: "C:\\d\\ae-motion-agent\\instructions.txt",
     modelCapsFile: "C:\\d\\ae-motion-agent\\model-caps.json",
     claudeWorkdir: "C:\\d\\ae-motion-agent\\claude-workdir",
