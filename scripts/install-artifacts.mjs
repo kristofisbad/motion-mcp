@@ -15,6 +15,7 @@ const files = [
   "jsx/host.jsx",
   "CSXS/manifest.xml"
 ];
+export const PANEL_FILES = files;
 // agent (optional): the panel chat runner's WSL paths, written as agent.json.
 export async function installPanel({
   source,

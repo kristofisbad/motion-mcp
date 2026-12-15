@@ -1,0 +1,7 @@
+#!/bin/sh
+set -eu
+
+TARGET="/Library/Application Support/Adobe/CEP/extensions/local.ae-motion-agent"
+if [ -e "$TARGET" ] || [ -L "$TARGET" ]; then
+  rm -rf "$TARGET"
+fi
