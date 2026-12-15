@@ -331,3 +331,45 @@ test("host setEffectKeys accepts custom eases on effect parameters", () => {
     ])
   );
 });
+
+test("host refuses Position edits after joining a natively separated Position in the same batch", () => {
+  const f = fixture();
+  const separated = f.apply([{ op: "setSeparateDimensions", layer, separate: true }]);
+  assert.equal(separated.status, "ok", separated.error?.message);
+  const before = f.call("inspectComp").revision;
+  const joinThenX = f.apply([
+    { op: "setSeparateDimensions", layer, separate: false },
+    { op: "setProperty", layer, path: positionX, value: 42 }
+  ]);
+  assert.equal(joinThenX.status, "error");
+  assert.equal(joinThenX.error?.code, "VALIDATION_FAILED", JSON.stringify(joinThenX.error));
+  assert.equal(joinThenX.error?.partialChanges, false);
+  assert.equal(f.call("inspectComp").revision, before);
+  // An expression on a separated child refuses the join too.
+  f.evaluate("user.transforms['ADBE Position_0'].expressionEnabled = true");
+  const exprJoin = f.apply([{ op: "setSeparateDimensions", layer, separate: false }]);
+  assert.equal(exprJoin.error?.code, "UNSUPPORTED", JSON.stringify(exprJoin.error));
+  assert.equal(exprJoin.error?.partialChanges, false);
+});
+
+test("host refuses align and duplicate Position edits after a same-batch separation", () => {
+  const f = fixture();
+  const before = f.call("inspectComp").revision;
+  for (const operations of [
+    [
+      { op: "setSeparateDimensions", layer, separate: true },
+      { op: "align", layers: [layer], to: "comp", x: "left", y: null, frame: 0 }
+    ],
+    [
+      { op: "setSeparateDimensions", layer, separate: true },
+      { op: "duplicate", layer, ref: "copy", name: "Copy" },
+      { op: "setProperty", layer: { ref: "copy" }, path: positionX, value: 42 }
+    ]
+  ]) {
+    const result = f.apply(operations);
+    assert.equal(result.status, "error", JSON.stringify(operations));
+    assert.equal(result.error?.code, "VALIDATION_FAILED", JSON.stringify(result.error));
+    assert.equal(result.error?.partialChanges, false);
+    assert.equal(f.call("inspectComp").revision, before);
+  }
+});

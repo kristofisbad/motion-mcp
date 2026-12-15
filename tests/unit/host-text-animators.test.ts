@@ -3,6 +3,7 @@ import { test } from "node:test";
 import { createContext, runInContext } from "node:vm";
 import {
   BATCH_CONTRACT,
+  batchProblem,
   validateHostResult,
   type BatchOperation,
   type HostBatch,
@@ -462,4 +463,140 @@ test("textAnimatorsSnapshot reads Index properties when Units is index and survi
     }
   ).layers[0]!.textAnimators.items[0]!.selectors[0]!;
   assert.deepEqual(selAfter.offset, { value: null, keyed: false, expressionEnabled: false });
+});
+
+test("keyed selector fields keep each key's ease (linear, hold, easeOut)", () => {
+  const f = fixture();
+  const result = f.apply([
+    structuredClone(create),
+    {
+      op: "addTextAnimator",
+      layer: { ref: "title" },
+      ref: "anim",
+      name: "Reveal",
+      properties: { opacity: 0 },
+      selector: {
+        offset: [
+          { frame: 0, value: 100, ease: "linear" },
+          { frame: 12, value: 50, ease: "hold" },
+          { frame: 24, value: 0, ease: "easeOut" }
+        ]
+      }
+    }
+  ]);
+  assert.equal(result.status, "ok", JSON.stringify(result));
+  const layerId = result.createdLayerIds[0]!;
+  const eases = JSON.parse(
+    f.evaluate<string>(`JSON.stringify((function () {
+      var layer = null, i, out = [];
+      for (i = 1; i <= comp.numLayers; i += 1) if (comp.layer(i).id === ${layerId}) layer = comp.layer(i);
+      var sel = layer.property(${JSON.stringify(A.textGroup)}).property(${JSON.stringify(A.parade)})
+        .property(1).property(${JSON.stringify(A.selectors)}).property(1);
+      var p = sel.property(${JSON.stringify(A.offset)});
+      for (i = 1; i <= p.numKeys; i += 1) out.push([p.keyInInterpolationType(i), p.keyOutInterpolationType(i)]);
+      return out;
+    })())`)
+  ) as string[][];
+  assert.deepEqual(eases, [
+    ["linear", "linear"],
+    ["hold", "hold"],
+    ["linear", "bezier"]
+  ]);
+});
+
+test("static text edits after same-batch setTextKeys refuse in preflight", () => {
+  const f = fixture();
+  const keys = {
+    op: "setTextKeys",
+    layer: { ref: "title" },
+    keys: [
+      { frame: 0, text: "ONE" },
+      { frame: 10, text: "TWO" }
+    ]
+  } as BatchOperation;
+  for (const later of [
+    { op: "setText", layer: { ref: "title" }, text: "Static" },
+    { op: "setTextStyle", layer: { ref: "title" }, style: { size: 40 } }
+  ] as BatchOperation[]) {
+    const before = f.revision();
+    const result = f.apply([structuredClone(create), keys, later]);
+    assert.equal(result.status, "error", JSON.stringify(result));
+    assert.equal(result.error!.code, "INVALID_VALUE");
+    assert.equal(result.error!.partialChanges, false, JSON.stringify(result.error));
+    assert.equal(f.revision(), before);
+  }
+});
+
+test("Node and ES3 both accept createText without the optional box", () => {
+  const f = fixture();
+  const pointText = structuredClone(create) as Record<string, unknown>;
+  delete pointText.box;
+  const operations = [pointText as unknown as BatchOperation];
+  assert.equal(batchProblem(f.batch(operations)), undefined);
+  const result = f.apply(operations);
+  assert.equal(result.status, "ok", JSON.stringify(result.error));
+});
+
+test("setTextAnimatorSelector refuses expression-driven keyed fields and non-Range selectors in preflight", () => {
+  const f = fixture();
+  const created = f.apply([
+    structuredClone(create),
+    {
+      op: "addTextAnimator",
+      layer: { ref: "title" },
+      ref: "anim",
+      name: "Reveal",
+      properties: { opacity: 0 },
+      selector: null
+    }
+  ]);
+  assert.equal(created.status, "ok", JSON.stringify(created.error));
+  const layerId = created.createdLayerIds[0]!;
+  const node = `(function () { var l = null, i; for (i = 1; i <= comp.numLayers; i += 1) if (comp.layer(i).id === ${layerId}) l = comp.layer(i); return l.animators.nodes[0].selectors[0]; })()`;
+  const keyed = {
+    op: "setTextAnimatorSelector",
+    layer: { id: layerId },
+    animator: { index: 1 },
+    selector: 1,
+    patch: {
+      start: [
+        { frame: 0, value: 0, ease: "linear" },
+        { frame: 10, value: 50, ease: "linear" }
+      ]
+    }
+  } as BatchOperation;
+  for (const setup of [
+    `${node}.percent.start.expressionEnabled = true;`,
+    `${node}.percent.start.expressionEnabled = false; ${node}.matchName = "ADBE Text Expressible Selector";`
+  ]) {
+    f.evaluate(setup);
+    const before = f.revision();
+    const result = f.apply([keyed]);
+    assert.equal(result.status, "error", JSON.stringify(result));
+    assert.equal(result.error!.code, "UNSUPPORTED", JSON.stringify(result.error));
+    assert.equal(result.error!.partialChanges, false);
+    assert.equal(f.revision(), before);
+  }
+});
+
+test("setTextKeys keeps the layer name when AE renames implicitly named text", () => {
+  const f = fixture();
+  const created = f.apply([structuredClone(create)]);
+  assert.equal(created.status, "ok", JSON.stringify(created.error));
+  const layerId = created.createdLayerIds[0]!;
+  const layer = `(function () { var l = null, i; for (i = 1; i <= comp.numLayers; i += 1) if (comp.layer(i).id === ${layerId}) l = comp.layer(i); return l; })()`;
+  // Model AE's auto-rename: writing Source Text renames the layer after it.
+  f.evaluate(`(function () {
+    var l = ${layer}, source = l.sourceText, write = source.setValueAtTime;
+    source.setValueAtTime = function (time, value) { write.call(source, time, value); l.name = value.text; };
+  })()`);
+  const result = f.apply([
+    {
+      op: "setTextKeys",
+      layer: { id: layerId },
+      keys: [{ frame: 0, text: "ONE" }]
+    } as BatchOperation
+  ]);
+  assert.equal(result.status, "ok", JSON.stringify(result.error));
+  assert.equal(f.evaluate(`${layer}.name`), "Title");
 });

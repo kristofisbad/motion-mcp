@@ -90,7 +90,11 @@ const ACCEPTED = [
   "1.5 + 2e3 + 0x1F + .5 + 1.e2",
   "(1).toFixed(2) + 1.5.toFixed(1)",
   "'h\u00e9llo' == 'x' ? 1 : 2",
-  "// comm\u00e9nt\nvalue"
+  "// comm\u00e9nt\nvalue",
+  '["one", "two"][0]',
+  '["a" + "b", "c"][idx]',
+  'items[effect("Radius")("Slider")]',
+  "this.position"
 ];
 const REFUSED: [string, RegExp][] = [
   ["system.callSystem('calc')", /system/],
@@ -131,6 +135,28 @@ const REFUSED: [string, RegExp][] = [
   ["1 // x\u2028 eval('1')", /ASCII/],
   ["1 // x\u2029 eval('1')", /ASCII/],
   ["value\u00a0+ 1", /ASCII/],
+  // C1: bracket-index and string-literal denylist bypasses.
+  ['this["sys"+"tem"]["callSystem"]("calc")', /this\[/],
+  ['[]["constructor"]["constructor"]("return 1")()', /constructor/],
+  ['this["ev"+"al"]("1")', /this\[/],
+  ["this[k]", /this\[/],
+  ["this /* comment */ [0]", /this\[/],
+  ["(this)[k]", /this\[/],
+  ["((0, this))[k]", /this\[/],
+  ['a["eval"]("1")', /String indexing/],
+  ['a["ev" + "al"]("1")', /String indexing/],
+  ['a[("ev" + "al")]("1")', /String indexing/],
+  ['a[prefix + "System"]', /String indexing/],
+  ['a["call" + suffix]', /String indexing/],
+  ['a[String("sys" + "tem")]', /String indexing/],
+  ['a[["ev" + "al"][0]]', /String indexing/],
+  ['x = {}["toString"]', /String indexing/],
+  ['k = "constructor"', /constructor/],
+  ["k = '__proto__'", /__proto__/],
+  ['k = "prototype"', /prototype/],
+  ['k = "c\\onstructor"', /constructor/],
+  ['k = "con\\\nstructor"', /constructor/],
+  ['k = "\\143onstructor"', /Octal/],
   ["", /1-4000/],
   ["x".repeat(4001), /1-4000/]
 ];
@@ -819,6 +845,20 @@ const EXPRESSION_SETUP = `
   var layerId = layerA.id;
   function clearExpression() { stored = ""; rot.expressionEnabled = false; rot.expressionError = ""; }
 `;
+test("ES3 host writes a static value after removing the expression in the same batch", () => {
+  const f = es3();
+  f.evaluate(EXPRESSION_SETUP);
+  f.evaluate('stored = "time * 90"; rot.expressionEnabled = true;');
+  const id = f.evaluate("layerId") as number;
+  const path = ["ADBE Transform Group", "ADBE Rotate Z"];
+  const result = f.apply([
+    { op: "setExpression", layer: { id }, effect: null, property: path, expression: null },
+    { op: "setProperty", layer: { id }, path, value: 45 }
+  ]);
+  assert.equal(result.status, "ok", JSON.stringify(result.error));
+  assert.equal(f.evaluate("rot.expressionEnabled"), false);
+  assert.equal(f.evaluate("rot.value"), 45);
+});
 test("ES3 host agrees with Node on expression text and applies, evaluates and removes expressions", () => {
   const f = es3();
   f.evaluate(EXPRESSION_SETUP);
@@ -845,10 +885,12 @@ test("ES3 host agrees with Node on expression text and applies, evaluates and re
     assert.equal(f.evaluate("rot.expression"), text);
   }
   for (const [text] of REFUSED.filter(([text]) => text.length > 0 && text.length <= 4000)) {
-    assert.equal(batchProblem(batchOf(text) as never)?.code, "UNSUPPORTED", text);
+    const nodeProblem = batchProblem(batchOf(text) as never);
+    assert.equal(nodeProblem?.code, "UNSUPPORTED", text);
     f.evaluate("clearExpression()");
     const result = f.apply([op(text)]);
     assert.equal(result.error?.code, "UNSUPPORTED", text);
+    assert.equal(result.error?.message, nodeProblem?.message, text);
     assert.equal(result.error?.partialChanges, false, text);
     assert.equal(f.evaluate("rot.expression"), "", "nothing written for " + text);
   }
@@ -970,6 +1012,8 @@ test("presetFile and ES3 host refuse %XX escapes and re-check resolved file.fsNa
     "/Applications/Adobe After Effects 2026/Presets/./evil.ffx",
     "/Applications/Adobe After Effects 2026/Presets/100%glow.ffx",
     "/Applications/Adobe After Effects 2026/Presets/bad\nglow.ffx",
+    "C:\\Program Files\\Adobe\\Adobe After Effects 2027\\Support Files\\Presets\\bad\nglow.ffx",
+    "C:\\Program Files\\Adobe\\Adobe After Effects 2027\\Support Files\\Presets\\bad\u0001glow.ffx",
     "/Applications/Adobe After Effects 2026/Presets/a.txt",
     "/" + "a".repeat(260) + ".ffx"
   ]) {
@@ -1005,7 +1049,8 @@ test("presetFile and ES3 host refuse %XX escapes and re-check resolved file.fsNa
   for (const badHostPath of [
     "C:\\Program Files\\Adobe\\Adobe After Effects 2027\\Support Files\\Presets\\%2e%2e\\evil.ffx",
     "/\\server\\share\\a.ffx",
-    "/\\\\?\\C:\\a.ffx"
+    "/\\\\?\\C:\\a.ffx",
+    "C:\\Program Files\\Adobe\\Adobe After Effects 2027\\Support Files\\Presets\\bad\tglow.ffx"
   ]) {
     const refused = f.apply([
       {
@@ -1295,6 +1340,115 @@ test("generatedPresetFolder resolves per platform and ES3 host accepts macOS pre
     }
   ]);
   assert.equal(bad.error?.code, "INVALID_VALUE");
+});
+
+test("ES3 host restores an expression a preset replaced when expressions are off", () => {
+  const f = es3();
+  f.evaluate(EXPRESSION_SETUP);
+  f.evaluate(`
+    stored = "time * 2"; rot.expressionEnabled = true;
+    var presetPath = "/Applications/Adobe After Effects 2026/Presets/Synthetics/CD Back.ffx";
+    $.os = "Macintosh OS 14.0";
+    $.getenv = function () { return ""; };
+    Folder.appPackage = {
+      fsName: "/Applications/Adobe After Effects 2026/Adobe After Effects 2026.app",
+      parent: { fsName: "/Applications/Adobe After Effects 2026" }
+    };
+    Folder.myDocuments = { fsName: "/Users/test/Documents" };
+    Folder.userData = { fsName: "/Users/test/Library/Application Support" };
+    File = function (p) {
+      var known = stubFiles[p];
+      this.fsName = p;
+      this.exists = !!known;
+      this.length = known ? known.length : -1;
+      this.alias = false;
+      this.encoding = "";
+      this.open = function () { return !!known; };
+      this.read = function () { return known.head; };
+      this.close = function () {};
+    };
+    stubFiles[presetPath] = { length: 2000, head: "RIFX\\u0000\\u0000\\u0000\\u0000FaFX" };
+    app.effects.push({ matchName: "APC Colorama", displayName: "Colorama" });
+    // The preset adds one effect and replaces the user's Rotation expression.
+    layerA.applyPreset = function () {
+      write("preset");
+      layerA.effects.nodes.push({ matchName: "APC Colorama", name: "Colorama", enabled: true, params: [] });
+      stored = "wiggle(2, 5)";
+    };
+  `);
+  const id = f.evaluate("layerId") as number;
+  const result = f.apply([
+    {
+      op: "applyPreset",
+      layer: { id },
+      file: f.evaluate("presetPath") as string,
+      keep: null,
+      expressions: false,
+      effectRef: null,
+      name: null,
+      params: []
+    }
+  ]);
+  assert.equal(result.status, "ok", JSON.stringify(result.error));
+  assert.equal(f.evaluate("rot.expression"), "time * 2");
+  const report = (result.data as { presets: { expressionsRemoved: number }[] }).presets[0]!;
+  assert.equal(report.expressionsRemoved, 1);
+});
+
+test("ES3 host keeps a preset-sealed effect stack sealed on a same-batch duplicate", () => {
+  const f = es3();
+  f.evaluate(`
+    var layerB = makeLayer("shape"); allLayers.push(layerB);
+    var macInstall = "/Applications/Adobe After Effects 2026/Presets/Synthetics/CD Back.ffx";
+    $.os = "Macintosh OS 14.0";
+    $.getenv = function () { return ""; };
+    Folder.appPackage = {
+      fsName: "/Applications/Adobe After Effects 2026/Adobe After Effects 2026.app",
+      parent: { fsName: "/Applications/Adobe After Effects 2026" }
+    };
+    Folder.myDocuments = { fsName: "/Users/test/Documents" };
+    Folder.userData = { fsName: "/Users/test/Library/Application Support" };
+    File = function (p) {
+      var known = stubFiles[p];
+      this.fsName = p;
+      this.exists = !!known;
+      this.length = known ? known.length : -1;
+      this.alias = false;
+      this.encoding = "";
+      this.open = function () { return !!known; };
+      this.read = function () { return known.head; };
+      this.close = function () {};
+    };
+    stubFiles[macInstall] = { length: 2000, head: "RIFX\\u0000\\u0000\\u0000\\u0000FaFX" };
+    layerB.applyPreset = function () { write("preset"); };
+    var layerBId = layerB.id;
+  `);
+  const id = f.evaluate("layerBId") as number;
+  const result = f.apply([
+    {
+      op: "applyPreset",
+      layer: { id },
+      file: "/Applications/Adobe After Effects 2026/Presets/Synthetics/CD Back.ffx",
+      keep: null,
+      expressions: false,
+      effectRef: null,
+      name: null,
+      params: []
+    },
+    { op: "duplicate", layer: { id }, ref: "copy", name: "Copy" },
+    {
+      op: "addEffect",
+      layer: { ref: "copy" },
+      effect: "ADBE Gaussian Blur 2",
+      effectRef: null,
+      name: null,
+      params: []
+    }
+  ]);
+  assert.equal(result.status, "error", JSON.stringify(result));
+  assert.equal(result.error?.code, "UNSUPPORTED", JSON.stringify(result.error));
+  assert.equal(result.error?.operationIndex, 2);
+  assert.equal(result.error?.partialChanges, false);
 });
 
 test("nodePresetIo.writePreset uses unique temp names and handles concurrent identical writes", async () => {

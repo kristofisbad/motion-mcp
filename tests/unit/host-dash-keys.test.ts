@@ -359,3 +359,36 @@ test("ES3 host refuses expression-driven and out-of-comp dash keys before any wr
   assert.equal(result.status, "error");
   assert.equal(result.error?.code, "INVALID_VALUE");
 });
+
+// Regression (batch review 2, 3): every paint field of a created stroke has its
+// own preflight flags, and a duplicate's vector model is a deep copy.
+const colorKeys = [
+  { frame: 0, value: [1, 0, 0], ease: "linear" },
+  { frame: 10, value: [0, 0, 1], ease: "linear" }
+];
+test("ES3 host keys a created stroke's color without marking its other fields keyed", () => {
+  const f = fixture();
+  const result = f.apply([
+    {
+      op: "addStroke",
+      layer: { id: 500 },
+      group: [1],
+      index: 3,
+      stroke: { color: [0, 0, 0], opacity: 100, width: 2 }
+    },
+    { op: "setStroke", layer: { id: 500 }, vector: [1, 3], stroke: { colorKeys } },
+    { op: "setStroke", layer: { id: 500 }, vector: [1, 3], stroke: { opacity: 50, width: 4 } }
+  ] as BatchOperation[]);
+  assert.equal(result.status, "ok", JSON.stringify(result.error));
+});
+
+test("ES3 host keeps a duplicate's paint flags apart from its original's", () => {
+  const f = fixture();
+  const result = f.apply([
+    { op: "setStroke", layer: { id: 500 }, vector: [1, 2], stroke: { opacity: 80 } },
+    { op: "duplicate", layer: { id: 500 }, ref: "copy", name: "Copy" },
+    { op: "setStroke", layer: { ref: "copy" }, vector: [1, 2], stroke: { colorKeys } },
+    { op: "setStroke", layer: { id: 500 }, vector: [1, 2], stroke: { color: [0, 1, 0] } }
+  ] as BatchOperation[]);
+  assert.equal(result.status, "ok", JSON.stringify(result.error));
+});

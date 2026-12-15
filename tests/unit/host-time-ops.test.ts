@@ -279,7 +279,8 @@ test("ES3 host keys need enabled: true and stay inside the comp and native bound
       "INVALID_VALUE"
     ],
     [
-      [place("plate", first), { op: "freezeFrame", layer: { ref: "plate" }, frame: 60 }],
+      // A source frame past the 10800 s native bound (324000 frames at 30 fps).
+      [place("plate", first), { op: "freezeFrame", layer: { ref: "plate" }, frame: 324001 }],
       "INVALID_VALUE"
     ],
     [
@@ -393,4 +394,98 @@ test("ES3 host precompose refuses leaving attributes for several or sourceless l
   assert.equal(moved.status, "ok", JSON.stringify(moved.error));
   const data = moved.data as { movedLayerIds: Record<string, number> };
   assert.equal(Object.keys(data.movedLayerIds).length, 2);
+});
+
+test("ES3 host freezes a source frame past the target comp's end", () => {
+  // freezeFrame's frame is a source frame: the 2 s source comp is placed in the
+  // 2 s (60-frame) stub comp, and source frame 150 lies past both ends, which
+  // AE shows as the source's last frame.
+  const f = native();
+  const result = f.apply([
+    place("plate", f.sourceComp()),
+    { op: "freezeFrame", layer: { ref: "plate" }, frame: 150 }
+  ]);
+  assert.equal(result.status, "ok", JSON.stringify(result.error));
+  assert.equal(f.evaluate("allLayers[0].timeRemap.numKeys"), 1);
+  assert.equal(f.evaluate("allLayers[0].timeRemap.keyValue(1)"), 5);
+});
+
+test("ES3 host remaps a same-plan placeItem of a comp and refuses one of a still", () => {
+  const f = native();
+  const item = (ref: string, id: number) => ({
+    op: "placeItem",
+    ref,
+    item: { id },
+    comp: null,
+    name: ref,
+    position: [0, 0],
+    startFrame: 0,
+    above: null
+  });
+  const placed = f.apply([
+    item("plate", f.sourceComp()),
+    { op: "freezeFrame", layer: { ref: "plate" }, frame: 12 }
+  ]);
+  assert.equal(placed.status, "ok", JSON.stringify(placed.error));
+  assert.equal(f.evaluate("allLayers[0].timeRemap.numKeys"), 1);
+  const stillId = f.evaluate<number>(
+    "(function () { app.beginUndoGroup('still'); stubFiles['C:\\\\\\\\media\\\\\\\\s.png'] = { length: 9, width: 4, height: 4, isStill: true }; var item = app.project.importFile(new ImportOptions(new File('C:\\\\\\\\media\\\\\\\\s.png'))); app.endUndoGroup(); return item.id; })()"
+  );
+  const before = f.revision();
+  const refused = f.apply([
+    item("still", stillId),
+    { op: "freezeFrame", layer: { ref: "still" }, frame: 3 }
+  ]);
+  assert.equal(refused.status, "error");
+  assert.equal(refused.error!.code, "UNSUPPORTED");
+  assert.equal(refused.error!.partialChanges, false);
+  assert.equal(f.revision(), before);
+});
+
+test("ES3 host edits an existing layer through its precompose moveAttributes: false ref", () => {
+  // The ref names the kept layer itself: its timing reads the native layer
+  // (a TypeError before) and a user layer kept this way still refuses delete.
+  const f = native();
+  const source = f.sourceComp();
+  const placed = f.apply([place("plate", source)]);
+  assert.equal(placed.status, "ok", JSON.stringify(placed.error));
+  const plateId = placed.createdLayerIds[0]!;
+  const keep = (ref: string) => ({
+    op: "precompose",
+    layers: [{ id: plateId }],
+    ref,
+    name: ref,
+    moveAttributes: false
+  });
+  const kept = f.apply([
+    keep("kept"),
+    { op: "setTiming", layer: { ref: "kept" }, timing: { startFrame: 3 } }
+  ]);
+  assert.equal(kept.status, "ok", JSON.stringify(kept.error));
+  assert.equal(f.evaluate("Math.round(app.project.layerByID(" + plateId + ").startTime * 30)"), 3);
+  // Strip the ownership marker: the layer is the user's now.
+  f.evaluate("app.project.layerByID(" + plateId + ").comment = ''");
+  const before = f.revision();
+  const refused = f.apply([keep("kept2"), { op: "delete", layer: { ref: "kept2" } }]);
+  assert.equal(refused.status, "error");
+  assert.equal(refused.error!.code, "UNSUPPORTED", JSON.stringify(refused.error));
+  assert.equal(refused.error!.partialChanges, false);
+  assert.equal(f.revision(), before);
+});
+
+test("ES3 host stretches a layer whose remapping the same batch switched off", () => {
+  const f = native();
+  const placed = f.apply([
+    place("plate", f.sourceComp()),
+    { op: "setTimeRemap", layer: { ref: "plate" }, enabled: true, keys: null }
+  ]);
+  assert.equal(placed.status, "ok", JSON.stringify(placed.error));
+  const plateId = placed.createdLayerIds[0]!;
+  const result = f.apply([
+    { op: "setTimeRemap", layer: { id: plateId }, enabled: false, keys: null },
+    { op: "setTimeStretch", layer: { id: plateId }, percent: 50 }
+  ]);
+  assert.equal(result.status, "ok", JSON.stringify(result.error));
+  assert.equal(f.evaluate("app.project.layerByID(" + plateId + ").timeRemapEnabled"), false);
+  assert.equal(f.evaluate("app.project.layerByID(" + plateId + ").stretch"), 50);
 });

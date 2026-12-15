@@ -2069,3 +2069,94 @@ test("same-plan added paint shares keyed flags with the host model; setStroke hi
   assert.equal(issue?.code, "INVALID_VALUE");
   assert.match(issue!.hint, /plan/);
 });
+
+test("Node batchProblem and ES3 validateBatch agree on which ops conflict with key retiming", () => {
+  const vm = createContext({});
+  runInContext(nativeStub, vm);
+  runInContext(hostSource(), vm);
+  const host = (batch: unknown) =>
+    (
+      JSON.parse(
+        runInContext(
+          "$.global.AEMotionAgent.execute(" +
+            JSON.stringify(
+              JSON.stringify({
+                schemaVersion: 1,
+                requestId: "retime_parity",
+                method: "applyBatch",
+                params: { batch }
+              })
+            ) +
+            ")",
+          vm
+        ) as string
+      ) as { error?: { code: string } }
+    ).error?.code;
+  const batch = (op: BatchOperation) => ({
+    schemaVersion: 1 as const,
+    taskId: "retime_parity",
+    summary: "Retime parity",
+    compId: 12,
+    expectRevision: "r1-retime",
+    operations: [op, { op: "offsetKeys", layer: { id: 500 }, frames: 3 } as BatchOperation]
+  });
+  const keyedDash = {
+    pattern: [{ dash: [{ frame: 0, value: 10, ease: "linear" as const }], gap: 4 }]
+  };
+  const cases: [string, BatchOperation, boolean][] = [
+    [
+      "setStroke keyed dashes",
+      { op: "setStroke", layer: { id: 500 }, vector: [1, 2], stroke: { dashes: keyedDash } },
+      true
+    ],
+    [
+      "addStroke keyed dashes",
+      {
+        op: "addStroke",
+        layer: { id: 500 },
+        group: [1],
+        index: 2,
+        stroke: { color: [0, 0, 0], opacity: 100, width: 2, dashes: keyedDash }
+      } as BatchOperation,
+      true
+    ],
+    [
+      "addStroke static",
+      {
+        op: "addStroke",
+        layer: { id: 500 },
+        group: [1],
+        index: 2,
+        stroke: { color: [0, 0, 0], opacity: 100, width: 2 }
+      } as BatchOperation,
+      false
+    ],
+    [
+      "setTimeRemap without keys",
+      { op: "setTimeRemap", layer: { id: 500 }, enabled: true, keys: null },
+      false
+    ],
+    [
+      "setShapeModifier static pair",
+      {
+        op: "setShapeModifier",
+        layer: { id: 500 },
+        vector: [1, 2],
+        type: "repeater",
+        params: { position: [10, 0] }
+      } as BatchOperation,
+      false
+    ]
+  ];
+  for (const [label, op, conflicts] of cases) {
+    const node = batchProblem(batch(op))?.code;
+    const es3 = host(batch(op));
+    if (conflicts) {
+      assert.equal(node, "VALIDATION_FAILED", label);
+      assert.equal(es3, "VALIDATION_FAILED", label);
+    } else {
+      assert.equal(node, undefined, label + " " + node);
+      assert.notEqual(es3, "VALIDATION_FAILED", label);
+    }
+  }
+});

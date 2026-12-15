@@ -869,7 +869,8 @@ export function validatePlan(
               "."
           );
         if (op.op === "freezeFrame") {
-          time(op.frame);
+          // frame is a source frame (written at the layer's in point), so it is
+          // bounded by the source, not by this comp's duration.
           sourceBound(op.frame);
         } else {
           for (const key of op.keys ?? []) {

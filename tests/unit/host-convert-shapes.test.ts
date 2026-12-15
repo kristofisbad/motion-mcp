@@ -278,3 +278,33 @@ test("ES3 host counts every ref-less convertToShapes against limits.createdLayer
   assert.match(result.error?.message ?? "", /Too many layers or comps/);
   assert.equal(f.events().filter((event) => event.indexOf("command:") === 0).length, 0);
 });
+
+// Regression (batch review 4): the converted ref is the new shape layer, not
+// its source: timing edits and duplicates work, text edits refuse in preflight.
+test("ES3 host models a convertToShapes ref as the new shape layer", () => {
+  const f = native();
+  const result = f.apply([
+    {
+      op: "createText",
+      ref: "title",
+      name: "Title",
+      text: "AB",
+      style: { font: "ArialMT", size: 120, fill: [1, 1, 1] },
+      position: [10, 10],
+      box: null
+    },
+    convert({ ref: "title" }, "shapes"),
+    { op: "setTiming", layer: { ref: "shapes" }, timing: { startFrame: 3 } },
+    { op: "duplicate", layer: { ref: "shapes" }, ref: "copy", name: "Copy" }
+  ]);
+  assert.equal(result.status, "ok", JSON.stringify(result.error));
+  const before = f.revision();
+  const refused = f.apply([
+    convert({ id: 431 }, "outlines"),
+    { op: "setText", layer: { ref: "outlines" }, text: "Nope" }
+  ]);
+  assert.equal(refused.status, "error", JSON.stringify(refused));
+  assert.equal(refused.error!.partialChanges, false, JSON.stringify(refused.error));
+  assert.equal(f.revision(), before);
+  assert.ok(!f.events().includes("command:3781"), JSON.stringify(f.events()));
+});

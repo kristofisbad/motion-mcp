@@ -598,3 +598,14 @@ test("ES3 refuses the same states as Node and changes nothing", () => {
     );
   }
 });
+
+test("ES3 align accepts a layer unparented earlier in the same batch", () => {
+  const { f, ids } = es3Row();
+  f.evaluate(`app.project.layerByID(${ids[2]}).parent = app.project.layerByID(${ids[0]});`);
+  const res = f.apply([
+    { op: "setParent", layer: { id: ids[2]! }, parent: null, keep: "values" },
+    { op: "align", layers: [{ id: ids[2]! }], to: "comp", x: "left", y: null, frame: 0 }
+  ] as BatchOperation[]);
+  assert.equal(res.status, "ok", JSON.stringify(res.error));
+  assert.equal(f.evaluate(`app.project.layerByID(${ids[2]}).parent`), null);
+});

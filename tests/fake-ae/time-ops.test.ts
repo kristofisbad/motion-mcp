@@ -103,6 +103,18 @@ test("freezeFrame leaves one hold key at the visible in-point", async () => {
   assert.equal(keys[0]!.hold, true);
 });
 
+test("freezeFrame takes a source frame past the comp's end", async () => {
+  const { ae, footage, frame } = stage();
+  const pastEnd = 60 * 30; // 60 s, far past the fake comp's end
+  const result = await apply(
+    ae,
+    [{ op: "freezeFrame", layer: { id: footage.id }, frame: pastEnd }],
+    "freeze_past_end"
+  );
+  assert.equal(result.status, "ok", result.error?.message);
+  assert.ok(Math.abs(remapKeys(footage)[0]!.source - pastEnd * frame) < 1e-9);
+});
+
 test("time remapping refuses layers without their own source and bad frames", async () => {
   const { ae, footage, text } = stage();
   const nullLayer = ae.addLayer("null");

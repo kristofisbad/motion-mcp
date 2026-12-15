@@ -221,3 +221,22 @@ test("ES3 host mixes a non-timing patch with layer ops in one batch", () => {
     true
   );
 });
+
+test("ES3 host preflight counts the work area in frames at the patched frame rate", () => {
+  const f = native();
+  const before = f.revision();
+  // 2 s at 15 fps is 30 frames: endFrame 60 fits the old rate only.
+  const slower = f.apply([patch({ frameRate: 15, workArea: { startFrame: 0, endFrame: 60 } })]);
+  assert.equal(slower.status, "error");
+  assert.equal(slower.error!.code, "INVALID_VALUE");
+  assert.equal(slower.error!.partialChanges, false);
+  assert.match(slower.error!.message, /\(30 at the resulting frame rate\)/);
+  assert.equal(f.revision(), before);
+  // 2 s at 60 fps is 120 frames: endFrame 120 fits the new rate.
+  const faster = f.apply([patch({ frameRate: 60, workArea: { startFrame: 0, endFrame: 120 } })]);
+  assert.equal(faster.status, "ok", JSON.stringify(faster.error));
+  assert.equal(
+    f.evaluate("Math.round((comp.workAreaStart+comp.workAreaDuration)*comp.frameRate)"),
+    120
+  );
+});

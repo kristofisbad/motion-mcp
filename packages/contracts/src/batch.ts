@@ -1258,6 +1258,8 @@ export const BATCH_CONTRACT = {
     "setEffectKeys",
     "setFill",
     "setStroke",
+    // A stroke addition with keyed dash slots writes keys (D20).
+    "addStroke",
     "setTrimPaths",
     "addTrimPaths",
     // A keyed shape modifier param replaces keys, like keyed paint or trim.
@@ -2254,7 +2256,7 @@ export function presetFile(value: unknown): value is string {
   if (/^[A-Za-z]:[\\/]/.test(value)) {
     const rest = value.slice(2);
     return (
-      !/[<>"|?*%]/.test(rest) &&
+      !/[<>"|?*%\u0000-\u001f]/.test(rest) &&
       !rest.includes(":") &&
       !rest.split(/[\\/]/).some((part) => part === ".." || part === ".")
     );
@@ -3623,7 +3625,11 @@ export function batchProblem(
         : op.op === "convertToShapes"
           ? [...optionalFields, "ref"]
           : optionalFields;
-    if (!exact(op, ["op", ...Object.keys(fields)], optionalForOp))
+    // createText box is optional (point text when absent), like the ES3 host.
+    const required = Object.keys(fields).filter(
+      (key) => !(op.op === "createText" && key === "box")
+    );
+    if (!exact(op, ["op", ...required], optionalForOp))
       return problem("VALIDATION_FAILED", "Missing or unexpected operation field.", index);
     if (op.op === "setKeyframes" && own(op, "replace") && typeof op.replace !== "boolean")
       return problem("INVALID_VALUE", "setKeyframes replace must be a boolean.", index);
@@ -3651,7 +3657,13 @@ export function batchProblem(
             : kind === "layerStyleName" && typeof op[key] === "string"
               ? "UNSUPPORTED"
               : "INVALID_VALUE",
-          "Invalid " + key + " for " + op.op + ".",
+          kind === "ref"
+            ? "Invalid " +
+                key +
+                " for " +
+                op.op +
+                ': a ref is a short id that starts with a letter and uses only letters, digits, _ or - (no spaces), e.g. "titleText".'
+            : "Invalid " + key + " for " + op.op + ".",
           index
         );
     }
@@ -4845,6 +4857,9 @@ function keyRetimeConflict(operations: BatchOperation[]): AgentError | undefined
       !keyedDashes(op.stroke.dashes)
     )
       continue;
+    if (op.op === "addStroke" && !keyedDashes(op.stroke.dashes)) continue;
+    // Enabling or disabling remapping writes no keys; its keys are keys.
+    if (op.op === "setTimeRemap" && op.keys === null) continue;
     if (
       (op.op === "setTrimPaths" || op.op === "addTrimPaths") &&
       !Array.isArray(op.trim.start) &&
@@ -4854,7 +4869,10 @@ function keyRetimeConflict(operations: BatchOperation[]): AgentError | undefined
       continue;
     if (
       op.op === "setShapeModifier" &&
-      !Object.values(op.params).some((value) => Array.isArray(value))
+      // A static [x, y] pair is an array too; keyed params are arrays of keys.
+      !Object.values(op.params).some(
+        (value) => Array.isArray(value) && typeof value[0] === "object" && value[0] !== null
+      )
     )
       continue;
     if (op.op === "setShapeGeometry" && !isShapeGeometryKeyed(op.geometry)) continue;

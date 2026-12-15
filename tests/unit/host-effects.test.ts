@@ -362,3 +362,19 @@ for (const [label, operations, code, setup] of refusals)
     assert.equal(result.error?.code, code, JSON.stringify(result.error));
     if (code !== "PROPERTY_NOT_ANIMATABLE") assert.equal(f.evaluate("events.length"), 0);
   });
+
+test("ES3 host refuses a null effect key as invalid instead of throwing", () => {
+  const f = native();
+  const result = f.apply([
+    {
+      op: "setEffectKeys",
+      layer: { id: 431 },
+      effect: { index: 1, matchName: "ADBE Gaussian Blur 2" },
+      param: "ADBE Gaussian Blur 2-0001",
+      keys: [null]
+    }
+  ]);
+  assert.equal(result.status, "error", JSON.stringify(result));
+  assert.notEqual(result.error!.code, "HOST_EXCEPTION", JSON.stringify(result.error));
+  assert.equal(result.error!.partialChanges, false);
+});

@@ -722,7 +722,8 @@ function animatorParade(layer) {
   var owner = {generation: 0}, list = [];
   function wrapSelector(node, captured) {
     return {
-      matchName: "ADBE Text Selector",
+      // A test may set node.matchName to model an Expression or Wiggly selector.
+      matchName: node.matchName || "ADBE Text Selector",
       propertyType: PropertyType.PROPERTY,
       property: function (key) {
         if (captured !== owner.generation) throw {description: "Stale selector wrapper"};

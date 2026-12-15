@@ -1055,10 +1055,11 @@
         "INVALID_VALUE",
         "Remapping keys while disabled"
       );
+      // frame is a source frame, bounded natively (10800 s), not by this comp.
       refused(
-        [{ op: "freezeFrame", layer: { id: screenId }, frame: 60 }],
+        [{ op: "freezeFrame", layer: { id: screenId }, frame: 10800 * 30 + 1 }],
         "INVALID_VALUE",
-        "Freezing a frame outside the comp"
+        "Freezing a source frame past the native bound"
       );
       refused(
         [

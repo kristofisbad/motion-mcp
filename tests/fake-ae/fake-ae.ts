@@ -3191,8 +3191,7 @@ export class FakeAe implements PlanHost {
               "UNSUPPORTED",
               "Time remapping needs a layer whose source has duration (a precomp or timed footage); solids, stills and adjustment layers cannot be time-remapped."
             );
-          if (op.op === "freezeFrame") time(op.frame);
-          else for (const key of op.keys ?? []) time(key.frame);
+          if (op.op !== "freezeFrame") for (const key of op.keys ?? []) time(key.frame);
           editTimeRemap(model.layer, op, comp.frameDuration);
           continue;
         }

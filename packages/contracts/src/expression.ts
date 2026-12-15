@@ -32,6 +32,8 @@ export const EXPRESSION_CONTRACT = {
     "__proto__",
     "constructor"
   ],
+  // Also refused when written as quoted string literals.
+  blockedStrings: ["prototype", "__proto__", "constructor"],
   // A "/" after one of these words starts a regular expression, not a division.
   regexKeywords: [
     "return",
@@ -63,6 +65,26 @@ function identStart(c: string): boolean {
 function identPart(c: string): boolean {
   return /[A-Za-z0-9_$]/.test(c);
 }
+interface ExprDelim {
+  kind: "(" | "[" | "{";
+  condition: boolean;
+  call: boolean;
+  indexing: boolean;
+}
+function inBracketIndexValue(delims: ExprDelim[]): boolean {
+  for (let k = delims.length - 1; k >= 0; k -= 1) {
+    const d = delims[k]!;
+    if (d.kind === "[" && d.indexing) return true;
+    if ((d.kind === "(" && d.call) || d.kind === "{") return false;
+  }
+  return false;
+}
+function inAnyBracketIndex(delims: ExprDelim[]): boolean {
+  for (let k = delims.length - 1; k >= 0; k -= 1) {
+    if (delims[k]!.kind === "[" && delims[k]!.indexing) return true;
+  }
+  return false;
+}
 /**
  * Message when the expression text is refused, undefined when it passes. The
  * scanner is deliberately strict: anything it cannot classify with certainty
@@ -75,13 +97,16 @@ export function expressionTextProblem(source: string): string | undefined {
     return "Expressions are 1-" + limits.maxLength + " characters.";
   if (source.includes("\0")) return "Expressions cannot contain NUL characters.";
   const blocked = new Set<string>(limits.blocked);
+  const blockedStrings = new Set<string>(limits.blockedStrings);
   const regexWords = new Set<string>(limits.regexKeywords);
   const conditionWords = new Set<string>(limits.conditionKeywords);
   // prev: what ends the previous significant token. "value" allows a division.
   let prev: "none" | "value" | "operator" | "keyword" | "brace" = "none";
   let prevWord = "";
-  const parens: boolean[] = [];
+  const delims: ExprDelim[] = [];
   let closedCondition = false;
+  let prevString = false;
+  let prevPlus = false;
   let i = 0;
   const n = source.length;
   while (i < n) {
@@ -109,11 +134,15 @@ export function expressionTextProblem(source: string): string | undefined {
       if (!division)
         return "Regular expression literals are not supported; use plain string and math code.";
       prev = "operator";
+      prevWord = "";
       closedCondition = false;
+      prevString = false;
+      prevPlus = false;
       i += 1;
       continue;
     }
     if (c === '"' || c === "'") {
+      let text = "";
       i += 1;
       for (;;) {
         if (i >= n || source[i] === "\n" || source[i] === "\r") return "Unterminated string.";
@@ -124,14 +153,33 @@ export function expressionTextProblem(source: string): string | undefined {
           if (escaped === undefined) return "Unterminated string.";
           if (escaped === "u" || escaped === "x" || escaped === "U" || escaped === "X")
             return "Backslash-u and backslash-x escapes are not supported.";
+          if (escaped >= "0" && escaped <= "7") return "Octal string escapes are not supported.";
+          if (lineTerminator(source.charCodeAt(i + 1))) {
+            i += escaped === "\r" && source[i + 2] === "\n" ? 3 : 2;
+            continue;
+          }
+          if (escaped === "n") text += "\n";
+          else if (escaped === "r") text += "\r";
+          else if (escaped === "t") text += "\t";
+          else if (escaped === "b") text += "\b";
+          else if (escaped === "f") text += "\f";
+          else if (escaped === "v") text += "\v";
+          else text += escaped;
           i += 2;
           continue;
         }
+        text += s;
         i += 1;
       }
+      if (blockedStrings.has(text)) return "'" + text + "' is not allowed in expressions.";
+      if (inBracketIndexValue(delims) || (inAnyBracketIndex(delims) && prevPlus))
+        return "String indexing is not allowed in expressions.";
       i += 1;
       prev = "value";
+      prevWord = "";
       closedCondition = false;
+      prevString = true;
+      prevPlus = false;
       continue;
     }
     if (source.charCodeAt(i) > 126)
@@ -148,6 +196,8 @@ export function expressionTextProblem(source: string): string | undefined {
       prevWord = word;
       prev = regexWords.has(word) || conditionWords.has(word) ? "keyword" : "value";
       closedCondition = false;
+      prevString = false;
+      prevPlus = false;
       i = j;
       continue;
     }
@@ -157,27 +207,89 @@ export function expressionTextProblem(source: string): string | undefined {
       if (j < n && identPart(source[j]!))
         return "Numbers must be followed by an operator or space.";
       prev = "value";
+      prevWord = "";
       closedCondition = false;
+      prevString = false;
+      prevPlus = false;
       i = j;
       continue;
     }
     if (c === "(") {
-      parens.push(prev === "keyword" && conditionWords.has(prevWord));
+      delims.push({
+        kind: "(",
+        condition: prev === "keyword" && conditionWords.has(prevWord),
+        call: prev === "value" && !closedCondition,
+        indexing: false
+      });
       prev = "operator";
+      prevWord = "";
       closedCondition = false;
+      prevString = false;
+      prevPlus = false;
     } else if (c === ")") {
-      const condition = parens.pop() ?? false;
+      let condition = false;
+      let grouping = false;
+      if (delims.length > 0 && delims[delims.length - 1]!.kind === "(") {
+        const top = delims.pop()!;
+        condition = top.condition;
+        grouping = !top.call && !top.condition;
+      }
+      const keepThis = grouping && prev === "value" && prevWord === "this";
       prev = "value";
+      prevWord = keepThis ? "this" : "";
       closedCondition = condition;
-    } else if (c === "]") {
-      prev = "value";
-      closedCondition = false;
-    } else if (c === "}") {
-      prev = "brace";
-      closedCondition = false;
-    } else {
+      prevString = false;
+      prevPlus = false;
+    } else if (c === "[") {
+      if (prev === "value" && !closedCondition && prevWord === "this")
+        return "'this[' is not allowed in expressions.";
+      delims.push({
+        kind: "[",
+        condition: false,
+        call: false,
+        indexing: (prev === "value" && !closedCondition) || prev === "brace"
+      });
       prev = "operator";
+      prevWord = "";
       closedCondition = false;
+      prevString = false;
+      prevPlus = false;
+    } else if (c === "]") {
+      if (delims.length > 0 && delims[delims.length - 1]!.kind === "[") delims.pop();
+      prev = "value";
+      prevWord = "";
+      closedCondition = false;
+      prevString = false;
+      prevPlus = false;
+    } else if (c === "{") {
+      delims.push({ kind: "{", condition: false, call: false, indexing: false });
+      prev = "operator";
+      prevWord = "";
+      closedCondition = false;
+      prevString = false;
+      prevPlus = false;
+    } else if (c === "}") {
+      if (delims.length > 0 && delims[delims.length - 1]!.kind === "{") delims.pop();
+      prev = "brace";
+      prevWord = "";
+      closedCondition = false;
+      prevString = false;
+      prevPlus = false;
+    } else if (c === "+") {
+      if (inAnyBracketIndex(delims) && prevString)
+        return "String indexing is not allowed in expressions.";
+      prev = "operator";
+      prevWord = "";
+      closedCondition = false;
+      prevString = false;
+      prevPlus = true;
+    } else {
+      const keepPlus: boolean = prevPlus && c === "=" && i > 0 && source[i - 1] === "+";
+      prev = "operator";
+      prevWord = "";
+      closedCondition = false;
+      prevString = false;
+      prevPlus = keepPlus;
     }
     i += 1;
   }

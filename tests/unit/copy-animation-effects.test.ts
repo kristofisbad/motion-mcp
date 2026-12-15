@@ -985,3 +985,61 @@ test("ES3 preflight lets placement ops follow unrelated copies and duplicates ke
   ]);
   assert.ok(!/no expression to remove/.test(dup.error?.message ?? ""), JSON.stringify(dup.error));
 });
+
+test("ES3 preflight caps copyEffects onto a same-plan ref without a slot model", () => {
+  // Batch review 25: a precompose moveAttributes: false ref of a same-plan comp
+  // layer has no effect slot model; 17 copied effects exceed the 16 cap.
+  const f = nativeVm();
+  f.evaluate(`
+    groupDepth = 1;
+    var src = makeLayer("shape"); src.name = "Src";
+    for (var e = 0; e < 17; e += 1) src.effects.nodes.push(effectNode("ADBE Gaussian Blur 2"));
+    allLayers.push(src);
+    var source = app.project.items.addComp("Source comp", 320, 180, 1, 2, 30);
+    groupDepth = 0;
+    events = [];
+    var srcId = src.id, sourceId = source.id;
+  `);
+  const ids = f.evaluate<{ srcId: number; sourceId: number }>(
+    "({ srcId: srcId, sourceId: sourceId })"
+  );
+  const rev = f.call("inspectComp", { compId: 12 }).revision!;
+  const result = f.call("applyBatch", {
+    batch: {
+      schemaVersion: 1,
+      taskId: "t_cap",
+      summary: "copy cap",
+      compId: 12,
+      expectRevision: rev,
+      operations: [
+        {
+          op: "placeComp",
+          ref: "plate",
+          comp: ids.sourceId,
+          name: "plate",
+          position: [0, 0],
+          startFrame: 0,
+          above: null
+        },
+        {
+          op: "precompose",
+          layers: [{ ref: "plate" }],
+          ref: "kept",
+          name: "Kept",
+          moveAttributes: false
+        },
+        {
+          op: "copyEffects",
+          from: { id: ids.srcId },
+          to: [{ ref: "kept" }],
+          effects: null,
+          keys: true,
+          replace: false
+        }
+      ]
+    }
+  });
+  assert.equal(result.status, "error", JSON.stringify(result));
+  assert.equal(result.error?.code, "LIMIT_EXCEEDED", JSON.stringify(result.error));
+  assert.equal(result.error?.partialChanges, false);
+});

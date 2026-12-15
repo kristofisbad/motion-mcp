@@ -149,7 +149,7 @@ function validPresetFile(value) {
     return false;
   if (/^[A-Za-z]:[\\\/]/.test(value)) {
     rest = value.substr(2);
-    if (/[<>"|?*%]/.test(rest) || rest.indexOf(":") !== -1) return false;
+    if (/[<>"|?*%\u0000-\u001f]/.test(rest) || rest.indexOf(":") !== -1) return false;
     parts = rest.split(/[\\\/]/);
     for (i = 0; i < parts.length; i += 1) if (parts[i] === ".." || parts[i] === ".") return false;
     return true;
@@ -203,22 +203,46 @@ function effectValue(value) {
 function exprLineTerminator(code) {
   return code === 10 || code === 13 || code === 0x2028 || code === 0x2029;
 }
+function exprInBracketIndexValue(delims) {
+  var k, d;
+  for (k = delims.length - 1; k >= 0; k -= 1) {
+    d = delims[k];
+    if (d.kind === "[" && d.indexing) return true;
+    if ((d.kind === "(" && d.call) || d.kind === "{") return false;
+  }
+  return false;
+}
+function exprInAnyBracketIndex(delims) {
+  var k;
+  for (k = delims.length - 1; k >= 0; k -= 1) {
+    if (delims[k].kind === "[" && delims[k].indexing) return true;
+  }
+  return false;
+}
 function expressionTextProblem(source) {
   var limits = contract.batch.expressions,
     n = source.length,
     i = 0,
     prev = "none",
     prevWord = "",
-    parens = [],
+    delims = [],
     closedCondition = false,
+    prevString = false,
+    prevPlus = false,
     c,
+    s,
+    text,
     next,
     end,
     j,
     word,
     division,
     escaped,
-    condition;
+    condition,
+    grouping,
+    top,
+    keepThis,
+    keepPlus;
   if (typeof source !== "string" || n === 0 || n > limits.maxLength)
     return "Expressions are 1-" + limits.maxLength + " characters.";
   if (source.indexOf("\0") !== -1) return "Expressions cannot contain NUL characters.";
@@ -247,29 +271,55 @@ function expressionTextProblem(source) {
       if (!division)
         return "Regular expression literals are not supported; use plain string and math code.";
       prev = "operator";
+      prevWord = "";
       closedCondition = false;
+      prevString = false;
+      prevPlus = false;
       i += 1;
       continue;
     }
     if (c === '"' || c === "'") {
+      text = "";
       i += 1;
       for (;;) {
         if (i >= n || source.charAt(i) === "\n" || source.charAt(i) === "\r")
           return "Unterminated string.";
-        if (source.charAt(i) === c) break;
-        if (source.charAt(i) === "\\") {
+        s = source.charAt(i);
+        if (s === c) break;
+        if (s === "\\") {
           escaped = source.charAt(i + 1);
           if (escaped === "") return "Unterminated string.";
           if (escaped === "u" || escaped === "x" || escaped === "U" || escaped === "X")
             return "Backslash-u and backslash-x escapes are not supported.";
+          if (escaped >= "0" && escaped <= "7") return "Octal string escapes are not supported.";
+          if (exprLineTerminator(source.charCodeAt(i + 1))) {
+            if (escaped === "\r" && source.charAt(i + 2) === "\n") i += 3;
+            else i += 2;
+            continue;
+          }
+          if (escaped === "n") text += "\n";
+          else if (escaped === "r") text += "\r";
+          else if (escaped === "t") text += "\t";
+          else if (escaped === "b") text += "\b";
+          else if (escaped === "f") text += "\f";
+          else if (escaped === "v") text += "\v";
+          else text += escaped;
           i += 2;
           continue;
         }
+        text += s;
         i += 1;
       }
+      if (listed(limits.blockedStrings, text))
+        return "'" + text + "' is not allowed in expressions.";
+      if (exprInBracketIndexValue(delims) || (exprInAnyBracketIndex(delims) && prevPlus))
+        return "String indexing is not allowed in expressions.";
       i += 1;
       prev = "value";
+      prevWord = "";
       closedCondition = false;
+      prevString = true;
+      prevPlus = false;
       continue;
     }
     if (source.charCodeAt(i) > 126)
@@ -288,6 +338,8 @@ function expressionTextProblem(source) {
       if (listed(limits.regexKeywords, word) || listed(limits.conditionKeywords, word))
         prev = "keyword";
       closedCondition = false;
+      prevString = false;
+      prevPlus = false;
       i = j;
       continue;
     }
@@ -300,28 +352,89 @@ function expressionTextProblem(source) {
       if (j < n && /[A-Za-z0-9_$]/.test(source.charAt(j)))
         return "Numbers must be followed by an operator or space.";
       prev = "value";
+      prevWord = "";
       closedCondition = false;
+      prevString = false;
+      prevPlus = false;
       i = j;
       continue;
     }
     if (c === "(") {
-      parens[parens.length] = prev === "keyword" && listed(limits.conditionKeywords, prevWord);
+      delims[delims.length] = {
+        kind: "(",
+        condition: prev === "keyword" && listed(limits.conditionKeywords, prevWord),
+        call: prev === "value" && !closedCondition,
+        indexing: false
+      };
       prev = "operator";
+      prevWord = "";
       closedCondition = false;
+      prevString = false;
+      prevPlus = false;
     } else if (c === ")") {
       condition = false;
-      if (parens.length > 0) condition = parens.pop();
+      grouping = false;
+      if (delims.length > 0 && delims[delims.length - 1].kind === "(") {
+        top = delims.pop();
+        condition = top.condition;
+        grouping = !top.call && !top.condition;
+      }
+      keepThis = grouping && prev === "value" && prevWord === "this";
       prev = "value";
+      prevWord = keepThis ? "this" : "";
       closedCondition = condition;
-    } else if (c === "]") {
-      prev = "value";
-      closedCondition = false;
-    } else if (c === "}") {
-      prev = "brace";
-      closedCondition = false;
-    } else {
+      prevString = false;
+      prevPlus = false;
+    } else if (c === "[") {
+      if (prev === "value" && !closedCondition && prevWord === "this")
+        return "'this[' is not allowed in expressions.";
+      delims[delims.length] = {
+        kind: "[",
+        condition: false,
+        call: false,
+        indexing: (prev === "value" && !closedCondition) || prev === "brace"
+      };
       prev = "operator";
+      prevWord = "";
       closedCondition = false;
+      prevString = false;
+      prevPlus = false;
+    } else if (c === "]") {
+      if (delims.length > 0 && delims[delims.length - 1].kind === "[") delims.pop();
+      prev = "value";
+      prevWord = "";
+      closedCondition = false;
+      prevString = false;
+      prevPlus = false;
+    } else if (c === "{") {
+      delims[delims.length] = { kind: "{", condition: false, call: false, indexing: false };
+      prev = "operator";
+      prevWord = "";
+      closedCondition = false;
+      prevString = false;
+      prevPlus = false;
+    } else if (c === "}") {
+      if (delims.length > 0 && delims[delims.length - 1].kind === "{") delims.pop();
+      prev = "brace";
+      prevWord = "";
+      closedCondition = false;
+      prevString = false;
+      prevPlus = false;
+    } else if (c === "+") {
+      if (exprInAnyBracketIndex(delims) && prevString)
+        return "String indexing is not allowed in expressions.";
+      prev = "operator";
+      prevWord = "";
+      closedCondition = false;
+      prevString = false;
+      prevPlus = true;
+    } else {
+      keepPlus = prevPlus && c === "=" && i > 0 && source.charAt(i - 1) === "+";
+      prev = "operator";
+      prevWord = "";
+      closedCondition = false;
+      prevString = false;
+      prevPlus = keepPlus;
     }
     i += 1;
   }
@@ -395,6 +508,7 @@ function effectField(value, type) {
       // side; the first key's incoming and the last key's outgoing speed
       // must be zero (AE reports zero speed there natively).
       if (
+        !record(value[i]) ||
         !exactFields(
           value[i],
           value[i].ease === "custom"
@@ -441,9 +555,16 @@ function batchField(value, type) {
       value.length > contract.batch.presets.maxKeep
     )
       return false;
-    for (i = 0; i < value.length; i += 1)
-      if (typeof value[i] !== "string" || !listed(contract.batch.effects.matchNames, value[i]))
+    seen = {};
+    for (i = 0; i < value.length; i += 1) {
+      if (
+        typeof value[i] !== "string" ||
+        !listed(contract.batch.effects.matchNames, value[i]) ||
+        own(seen, "$" + value[i])
+      )
         return false;
+      seen["$" + value[i]] = true;
+    }
     return true;
   }
   if (type === "expressionEffect") return value === null || effectField(value, "effectTarget");
@@ -667,7 +788,8 @@ function batchField(value, type) {
   // itself is validated with "batchEase".
   if (type === "keyEaseFrames") return value === null || batchField(value, "frames");
   if (type === "batchEase") return validBatchEaseFields(value);
-  if (type === "autoOrientMode") return own(contract.batch.autoOrient, value);
+  if (type === "autoOrientMode")
+    return typeof value === "string" && own(contract.batch.autoOrient, value);
   if (type === "timeStretch")
     return (
       boundedNumber(value, contract.batch.timeOps.stretchMin, contract.batch.timeOps.stretchMax) ||
@@ -835,8 +957,10 @@ function validSelectorPatch(value, nonEmpty) {
     }
   if (nonEmpty && count === 0) return false;
   return (
-    (!own(value, "basedOn") || own(A.basedOnByName, value.basedOn)) &&
-    (!own(value, "shape") || own(A.shapesByName, value.shape)) &&
+    (!own(value, "basedOn") ||
+      (typeof value.basedOn === "string" && own(A.basedOnByName, value.basedOn))) &&
+    (!own(value, "shape") ||
+      (typeof value.shape === "string" && own(A.shapesByName, value.shape))) &&
     (!own(value, "start") || validSelectorValue(value.start)) &&
     (!own(value, "end") || validSelectorValue(value.end)) &&
     (!own(value, "offset") || validSelectorValue(value.offset))
@@ -2291,6 +2415,7 @@ function validateBatch(batch) {
     effectOperations = 0,
     masksAdded = 0,
     animatorsAdded = 0,
+    shapeModifiersAdded = 0,
     createdFolders = 0,
     importsAdded = 0,
     importExt,
@@ -2889,6 +3014,11 @@ function validateBatch(batch) {
           batchFail("LIMIT_EXCEEDED", "Too many layers or comps created by one batch.", i);
         continue;
       }
+      if (op.op === "addShapeModifier") {
+        shapeModifiersAdded += 1;
+        if (shapeModifiersAdded > contract.batch.limits.shapeModifiersAdded)
+          batchFail("LIMIT_EXCEEDED", "Too many shape modifiers added in one batch.", i);
+      }
       if (
         op.op === "delete" ||
         op.op === "setText" ||
@@ -2995,7 +3125,14 @@ function validateKeyRetimeConflicts(operations) {
     // Trim-only timing never moves keys, so it may accompany a retime.
     if (op.op === "setTiming" && !own(op.timing, "startFrame")) continue;
     if (op.op === "setFill" && !own(op.fill, "colorKeys")) continue;
-    if (op.op === "setStroke" && !own(op.stroke, "colorKeys")) continue;
+    if (
+      op.op === "setStroke" &&
+      !own(op.stroke, "colorKeys") &&
+      dashSetKeys(op.stroke.dashes).length === 0
+    )
+      continue;
+    // A stroke addition writes keys only through keyed dash slots (D20).
+    if (op.op === "addStroke" && dashSetKeys(op.stroke.dashes).length === 0) continue;
     // Enabling or disabling remapping writes no keys; its keys are keys.
     if (op.op === "setTimeRemap" && op.keys === null) continue;
     if (
@@ -3213,7 +3350,9 @@ function applyMarkerOperation(op, layer, comp) {
       fail("HOST_EXCEPTION", "Native marker readback did not match the requested marker.");
   }
 }
-function targetProperty(layer, path, animated) {
+// expressionCleared: a setExpression earlier in the batch removed the
+// property's expression, so its native expression no longer counts.
+function targetProperty(layer, path, animated, expressionCleared) {
   var property = layer,
     i,
     spec = writeSpec(path),
@@ -3235,7 +3374,7 @@ function targetProperty(layer, path, animated) {
   if (!property) fail("PROPERTY_NOT_FOUND", "The target property does not exist.");
   if (property.isSeparationLeader && property.dimensionsSeparated)
     fail("UNSUPPORTED", "Separated Position is unsupported; use positionX/positionY.");
-  if (property.expressionEnabled)
+  if (property.expressionEnabled && expressionCleared !== true)
     fail("UNSUPPORTED", "Expression-driven properties are not writable.");
   if (typeof property.setValue !== "function")
     fail("PROPERTY_NOT_FOUND", "The target property is not writable.");
@@ -3514,8 +3653,12 @@ function frameTime(comp, frame) {
     fail("INVALID_VALUE", "Key frame must fall inside the target composition.");
   return time;
 }
+// Comp-batch preflight only: a precompose moveAttributes: false ref names the
+// kept layer itself, so its identity resolves to the kept layer's identity.
+var batchRefAliases = {};
 function targetIdentity(target) {
   if (own(target, "id")) return "$id:" + target.id;
+  if (own(batchRefAliases, "$ref:" + target.ref)) return batchRefAliases["$ref:" + target.ref];
   return "$ref:" + target.ref;
 }
 function ownedLayer(layer) {
@@ -3636,16 +3779,20 @@ function copyBatchKeyStates(states) {
   }
   return copied;
 }
+// Each paint field gets its own flags record: preflight marks fields keyed
+// one by one.
 function paintVectorNode(matchName) {
-  var flags = { keyed: false, expressionEnabled: false },
-    node = { matchName: matchName, children: null, paint: { color: flags, opacity: flags } };
+  function flags() {
+    return { keyed: false, expressionEnabled: false };
+  }
+  var node = { matchName: matchName, children: null, paint: { color: flags(), opacity: flags() } };
   if (matchName === contract.batch.shapes.stroke) {
-    node.paint.width = flags;
-    node.paint.lineCap = flags;
-    node.paint.lineJoin = flags;
-    node.paint.miterLimit = flags;
+    node.paint.width = flags();
+    node.paint.lineCap = flags();
+    node.paint.lineJoin = flags();
+    node.paint.miterLimit = flags();
     // A fresh stroke has an empty dashes group: settable, never keyed.
-    node.paint.dashes = flags;
+    node.paint.dashes = flags();
   }
   return node;
 }
@@ -3721,20 +3868,19 @@ function createdVectorNodes(op) {
   children[children.length] = paintVectorNode(shapes.fill);
   return [{ matchName: shapes.group, children: children, paint: null }];
 }
-function copyVectorNodes(nodes) {
-  var copied = [],
-    i,
-    entry;
-  if (nodes === null) return null;
-  for (i = 0; i < nodes.length; i += 1) {
-    entry = {
-      matchName: nodes[i].matchName,
-      children: copyVectorNodes(nodes[i].children),
-      paint: nodes[i].paint
-    };
-    if (own(nodes[i], "starType")) entry.starType = nodes[i].starType;
-    copied[copied.length] = entry;
+// A clone's vector model is an independent deep copy (paint and modifier
+// flags, gradient type, line join, star type, children): preflight mutates
+// the flags of one layer without touching the other.
+function copyVectorNodes(value) {
+  var copied, key, i;
+  if (value instanceof Array) {
+    copied = [];
+    for (i = 0; i < value.length; i += 1) copied[i] = copyVectorNodes(value[i]);
+    return copied;
   }
+  if (value === null || typeof value !== "object") return value;
+  copied = {};
+  for (key in value) if (own(value, key)) copied[key] = copyVectorNodes(value[key]);
   return copied;
 }
 // Bounded native model of a layer's current shape contents for ordered preflight.
@@ -3957,8 +4103,19 @@ function modifierParamProblem(param, value) {
   if (value instanceof Array && typeof value[0] === "object") {
     if (param.keyable !== true) return "a static value is required.";
     for (i = 0; i < value.length; i += 1)
-      if (!boundedNumber(value[i].value, param.min, param.max))
-        return "key values must be within " + param.min + ".." + param.max + ".";
+      if (
+        !boundedNumber(value[i].value, param.min, param.max) ||
+        (param.kind === "integer" && value[i].value !== Math.floor(value[i].value))
+      )
+        return (
+          "key values must be " +
+          (param.kind === "integer" ? "whole numbers " : "") +
+          "within " +
+          param.min +
+          ".." +
+          param.max +
+          "."
+        );
     return null;
   }
   if (param.kind === "enum")
@@ -5475,6 +5632,14 @@ function runCopyEffects(
           fail("LIMIT_EXCEEDED", "A layer holds at most 16 effects after copyEffects.");
         for (j = 0; j < fxSnapshots.length; j += 1)
           slots[slots.length] = { token: "-", matchName: fxSnapshots[j].matchName, nativeIndex: 0 };
+      } else if (effectModels && typeof effectModels[dstIdent] === "string") {
+        fail(
+          "UNSUPPORTED",
+          "The effects of this layer are not modelled; inspect it after the plan."
+        );
+      } else if (fxSnapshots.length > contract.batch.limits.effectsPerLayer) {
+        // A same-plan layer without a slot model starts with no effects.
+        fail("LIMIT_EXCEEDED", "A layer holds at most 16 effects after copyEffects.");
       }
       continue;
     }
@@ -5646,15 +5811,28 @@ function positionLeader(layer) {
   return pos;
 }
 function preflightSeparateDimensions(op, layer, identity, separatedInPlan) {
-  var pos, j;
+  var pos,
+    j,
+    child,
+    separatedNow = false;
   if (layer) {
     pos = positionLeader(layer);
     if (pos.expressionEnabled) fail("UNSUPPORTED", "Expression-driven Position is not separable.");
     if (pos.isSpatial)
       for (j = 1; j <= pos.numKeys; j += 1)
         if (pos.keyRoving(j)) fail("UNSUPPORTED", "Roving keys are unsupported.");
+    separatedNow = !!pos.dimensionsSeparated;
+    // While separated, the X/Y children carry their own expressions.
+    if (separatedNow)
+      for (j = 0; j < 2; j += 1) {
+        child = layer.property("ADBE Transform Group").property("ADBE Position_" + j);
+        if (child && child.expressionEnabled)
+          fail("UNSUPPORTED", "Expression-driven Position is not separable.");
+      }
   }
-  if (op.separate) separatedInPlan[identity] = true;
+  // Any change of a natively separated Position keeps later Position edits
+  // for a later plan: the native X/Y children are gone after a join.
+  if (op.separate || separatedNow) separatedInPlan[identity] = true;
   else delete separatedInPlan[identity];
 }
 function applySetSeparateDimensions(layer, op) {
@@ -5746,12 +5924,14 @@ function preflightBatch(batch) {
     originalLayers = {},
     fonts = {},
     placedComps = {},
+    placedTimed = {},
     placedItems = {},
     replaceSourceItems = {},
     createdTypes = {},
     textLengths = {},
     models = {},
     keyStates = {},
+    textKeyed = {},
     timingModels = {},
     remapOn = {},
     vectorModels = {},
@@ -5802,6 +5982,7 @@ function preflightBatch(batch) {
     key,
     // D27: layers whose Position was separated/joined earlier in this batch.
     separatedInPlan = {};
+  batchRefAliases = {};
   if (stateRevision(comp) !== batch.expectRevision)
     fail("STALE_STATE", "The project or comp changed since inspection. Inspect again.");
   if (
@@ -5825,6 +6006,13 @@ function preflightBatch(batch) {
     if (own(lockedState, identity)) return !!lockedState[identity];
     return !!(layer && layer.locked);
   }
+  // A ref's native layer: a clone's origin, or the native layer a precompose
+  // moveAttributes: false ref aliases (its identity is the kept "$id:").
+  function refLayer(identity) {
+    if (origins[identity]) return origins[identity];
+    if (identity.indexOf("$id:") === 0 && targets[identity]) return targets[identity];
+    return null;
+  }
   function resolve(target, anyKind) {
     var identity = targetIdentity(target),
       layer = null;
@@ -5837,7 +6025,7 @@ function preflightBatch(batch) {
       if (!own(targets, identity)) fail("LAYER_NOT_FOUND", "Unknown created-layer reference.");
       // A clone's native origin supplies unchanged capabilities and uncached
       // property snapshots. Ordered times/controls are independently copied below.
-      layer = origins[identity] || null;
+      layer = refLayer(identity);
     }
     if (own(lockedInPlan, identity) || isLayerLocked(identity, layer))
       fail("LAYER_LOCKED", "The target layer is locked.");
@@ -5933,6 +6121,15 @@ function preflightBatch(batch) {
           ) {
             fail("INVALID_VALUE", "Audio-only items do not have a visual position.");
           }
+          // A later setTimeRemap/freezeFrame needs a source with duration: a
+          // comp or moving footage (stills and solids are single frames).
+          placedTimed["$ref:" + op.ref] =
+            sourceItem instanceof CompItem ||
+            (sourceItem instanceof FootageItem &&
+              sourceItem.hasVideo === true &&
+              !!sourceItem.mainSource &&
+              sourceItem.mainSource.isStill === false &&
+              sourceItem.duration > 0);
           if (op.startFrame * comp.frameDuration >= comp.duration - 0.0000001)
             fail("INVALID_VALUE", "placeItem startFrame must be inside the comp duration.");
           if (op.above !== null) {
@@ -6059,7 +6256,9 @@ function preflightBatch(batch) {
           moved[targetIdentity(op.layers[j])] = true;
           if (
             own(userContent, targetIdentity(op.layers[j])) ||
-            (own(op.layers[j], "id") && layer && (!ownedLayer(layer) || holdsUserLayers(layer)))
+            (targetIdentity(op.layers[j]).indexOf("$id:") === 0 &&
+              layer &&
+              (!ownedLayer(layer) || holdsUserLayers(layer)))
           )
             userContent["$ref:" + op.ref] = true;
         }
@@ -6109,6 +6308,9 @@ function preflightBatch(batch) {
           targets["$ref:" + op.ref] = layer;
           graph["$ref:" + op.ref] = graph[targetIdentity(op.layers[0])];
           createdTypes["$ref:" + op.ref] = "precompose";
+          // The ref names the same native layer as the kept target: later
+          // operations on it share the target's batch state.
+          batchRefAliases["$ref:" + op.ref] = targetIdentity(op.layers[0]);
           continue;
         }
         for (key in moved) if (own(moved, key)) deleted[key] = true;
@@ -6137,7 +6339,7 @@ function preflightBatch(batch) {
           targets[identity] = layer;
         } else {
           if (!own(targets, identity)) fail("LAYER_NOT_FOUND", "Unknown created-layer reference.");
-          layer = origins[identity] || null;
+          layer = refLayer(identity);
         }
         if (own(lockedInPlan, identity))
           fail(
@@ -6292,6 +6494,14 @@ function preflightBatch(batch) {
                 " on a layer written by copyAnimation in the same plan; split into a later plan."
             );
         }
+        for (j = 0; j < op.layers.length; j += 1)
+          if (own(separatedInPlan, targetIdentity(op.layers[j])))
+            fail(
+              "VALIDATION_FAILED",
+              "Position separation changed earlier in this plan; " +
+                op.op +
+                " it in a later plan after inspecting again."
+            );
         preflightLayout(op, comp, resolve, graph, createdTypes, origins, expressionModels);
         continue;
       }
@@ -6339,7 +6549,7 @@ function preflightBatch(batch) {
         continue;
       }
       if (op.op === "setTimeRemap" || op.op === "freezeFrame") {
-        preflightTimeRemap(layer, op, comp, createdTypes[identity]);
+        preflightTimeRemap(layer, op, comp, createdTypes[identity], placedTimed[identity] === true);
         // A later stretch in the same batch must know AE derives a remapped
         // layer's duration from its keys.
         remapOn[identity] = op.op === "freezeFrame" || op.enabled === true;
@@ -6352,7 +6562,12 @@ function preflightBatch(batch) {
         if (stretchModel && typeof stretchModel.stretch === "number")
           stretchFrom = stretchModel.stretch;
         else if (layer && typeof layer.stretch === "number") stretchFrom = layer.stretch;
-        if (remapOn[identity] === true || (layer && layer.timeRemapEnabled === true))
+        // A same-plan setTimeRemap/freezeFrame decides the remap state.
+        if (
+          own(remapOn, identity)
+            ? remapOn[identity] === true
+            : !!(layer && layer.timeRemapEnabled === true)
+        )
           fail(
             "UNSUPPORTED",
             "A time-remapped layer cannot be stretched: AE takes its duration from the remap keys. Reset Time Remapping first."
@@ -6405,11 +6620,29 @@ function preflightBatch(batch) {
         if (layerCount > contract.limits.inspectLayers)
           fail("LIMIT_EXCEEDED", "Created layers would exceed the comp state-fencing limit.");
         if (op.ref !== null) {
+          // The new shape layer has no native object yet and is not the
+          // source layer: model it like the core does (source timing, no
+          // effects/masks/animators, unknown vector contents).
+          timing = timingModels[identity];
+          if (!timing)
+            timing = layer
+              ? { startTime: layer.startTime, inPoint: layer.inPoint, outPoint: layer.outPoint }
+              : { startTime: 0, inPoint: 0, outPoint: comp.duration };
           targets["$ref:" + op.ref] = null;
-          origins["$ref:" + op.ref] = layer;
+          origins["$ref:" + op.ref] = null;
           lockedState["$ref:" + op.ref] = false;
           graph["$ref:" + op.ref] = graph[identity];
           createdTypes["$ref:" + op.ref] = "createShape";
+          vectorModels["$ref:" + op.ref] = null;
+          effectModels["$ref:" + op.ref] = [];
+          maskModels["$ref:" + op.ref] = [];
+          animatorModels["$ref:" + op.ref] = null;
+          timingModels["$ref:" + op.ref] = {
+            startTime: timing.startTime,
+            inPoint: timing.inPoint,
+            outPoint: timing.outPoint,
+            shift: 0
+          };
         }
         continue;
       }
@@ -6514,13 +6747,18 @@ function preflightBatch(batch) {
         targets[cloneIdentity] = null;
         origins[cloneIdentity] = layer;
         lockedState[cloneIdentity] = false;
-        if (own(userContent, identity) || (own(op.layer, "id") && holdsUserLayers(layer)))
+        if (
+          own(userContent, identity) ||
+          (identity.indexOf("$id:") === 0 && holdsUserLayers(layer))
+        )
           userContent[cloneIdentity] = true;
         graph[cloneIdentity] = graph[identity];
         if (own(mattes, identity)) mattes[cloneIdentity] = mattes[identity];
         createdTypes[cloneIdentity] = createdTypes[identity];
         if (layer instanceof TextLayer) createdTypes[cloneIdentity] = "createText";
         if (own(textLengths, identity)) textLengths[cloneIdentity] = textLengths[identity];
+        if (own(textKeyed, identity)) textKeyed[cloneIdentity] = true;
+        if (own(separatedInPlan, identity)) separatedInPlan[cloneIdentity] = true;
         // Without an ordered model, the clone reads its unchanged native origin.
         for (key in expressionModels)
           if (own(expressionModels, key) && key.indexOf(identity + "/") === 0)
@@ -6530,7 +6768,10 @@ function preflightBatch(batch) {
         if (own(markerModels, identity))
           markerModels[cloneIdentity] = copyMarkerModel(markerModels[identity]);
         // Copied effects are addressable by later addEffect refs only.
-        if (own(effectModels, identity)) {
+        // An unmodelled ("incomplete") or preset-sealed stack stays so on the clone.
+        if (own(effectModels, identity) && typeof effectModels[identity] === "string")
+          effectModels[cloneIdentity] = effectModels[identity];
+        else if (own(effectModels, identity)) {
           effectModels[cloneIdentity] = [];
           for (j = 0; j < effectModels[identity].length; j += 1)
             effectModels[cloneIdentity][j] = {
@@ -6538,6 +6779,7 @@ function preflightBatch(batch) {
               matchName: effectModels[identity][j].matchName,
               nativeIndex: 0
             };
+          if (effectModels[identity].sealed) effectModels[cloneIdentity].sealed = true;
         }
         // Copied masks are addressable by later addMask refs only.
         if (own(maskModels, identity)) {
@@ -6604,9 +6846,12 @@ function preflightBatch(batch) {
         continue;
       }
       if (op.op === "delete") {
-        if (own(op.layer, "id") && layer && !ownedLayer(layer))
+        if (identity.indexOf("$id:") === 0 && layer && !ownedLayer(layer))
           fail("UNSUPPORTED", "Delete requires a complete current-version ownership marker.");
-        if (own(userContent, identity) || (own(op.layer, "id") && holdsUserLayers(layer)))
+        if (
+          own(userContent, identity) ||
+          (identity.indexOf("$id:") === 0 && holdsUserLayers(layer))
+        )
           fail("UNSUPPORTED", "Delete refuses a precomp layer whose comp holds user layers.");
         if (layer && typeof layer.remove !== "function")
           fail("UNSUPPORTED", "Layer deletion is unavailable.");
@@ -6747,6 +6992,11 @@ function preflightBatch(batch) {
           else targetText(layer);
         } else if (createdTypes[identity] !== "createText")
           fail("UNSUPPORTED", "Text edits require a text layer.");
+        // Source Text keyed earlier in this batch refuses static edits like
+        // natively keyed Source Text does.
+        if (op.op === "setTextKeys") textKeyed[identity] = true;
+        else if (own(textKeyed, identity))
+          fail("INVALID_VALUE", "Static text edits refuse keyed Source Text.");
         if (op.op === "setTextStyle" || op.op === "setTextRangeStyle") {
           if (own(op.style, "font")) fonts["$op:" + i] = installedFont(op.style.font);
           if (own(op.style, "justify")) justifyEnum(op.style.justify);
@@ -6791,7 +7041,13 @@ function preflightBatch(batch) {
       if (own(expressionModels, identity + "/" + op.path.join("/")))
         if (expressionModels[identity + "/" + op.path.join("/")])
           fail("UNSUPPORTED", "Expression-driven properties are not writable.");
-      if (layer) property = targetProperty(layer, op.path, op.op !== "setProperty");
+      if (layer)
+        property = targetProperty(
+          layer,
+          op.path,
+          op.op !== "setProperty",
+          expressionModels[identity + "/" + op.path.join("/")] === false
+        );
       timing = timingModels[identity];
       identity += "/" + op.path.join("/");
       if (!own(models, identity)) {
@@ -6959,23 +7215,46 @@ function preflightProject(batch) {
     }
     return "$root";
   }
-  // D34 review: simulated contains-edges (contained comp key -> container comp
-  // key) for comp placements made inside this plan. addSimContains refuses a
-  // cycle the plan itself would create (placeItem A into B, then B into A).
-  function simContainsCycle(containerKey, containedKey) {
-    var cursor = containerKey,
-      depth = 0;
-    while (cursor && depth < 256) {
-      if (cursor === containedKey) return true;
-      cursor = own(simContains, cursor) ? simContains[cursor] : "";
-      depth += 1;
+  // D34 review: simulated contains-edges (container comp key -> the comp keys
+  // placed into it) for comp placements made inside this plan. addSimContains
+  // refuses a cycle the plan would create, through any mix of plan edges and
+  // native nesting (placeItem A into B, then B into A; or B natively holds A,
+  // then B into C and C into A).
+  function simReaches(fromKey, toKey) {
+    var stack = [fromKey],
+      visited = {},
+      count = 0,
+      key,
+      item,
+      layer,
+      j;
+    while (stack.length > 0) {
+      key = stack.pop();
+      if (key === toKey) return true;
+      if (own(visited, key)) continue;
+      visited[key] = true;
+      count += 1;
+      if (count > contract.batch.limits.compNestComps)
+        fail("LIMIT_EXCEEDED", "Composition nesting exceeds the safe cycle-check item limit.");
+      if (own(simContains, key))
+        for (j = 0; j < simContains[key].length; j += 1) stack[stack.length] = simContains[key][j];
+      if (key.indexOf("$id:") === 0) {
+        item = findProjectItem(Number(key.substr(4)));
+        if (item instanceof CompItem)
+          for (j = 1; j <= item.numLayers; j += 1) {
+            layer = item.layer(j);
+            if (layer && layer.source instanceof CompItem)
+              stack[stack.length] = "$id:" + layer.source.id;
+          }
+      }
     }
     return false;
   }
   function addSimContains(containerKey, containedKey) {
-    if (simContainsCycle(containerKey, containedKey))
+    if (simReaches(containedKey, containerKey))
       fail("INVALID_VALUE", "Placing this item would create a composition cycle within this plan.");
-    simContains[containedKey] = containerKey;
+    if (!own(simContains, containerKey)) simContains[containerKey] = [];
+    simContains[containerKey][simContains[containerKey].length] = containedKey;
   }
   if (projectRevision() !== batch.expectRevision)
     fail("STALE_STATE", "The project changed since inspection. Inspect again.");
@@ -7108,6 +7387,14 @@ function preflightProject(batch) {
           !own(simCompRefs, "$" + op.item.ref)
         ) {
           fail("INVALID_VALUE", "placeItem item must be footage or a composition, not a folder.");
+        } else if (
+          own(simFootageRefs, "$" + op.item.ref) &&
+          importExtClass(simFootageExt["$" + op.item.ref]) === "audio" &&
+          op.position !== null
+        ) {
+          // A same-plan import is not imported yet: its audio extension stands
+          // in for the native audio-only check placeItem runs when it executes.
+          fail("INVALID_VALUE", "Audio-only items do not have a visual position.");
         } else if (own(simCompRefs, "$" + op.item.ref)) {
           addSimContains(
             own(op.comp, "id") ? "$id:" + targetComp.id : "$ref:" + op.comp.ref,
@@ -9637,6 +9924,7 @@ function nativeAnimatorSlots(layer) {
       for (j = 1; j <= sels.numProperties; j += 1) {
         sel = sels.property(j);
         selectors[selectors.length] = {
+          matchName: sel.matchName,
           start: animatorPropState(sel, A.start),
           end: animatorPropState(sel, A.end),
           offset: animatorPropState(sel, A.offset)
@@ -9693,9 +9981,10 @@ function animatorSlotIndex(slots, op) {
 }
 function selectorFieldCheck(selector, field, value, comp) {
   var i;
+  // Keys under an expression would be overridden by it: refuse both writes.
+  if (selector[field].expressionEnabled)
+    fail("UNSUPPORTED", "Expression-driven selector properties are not writable.");
   if (typeof value === "number") {
-    if (selector[field].expressionEnabled)
-      fail("UNSUPPORTED", "Expression-driven selector properties are not writable.");
     if (selector[field].keyed)
       fail("INVALID_VALUE", "Remove keys before setting a static selector value.");
     return;
@@ -9748,6 +10037,10 @@ function preflightTextAnimator(op, slots, layer, comp) {
   if (selectorIndex > slot.selectors.length)
     fail("PROPERTY_NOT_FOUND", "The animator has no selector at that index.");
   selector = slot.selectors[selectorIndex - 1];
+  // Only Range selectors carry the patched properties; an Expression or
+  // Wiggly selector refuses before any write.
+  if (own(selector, "matchName") && selector.matchName !== contract.batch.textAnimators.selector)
+    fail("UNSUPPORTED", "Only Range selectors are writable; this selector is another kind.");
   for (f = 0; f < fields.length; f += 1)
     if (own(op.patch, fields[f]))
       selectorFieldCheck(selector, fields[f], op.patch[fields[f]], comp);
@@ -9819,7 +10112,7 @@ function applySelectorPatch(sel, patch, comp) {
       for (j = 0; j < value.length; j += 1) {
         time = frameTime(comp, value[j].frame);
         kIdx = prop.nearestKeyIndex(time);
-        easeEffectKey(prop, kIdx, value[j].ease);
+        easeEffectKey(prop, kIdx, value[j]);
       }
     }
   }
@@ -9949,6 +10242,7 @@ function validateTextAnimatorOperation(op, animatorRefs, index) {
 // Hold keys on Source Text; replaces every existing key.
 function applyTextKeys(layer, op, comp) {
   var source = targetTextSource(layer),
+    name = layer.name,
     i,
     time,
     kIdx,
@@ -9978,6 +10272,9 @@ function applyTextKeys(layer, op, comp) {
     if (!value || value.text !== op.keys[i - 1].text)
       fail("HOST_EXCEPTION", "A Source Text key did not read back with its requested text.");
   }
+  // Like editBatchText: AE may rename implicitly named text when its content
+  // changes; text keys do not grant rename permission.
+  if (layer.name !== name) layer.name = name;
 }
 // Shared TextDocument style writer for setTextStyle, createText.style and
 // setTextRangeStyle. Setting any stroke field implies applyStroke true unless
@@ -10375,18 +10672,33 @@ function applyPresetOperation(op, layer, tokens, comp, context) {
     i,
     j,
     mn;
+  // An expression the preset brought: on a new property, on one without an
+  // expression before, or replacing the text an expression had before.
+  function presetExpression(entry) {
+    return (
+      entry.added ||
+      !own(beforeExpr, "$" + entry.key) ||
+      entry.property.expression !== beforeExpr["$" + entry.key]
+    );
+  }
+  // Removes a preset expression; one that replaced an earlier expression gets
+  // that earlier text back.
+  function dropPresetExpression(entry) {
+    if (!entry.added && own(beforeExpr, "$" + entry.key))
+      entry.property.expression = beforeExpr["$" + entry.key];
+    else entry.property.expression = "";
+  }
   function stripPresetExpressions(block) {
     var exprScan, idx;
     if (op.expressions) return;
     exprScan = scanLayerExpressions(layer, block);
     for (idx = 0; idx < exprScan.length; idx += 1)
-      if (exprScan[idx].added || !own(beforeExpr, "$" + exprScan[idx].key))
-        exprScan[idx].property.expression = "";
+      if (presetExpression(exprScan[idx])) dropPresetExpression(exprScan[idx]);
   }
   file = resolvePresetFile(op.file);
   checkPresetHeader(file);
   scan = scanLayerExpressions(layer, null);
-  for (i = 0; i < scan.length; i += 1) beforeExpr["$" + scan[i].key] = true;
+  for (i = 0; i < scan.length; i += 1) beforeExpr["$" + scan[i].key] = scan[i].property.expression;
   // AE applies a preset to the comp's selected layers, not to the layer it is
   // called on (native-verified AE 26.5, 2026-11-24): select only the target.
   // The batch restores the user's selection afterwards.
@@ -10442,10 +10754,10 @@ function applyPresetOperation(op, layer, tokens, comp, context) {
   // Expressions the preset brought (new properties; its effects counted as new).
   scan = scanLayerExpressions(layer, { start: start, count: count });
   for (i = 0; i < scan.length; i += 1)
-    if (scan[i].added || !own(beforeExpr, "$" + scan[i].key)) {
+    if (presetExpression(scan[i])) {
       if (op.expressions) report.expressionsKept += 1;
       else {
-        scan[i].property.expression = "";
+        dropPresetExpression(scan[i]);
         report.expressionsRemoved += 1;
       }
     }
@@ -10736,7 +11048,9 @@ function preflightLayout(op, comp, resolve, graph, createdTypes, origins, expres
     }
     if (existing.nullLayer)
       fail("UNSUPPORTED", op.op + " refuses layers without a measurable box (null).");
-    if (existing.parent) fail("UNSUPPORTED", op.op + " refuses parented layers (v1).");
+    // The graph holds the plan's parent links (a same-plan setParent included).
+    if (!own(graph, ident) && existing.parent)
+      fail("UNSUPPORTED", op.op + " refuses parented layers (v1).");
     group = existing.property("ADBE Transform Group");
     posProp = group ? group.property("ADBE Position") : null;
     if (!posProp) fail("PROPERTY_NOT_FOUND", "Required 2D transform property is unavailable.");
@@ -11707,7 +12021,7 @@ function preflightCompSettings(comp, op) {
     durationFrames;
   if (own(patch, "frameRate")) fps = patch.frameRate;
   if (own(patch, "durationFrames")) durationFrames = patch.durationFrames;
-  else durationFrames = Math.round(comp.duration * comp.frameRate);
+  else durationFrames = Math.round(comp.duration * fps);
   if (own(patch, "durationFrames") && patch.durationFrames / fps > cs.durationSeconds)
     fail(
       "LIMIT_EXCEEDED",
@@ -11875,10 +12189,11 @@ function remapSourceTime(comp, sourceFrame) {
 }
 // A same-plan layer has no native object during preflight. AE remaps only a
 // source with duration (a comp layer or timed footage), so of the created kinds
-// just a placed comp layer qualifies: solids, still images and adjustment layers
-// have a single-frame source and refuse natively.
-function createdKindHasDuration(kind) {
-  return kind === "placeComp";
+// just a placed comp layer or a placeItem of a comp or moving footage
+// qualifies: solids, still images and adjustment layers have a single-frame
+// source and refuse natively.
+function createdKindHasDuration(kind, timed) {
+  return kind === "placeComp" || (kind === "placeItem" && timed === true);
 }
 // precompose moveAttributes: false needs a layer with a source at all, which
 // solids, adjustment layers, images and comps all have.
@@ -11891,16 +12206,17 @@ function createdKindHasSource(kind) {
     kind === "placeItem"
   );
 }
-function preflightTimeRemap(layer, op, comp, createdKind) {
+function preflightTimeRemap(layer, op, comp, createdKind, timed) {
   var i,
-    available = layer ? !!timeRemapProperty(layer) : createdKindHasDuration(createdKind);
+    available = layer ? !!timeRemapProperty(layer) : createdKindHasDuration(createdKind, timed);
   if (!available)
     fail(
       "UNSUPPORTED",
       "Time remapping needs a layer whose source has duration (a precomp or timed footage); solids, stills, adjustment, text, shape and null layers cannot be time-remapped."
     );
   if (op.op === "freezeFrame") {
-    frameTime(comp, op.frame);
+    // op.frame is a source frame (the key sits at the layer's in-point), so it
+    // may lie past the target comp's end; only the native bound applies.
     remapSourceTime(comp, op.frame);
     return;
   }
@@ -12392,7 +12708,13 @@ function applyBatch(batch, result) {
     animatorTokens = {},
     completed = 0;
   if (batch.compId === null) context = preflightProject(batch);
-  else context = preflightBatch(batch);
+  else {
+    try {
+      context = preflightBatch(batch);
+    } finally {
+      batchRefAliases = {};
+    }
+  }
   comp = context.comp;
   try {
     app.beginUndoGroup("Motion MCP: " + batch.summary.substr(0, 80));

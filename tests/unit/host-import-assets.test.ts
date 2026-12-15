@@ -658,3 +658,75 @@ test("ES3 host importFile accepts macOS POSIX paths and refuses traversal or ~",
     assert.equal(res.error?.code, "INVALID_VALUE", bad);
   }
 });
+
+test("ES3 host project preflight refuses a positioned placeItem of a same-plan audio import", () => {
+  const h = native();
+  h.evaluate(`
+    stubFiles["C:\\\\media\\\\sfx.wav"] = { length: 2048, width: 0, height: 0, hasVideo: false, hasAudio: true, duration: 1, isStill: false };
+  `);
+  const before = h.projectRev();
+  const result = h.applyProject([
+    {
+      op: "importFile",
+      ref: "aud",
+      file: "C:\\media\\sfx.wav",
+      as: "footage",
+      sequence: false,
+      frameRate: null,
+      folder: null
+    },
+    {
+      op: "placeItem",
+      ref: "la",
+      item: { ref: "aud" },
+      comp: { id: 12 },
+      name: null,
+      position: [100, 100],
+      startFrame: 0,
+      above: null
+    }
+  ]);
+  assert.equal(result.status, "error", JSON.stringify(result));
+  assert.equal(result.error!.code, "INVALID_VALUE");
+  assert.equal(result.error!.partialChanges, false, JSON.stringify(result.error));
+  assert.equal(h.projectRev(), before);
+});
+
+test("ES3 host project preflight refuses comp cycles through several plan edges and native nesting", () => {
+  const h = native();
+  const ids = h.evaluate<number[]>(`(function () {
+    app.beginUndoGroup("comps");
+    var a = app.project.items.addComp("A", 100, 100, 1, 2, 30);
+    var b = app.project.items.addComp("B", 100, 100, 1, 2, 30);
+    var c = app.project.items.addComp("C", 100, 100, 1, 2, 30);
+    var d = app.project.items.addComp("D", 100, 100, 1, 2, 30);
+    var e = app.project.items.addComp("E", 100, 100, 1, 2, 30);
+    d.layers.add(e);
+    app.endUndoGroup();
+    return [a.id, b.id, c.id, d.id, e.id];
+  })()`);
+  const [a, b, c, d, e] = ids as [number, number, number, number, number];
+  const place = (item: number, comp: number) => ({
+    op: "placeItem",
+    ref: "p" + item + "_" + comp,
+    item: { id: item },
+    comp: { id: comp },
+    name: null,
+    position: null,
+    startFrame: 0,
+    above: null
+  });
+  for (const operations of [
+    // A into B, A into C (a second container of A), then B into A.
+    [place(a, b), place(a, c), place(b, a)],
+    // D natively holds E: D into C, then C into E.
+    [place(d, c), place(c, e)]
+  ]) {
+    const before = h.projectRev();
+    const result = h.applyProject(operations);
+    assert.equal(result.status, "error", JSON.stringify(operations));
+    assert.equal(result.error?.code, "INVALID_VALUE", JSON.stringify(result.error));
+    assert.equal(result.error?.partialChanges, false);
+    assert.equal(h.projectRev(), before);
+  }
+});

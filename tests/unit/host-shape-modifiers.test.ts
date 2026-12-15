@@ -3,6 +3,7 @@ import { test } from "node:test";
 import { createContext, runInContext } from "node:vm";
 import {
   BATCH_CONTRACT,
+  batchProblem,
   validateHostResult,
   type BatchOperation,
   type HostBatch,
@@ -217,6 +218,16 @@ test("ES3 host refuses unknown, malformed and out-of-range modifier params befor
     [modifier(id, "repeater", { radius: 4 }), "UNSUPPORTED"],
     [modifier(id, "repeater", { copies: -1 }), "INVALID_VALUE"],
     [modifier(id, "repeater", { copies: 2.5 }), "INVALID_VALUE"],
+    // Keyed integer params take whole-number key values too (batch review 24).
+    [
+      modifier(id, "repeater", {
+        copies: [
+          { frame: 0, value: 2.5, ease: "linear" },
+          { frame: 10, value: 4, ease: "linear" }
+        ]
+      }),
+      "INVALID_VALUE"
+    ],
     [modifier(id, "repeater", { composite: "sideways" }), "INVALID_VALUE"],
     [modifier(id, "repeater", { position: [0, 0, 0] }), "INVALID_VALUE"],
     [modifier(id, "wigglePaths", { points: "sharp" }), "INVALID_VALUE"],
@@ -267,4 +278,27 @@ test("ES3 host adds every supported type with AE's own defaults", () => {
       else assert.deepEqual(paramState.value, param.default);
     }
   }
+});
+
+test("ES3 host and Node both cap shape modifiers added by one batch", () => {
+  const f = fixture();
+  const id = f.setup();
+  const before = f.revision();
+  const operations = Array.from({ length: BATCH_CONTRACT.limits.shapeModifiersAdded + 1 }, () =>
+    modifier(id, "repeater", { copies: 2 })
+  );
+  const node = batchProblem({
+    schemaVersion: 1,
+    taskId: "shape_modifiers",
+    summary: "Shape modifiers",
+    compId: 12,
+    expectRevision: before,
+    operations
+  } as HostBatch);
+  assert.equal(node?.code, "LIMIT_EXCEEDED");
+  const result = f.apply(operations);
+  assert.equal(result.status, "error");
+  assert.equal(result.error?.code, "LIMIT_EXCEEDED", JSON.stringify(result.error));
+  assert.equal(result.error?.operationIndex, node?.operationIndex);
+  assert.equal(f.revision(), before);
 });
