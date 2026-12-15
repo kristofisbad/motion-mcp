@@ -34,6 +34,24 @@ function samePath(a: string, b: string): boolean {
 function fail(message: string): never {
   throw new MotionAgentError(agentError("RENDER_FAILED", message));
 }
+const PNG_SIGNATURE = [137, 80, 78, 71, 13, 10, 26, 10];
+const PNG_IEND = [0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130];
+function hasCompletePng(bytes: Uint8Array): boolean {
+  return (
+    bytes.length >= PNG_SIGNATURE.length + PNG_IEND.length &&
+    PNG_SIGNATURE.every((value, index) => bytes[index] === value) &&
+    PNG_IEND.every((value, index) => bytes[bytes.length - PNG_IEND.length + index] === value)
+  );
+}
+function isPermanentPngError(message: string): boolean {
+  return (
+    message.includes("exceeds the visual comparison limit") ||
+    message.includes("exceed the visual comparison limit") ||
+    message.includes("are supported") ||
+    message.includes("not supported") ||
+    message.includes("Unsupported PNG")
+  );
+}
 // Distinct key/timing frames a plan wrote, evenly sampled to the render limit.
 export function planFrames(plan: EditPlan): number[] {
   const frames = new Set<number>();
@@ -75,10 +93,15 @@ export async function collectRenders(
         if (existsSync(path)) {
           if (typeof file.path !== "string" || !existsSync(file.path) || !samePath(file.path, path))
             fail("The host named a render file outside the render folder.");
+          let bytes: Uint8Array | undefined;
           try {
-            prepared = prepareFrame(readFileSync(path), maxSize);
+            bytes = readFileSync(path);
+            prepared = prepareFrame(bytes, maxSize);
             break;
-          } catch {
+          } catch (error) {
+            const message = error instanceof Error ? error.message : String(error);
+            if (bytes !== undefined && (hasCompletePng(bytes) || isPermanentPngError(message)))
+              fail("Frame " + file.frame + " could not be decoded: " + message);
             // Still being written: AE returns before the PNG is complete (D4).
           }
         }

@@ -21,6 +21,8 @@ import {
 } from "@motion-mcp/contracts";
 import { compilePlan, validatePlan } from "@motion-mcp/core";
 import { loadOwnerActionBundles } from "../../scripts/owner-actions.mjs";
+// @ts-expect-error script has no .d.mts declaration file
+import { enableOwnerActionInHostSource } from "../../scripts/run-ae-owner-action.mjs";
 import { FakeAe } from "../fake-ae/fake-ae";
 import { hostSource } from "../fixtures/host-source";
 import { editPlan } from "../fixtures/plans";
@@ -504,4 +506,70 @@ test("pinned AutoCarousel core bundle matches git show at pinned commit and is i
   } finally {
     await rm(emptyDir, { recursive: true, force: true });
   }
+});
+
+test("checkOwnerActionCollisions catches hoisted var declarations inside top-level blocks", async () => {
+  const { checkOwnerActionCollisions } = await import("../../scripts/owner-actions.mjs");
+  // Hoisted var inside if / for / try blocks collides with host/batch scope.
+  for (const snippet of [
+    "if (true) { var clash = 1; }",
+    "for (var clash = 0; clash < 1; clash += 1) {}",
+    "try { var clash = 1; } catch (e) {}"
+  ]) {
+    assert.throws(
+      () =>
+        checkOwnerActionCollisions("(function(contract){ var clash = 0; })();", "", [
+          { id: "bad", source: snippet }
+        ]),
+      /collides with host\/batch/,
+      snippet
+    );
+  }
+  // Hoisted var inside another bundle's block collides across bundles.
+  assert.throws(
+    () =>
+      checkOwnerActionCollisions("(function(contract){})();", "", [
+        { id: "a", source: "if (true) { var shared = 1; }" },
+        { id: "b", source: "var shared = 2;" }
+      ]),
+    /collides with bundle "a"/
+  );
+  // Function-scoped var and catch parameters do not leak to the top-level scope.
+  assert.doesNotThrow(() =>
+    checkOwnerActionCollisions(
+      "(function(contract){ var inner = 1; try {} catch (err) {} })();",
+      "",
+      [
+        {
+          id: "ok",
+          source: "(function(){ var inner = 2; })(); try {} catch (err) {}"
+        }
+      ]
+    )
+  );
+});
+
+test("enableOwnerActionInHostSource flips only the target action entry", () => {
+  const sample = JSON.stringify({
+    ownerActions: [
+      {
+        id: "autocarousel.create",
+        params: [{ name: "mode", options: ["2D", "3D"] }],
+        covered: true
+      },
+      {
+        id: "future.action",
+        params: [{ name: "nested", note: "has } brace in string" }],
+        covered: false
+      }
+    ]
+  });
+  // Already-covered target must NOT flip a later uncovered action's flag.
+  assert.equal(enableOwnerActionInHostSource(sample, "autocarousel.create"), sample);
+  // Uncovered target flips only its own covered flag.
+  const flipped = JSON.parse(enableOwnerActionInHostSource(sample, "future.action")) as {
+    ownerActions: { id: string; covered: boolean }[];
+  };
+  assert.equal(flipped.ownerActions[0]!.covered, true);
+  assert.equal(flipped.ownerActions[1]!.covered, true);
 });

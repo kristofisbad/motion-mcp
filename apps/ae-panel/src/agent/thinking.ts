@@ -58,6 +58,7 @@ export function thinkingLevelsForModel(
     return ANTHROPIC_THINKING_LEVELS;
   }
   if (!model) return [];
+  if (modelCaps?.[provider]?.[model] === "none") return [];
   const base = model.includes("/") ? model.slice(model.lastIndexOf("/") + 1) : model;
   if (/^claude-/i.test(base)) return OPENAI_THINKING_LEVELS;
   if (/^(?:o\d|gpt-5)/i.test(base)) return OPENAI_THINKING_LEVELS;
@@ -65,6 +66,5 @@ export function thinkingLevelsForModel(
   if (/^magistral/i.test(base)) return MAGISTRAL_THINKING_LEVELS;
   if (/^deepseek-(?:reasoner|r1)/i.test(base)) return OPENAI_THINKING_LEVELS;
   if (NON_THINKING_FAMILY.test(base)) return [];
-  if (modelCaps?.[provider]?.[model] === "none") return [];
   return OPENAI_THINKING_LEVELS;
 }

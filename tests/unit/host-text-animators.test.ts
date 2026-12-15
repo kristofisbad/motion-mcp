@@ -388,3 +388,78 @@ test("setTextRangeStyle uses native characterRange(start0, end) and refuses span
   assert.equal(created.error?.code, "INVALID_VALUE");
   assert.equal(created.createdLayerIds.length, 0);
 });
+
+test("textAnimatorsSnapshot reads Index properties when Units is index and survives unreadable property values", () => {
+  const f = fixture();
+  const created = f.apply([
+    structuredClone(create),
+    {
+      op: "addTextAnimator",
+      layer: { ref: "title" },
+      ref: "anim",
+      name: "IndexAnim",
+      properties: { opacity: 25 },
+      selector: null
+    }
+  ]);
+  assert.equal(created.status, "ok", JSON.stringify(created));
+  const layerId = created.createdLayerIds[0]!;
+  // Switch selector to Index units, populate index Start/End/Offset, and make
+  // hidden percent Start throw on .value access to simulate unreadable native state.
+  f.evaluate(`(function () {
+    var layer = comp.layer(1);
+    var node = layer.animators.nodes[0].selectors[0];
+    groupDepth = 1;
+    node.units.value = 2;
+    node.index.start.setValue(1);
+    node.index.end.setValue(4);
+    node.index.offset.setValue(2);
+    groupDepth = 0;
+    Object.defineProperty(node.percent.start, "value", {
+      get: function () { throw new Error("hidden property unreadable"); }
+    });
+  })()`);
+  const inspected = f.call("inspectLayers", { compId: 12, layerIds: [layerId] });
+  assert.equal(inspected.status, "ok", JSON.stringify(inspected));
+  const layers = (
+    inspected.data as {
+      layers: {
+        textAnimators: {
+          items: {
+            properties: Record<string, { value: unknown; keyed: boolean }>;
+            selectors: {
+              units: string;
+              start: { value: unknown };
+              end: { value: unknown };
+              offset: { value: unknown };
+            }[];
+          }[];
+        };
+      }[];
+    }
+  ).layers;
+  const sel = layers[0]!.textAnimators.items[0]!.selectors[0]!;
+  assert.equal(sel.units, "index");
+  assert.equal(sel.start.value, 1);
+  assert.equal(sel.end.value, 4);
+  assert.equal(sel.offset.value, 2);
+  // Also ensure an unreadable property value falls back to null instead of throwing HOST_EXCEPTION.
+  f.evaluate(`(function () {
+    var node = comp.layer(1).animators.nodes[0].selectors[0];
+    Object.defineProperty(node.index.offset, "value", {
+      get: function () { throw new Error("unreadable"); }
+    });
+  })()`);
+  const inspectedAfter = f.call("inspectLayers", { compId: 12, layerIds: [layerId] });
+  assert.equal(inspectedAfter.status, "ok", JSON.stringify(inspectedAfter));
+  const selAfter = (
+    inspectedAfter.data as {
+      layers: {
+        textAnimators: {
+          items: { selectors: { offset: { value: unknown; keyed: boolean } }[] }[];
+        };
+      }[];
+    }
+  ).layers[0]!.textAnimators.items[0]!.selectors[0]!;
+  assert.deepEqual(selAfter.offset, { value: null, keyed: false, expressionEnabled: false });
+});

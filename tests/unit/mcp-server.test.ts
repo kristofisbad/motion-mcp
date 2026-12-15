@@ -3,6 +3,7 @@ import { test } from "node:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import {
+  BATCH_CONTRACT,
   DETAIL_OPERATIONS,
   listCoveredOwnerActions,
   BUILD_ID,
@@ -27,6 +28,7 @@ import {
   SCENE_GUIDE_URI,
   RECREATION_GUIDE_URI,
   SELF_CHECK_URI,
+  SERVER_INSTRUCTIONS,
   TOOLS,
   INSPECT_LAYERS_CHARS
 } from "../../apps/mcp-server/src/server";
@@ -108,10 +110,11 @@ test("lists exactly the Stage 3-4 tools with the contracts' EditPlan schema and 
       assert.ok(apply.description!.includes('{op: "' + name + '"'));
     }
   }
-  // Stage 17 D23: 16,323 chars rounded up to 16,400 + 600 headroom; 2026-12-11
-  // the op enum was dropped (16,294 with items 7 and 11 shipped); 2026-12-15
-  // +100 for createdCompRevisions and a typed schemaVersion (Mistral sent "1").
-  assert.ok(JSON.stringify(tools).length < 17600, "tool definitions stay compact");
+  // Deduplicated descriptions + complete overrides/list_items schemas: about 16,970 chars (+~1% headroom).
+  assert.ok(
+    JSON.stringify(tools).length < 17150,
+    `tool definitions stay compact (${JSON.stringify(tools).length} chars)`
+  );
   assert.ok(!apply.description!.includes("MaskSpec ="));
   assert.ok(!client.getInstructions()!.includes("vertex count"));
   assert.ok(TOOLS.every((tool) => tool.inputSchema.type === "object"));
@@ -128,7 +131,7 @@ test("tool definitions stay compact when expressions are enabled", async () => {
     assert.ok(apply.description!.includes("setExpression"));
     // Stage 17 D23 + D28: detail op names are listed, signatures on demand.
     assert.ok(
-      JSON.stringify(tools).length < 18000,
+      JSON.stringify(tools).length < 17200,
       `tool definitions with expressions ON stay compact (${JSON.stringify(tools).length} chars)`
     );
   } finally {
@@ -660,4 +663,77 @@ test("inspect_layers keeps only the requested fields and caps the reply size", a
     ids
   );
   assert.match(capped.data.warnings.join(" "), /call again with layerIds/);
+});
+
+test("every tool inputSchema recursively defines array items and types every enum/const", () => {
+  const walk = (node: unknown, path: string): void => {
+    if (typeof node !== "object" || node === null) return;
+    if (Array.isArray(node)) {
+      node.forEach((entry, index) => walk(entry, `${path}[${index}]`));
+      return;
+    }
+    const schema = node as Record<string, unknown>;
+    if (schema.type === "array")
+      assert.ok(schema.items !== undefined, `${path}: array schema missing items`);
+    if ("enum" in schema || "const" in schema)
+      assert.equal(typeof schema.type, "string", `${path}: enum/const schema missing type`);
+    if (typeof schema.properties === "object" && schema.properties !== null)
+      for (const [key, value] of Object.entries(schema.properties as Record<string, unknown>))
+        walk(value, `${path}.properties.${key}`);
+    if (schema.items !== undefined) walk(schema.items, `${path}.items`);
+    for (const key of ["anyOf", "oneOf", "allOf"])
+      if (Array.isArray(schema[key])) walk(schema[key], `${path}.${key}`);
+    if (typeof schema.additionalProperties === "object" && schema.additionalProperties !== null)
+      walk(schema.additionalProperties, `${path}.additionalProperties`);
+  };
+  for (const tool of TOOLS) walk(tool.inputSchema, `${tool.name}.inputSchema`);
+
+  const listItems = TOOLS.find((tool) => tool.name === "ae_list_items")!;
+  assert.equal((listItems.inputSchema.properties.type as { type?: string }).type, "string");
+  const render = TOOLS.find((tool) => tool.name === "ae_render_frame")!;
+  const renderProps = render.inputSchema.properties;
+  assert.equal((renderProps.compIds.items as { minimum?: number }).minimum, 1);
+  assert.equal((renderProps.timeoutMs as { minimum?: number }).minimum, 1000);
+  const overrideProps = renderProps.overrides.items.properties;
+  assert.ok("layer" in overrideProps && "property" in overrideProps && "value" in overrideProps);
+});
+
+test("ae_list_comps and ae_list_fonts enforce query maxLength 100 at runtime", async () => {
+  const { call } = await connect(new FakeAe());
+  assert.equal((await call("ae_list_comps", { query: "a".repeat(100) })).isError, false);
+  await assert.rejects(call("ae_list_comps", { query: "a".repeat(101) }), /Invalid comp query/);
+  assert.equal((await call("ae_list_fonts", { query: "a".repeat(100) })).isError, false);
+  await assert.rejects(call("ae_list_fonts", { query: "a".repeat(101) }), /Invalid font query/);
+});
+
+test("ae_capabilities drops expressions from unsupported when expressions are enabled", async () => {
+  const { call } = await connect(new FakeAe());
+  const disabled = await call("ae_capabilities");
+  assert.ok(disabled.data.unsupported.includes("expressions"));
+  setExpressionsOverride(true);
+  try {
+    const enabled = await call("ae_capabilities");
+    assert.ok(enabled.data.operations.includes("setExpression"));
+    assert.ok(!enabled.data.unsupported.includes("expressions"));
+  } finally {
+    setExpressionsOverride(false);
+  }
+});
+
+test("instructions, setTimeStretch notes/guide and self-check guide match shipped contracts", async () => {
+  for (const op of BATCH_CONTRACT.projectOperations)
+    assert.ok(SERVER_INSTRUCTIONS.includes(op), `SERVER_INSTRUCTIONS missing project op: ${op}`);
+  const { client, call } = await connect(new FakeAe());
+  const stretch = await call("ae_capabilities", { ops: ["setTimeStretch"] });
+  const notes = (stretch.data.ops[0] as { notes: string }).notes;
+  assert.doesNotMatch(notes, /key times do not move/i);
+  assert.match(notes, /carries existing keys/);
+  const using = ((await client.readResource({ uri: GUIDE_URI })).contents[0] as { text: string })
+    .text;
+  assert.doesNotMatch(using, /keep their comp times/i);
+  assert.match(using, /carries existing keys/);
+  const selfCheck = (
+    (await client.readResource({ uri: SELF_CHECK_URI })).contents[0] as { text: string }
+  ).text;
+  assert.doesNotMatch(selfCheck, /cannot do\s*\([^)]*masks/i);
 });

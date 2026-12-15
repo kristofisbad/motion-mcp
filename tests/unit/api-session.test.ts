@@ -8,10 +8,12 @@ import {
   DEFAULT_API_MODEL,
   MAX_ROUNDS,
   MAX_SAME_ERROR,
+  PRUNED_IMAGE_NOTE,
   SAME_ERROR_STOP,
   createApiSession,
   describeError,
   pruneSessions,
+  pruneToolResultImages,
   NOT_RUN,
   repairHistory,
   toResultContent,
@@ -627,4 +629,72 @@ test("system prompt uses ask_comp_settings instruction only when the tool is pre
   assert.match(sysText, /call ask_comp_settings \(with matchCompId when the user is in a comp\)/);
   assert.match(sysText, /never pick them yourself/);
   assert.ok(!PANEL_PROMPT.includes("ask_comp_settings"), "Claude Code prompt stays unchanged");
+});
+
+test("long session with 5 renders sends only the newest 2 images to Anthropic while keeping stored history", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "api-session-prune-"));
+  const replies: Reply[] = [];
+  for (let i = 1; i <= 5; i++) {
+    replies.push({
+      content: [
+        { type: "tool_use", id: `toolu_${i}`, name: "ae_render_frame", input: { frame: i } }
+      ],
+      stop_reason: "tool_use"
+    });
+  }
+  replies.push(text("Done."));
+  const { api, seen } = fakeApi(replies);
+  let renderCount = 0;
+  const host: ToolHost = {
+    tools: [{ name: "ae_render_frame", description: "Render", inputSchema: { type: "object" } }],
+    instructions: "",
+    async call() {
+      renderCount++;
+      return {
+        content: [
+          { type: "text", text: `{"status":"ok","frame":${renderCount}}` },
+          { type: "image", data: `ANTHROPIC_IMG_${renderCount}`, mimeType: "image/png" }
+        ],
+        isError: false
+      };
+    }
+  };
+  const session = createApiSession({
+    api,
+    host,
+    sessionsDir: dir,
+    model: null,
+    effort: null,
+    resume: null,
+    emit: () => undefined
+  });
+
+  await session.send("render 5 frames");
+  assert.equal(seen.length, 6);
+
+  const sentImages: string[] = [];
+  let prunedNotes = 0;
+  for (const msg of seen[5].messages as { role: string; content: unknown }[]) {
+    if (msg.role !== "user" || !Array.isArray(msg.content)) continue;
+    for (const block of msg.content as { type?: string; content?: unknown }[]) {
+      if (block.type !== "tool_result" || !Array.isArray(block.content)) continue;
+      for (const part of block.content as {
+        type?: string;
+        text?: string;
+        source?: { data?: string };
+      }[]) {
+        if (part.type === "image" && part.source?.data) sentImages.push(part.source.data);
+        if (part.type === "text" && part.text === PRUNED_IMAGE_NOTE) prunedNotes++;
+      }
+    }
+  }
+  assert.deepEqual(sentImages, ["ANTHROPIC_IMG_4", "ANTHROPIC_IMG_5"]);
+  assert.equal(prunedNotes, 3);
+
+  const stored = readFileSync(join(dir, `${session.id}.json`), "utf8");
+  for (let i = 1; i <= 5; i++) {
+    assert.ok(stored.includes(`ANTHROPIC_IMG_${i}`), `stored session keeps ANTHROPIC_IMG_${i}`);
+  }
+  // Sanity-check direct export doesn't mutate its input.
+  assert.equal(pruneToolResultImages([]).length, 0);
 });

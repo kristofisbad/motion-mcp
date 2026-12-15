@@ -35,7 +35,10 @@ test("ES3 host validates preview overrides before touching the project", () => {
       { layer: 1, property: opacity, value: 5 },
       { layer: 1, property: opacity, value: 6 }
     ],
-    [{ layer: 1, property: opacity, value: 5, extra: true }]
+    [{ layer: 1, property: opacity, value: 5, extra: true }],
+    [{ layer: 1, property: ["ADBE Transform Group", "ADBE Position_0"], value: 100 }],
+    [{ layer: 1, property: ["ADBE Transform Group", "ADBE Position_1"], value: 100 }],
+    [{ layer: 1, property: ["ADBE Effect Parade", "1", "Blur\u0000x"], value: 5 }]
   ])
     assert.equal(
       call("renderPreview", { frames: [0], overrides }).error?.code,
@@ -138,4 +141,55 @@ test("ES3 renderPreview checks frames before beginUndoGroup and restores selecti
   assert.equal(failed.error?.code, "PROPERTY_NOT_FOUND");
   assert.equal(runInContext("dupRemoved", vm), true);
   assert.equal(runInContext("pComp.selected", vm), true);
+});
+
+test("ES3 renderPreview refuses 3D layers on 2D transform overrides before duplicating", () => {
+  const vm = createContext({});
+  runInContext(nativeStub, vm);
+  runInContext(hostSource(), vm);
+  runInContext(
+    `
+    var undoBegins = 0;
+    var origBegin = app.beginUndoGroup;
+    app.beginUndoGroup = function (name) { undoBegins += 1; return origBegin(name); };
+    var pComp = app.project.item(1);
+    var layer3d = makeLayer("shape");
+    layer3d.threeDLayer = true;
+    allLayers.push(layer3d);
+    var layer3dId = layer3d.id;
+    pComp.duplicate = function () {
+      throw new Error("should not duplicate for 3D layer");
+    };
+    `,
+    vm
+  );
+  const layer3dId = runInContext("layer3dId", vm) as number;
+  const result = JSON.parse(
+    runInContext(
+      "$.global.AEMotionAgent.execute(" +
+        JSON.stringify(
+          JSON.stringify({
+            schemaVersion: 1,
+            requestId: "p3d",
+            method: "renderPreview",
+            params: {
+              compId: 12,
+              frames: [0],
+              overrides: [
+                {
+                  layer: layer3dId,
+                  property: ["ADBE Transform Group", "ADBE Position"],
+                  value: [500, 540]
+                }
+              ]
+            }
+          })
+        ) +
+        ")",
+      vm
+    ) as string
+  ) as HostResult;
+  assert.equal(result.status, "error");
+  assert.equal(result.error?.code, "UNSUPPORTED");
+  assert.equal(runInContext("undoBegins", vm), 0);
 });

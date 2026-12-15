@@ -1015,3 +1015,306 @@ test("reasoning_effort 400 fallback drops the field and remembers none in model-
   await s2.session.send("third");
   assert.equal("reasoning_effort" in s2.requests[0]!.body, false);
 });
+
+test("empty end_turn after a tool call succeeds while first-round empty reply still fails", async () => {
+  const toolSse = sse([
+    {
+      choices: [
+        {
+          delta: {
+            tool_calls: [
+              {
+                index: 0,
+                id: "call_ask_1",
+                type: "function",
+                function: { name: "ask_comp_settings", arguments: "{}" }
+              }
+            ]
+          },
+          finish_reason: "tool_calls"
+        }
+      ]
+    },
+    "data: [DONE]"
+  ]);
+  const silentEndSse = sse([{ choices: [{ delta: {}, finish_reason: "stop" }] }, "data: [DONE]"]);
+  const textSse = sse([
+    { choices: [{ delta: { content: "Done." }, finish_reason: "stop" }] },
+    "data: [DONE]"
+  ]);
+  const s = setupSession(makeConfig({ label: "OpenAI" }), [
+    () => sseResponse(toolSse),
+    () => sseResponse(silentEndSse),
+    () => sseResponse(textSse)
+  ]);
+
+  await s.session.send("create a comp");
+  assert.equal(s.requests.length, 2);
+  const r = result(s.lines);
+  assert.equal(r.is_error, false);
+  assert.equal(r.subtype, "success");
+
+  // The user's answer must not follow the tool message directly: strict
+  // providers (Mistral) refuse a user message right after a tool message.
+  await s.session.send("New comp: 1920x1080, 30 fps, 5 s");
+  const roles = (s.requests[2]!.body.messages as { role: string }[]).map((m) => m.role);
+  const toolAt = roles.lastIndexOf("tool");
+  assert.equal(roles[toolAt + 1], "assistant");
+  assert.equal(roles[roles.length - 1], "user");
+});
+
+test("Magistral array delta.content emits thinking once and streams text parts", async () => {
+  const magistralSse = sse([
+    {
+      choices: [
+        {
+          delta: {
+            content: [{ type: "thinking", thinking: [{ type: "text", text: "step 1" }] }]
+          }
+        }
+      ]
+    },
+    {
+      choices: [
+        {
+          delta: {
+            content: [
+              { type: "thinking", thinking: [{ type: "text", text: "step 2" }] },
+              { type: "text", text: "Hello " }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      choices: [
+        {
+          delta: { content: [{ type: "text", text: "Magistral." }] },
+          finish_reason: "stop"
+        }
+      ]
+    },
+    "data: [DONE]"
+  ]);
+  const s = setupSession(
+    makeConfig({ provider: "mistral", label: "Mistral", model: "magistral-medium-latest" }),
+    [() => sseResponse(magistralSse)],
+    { effort: "on" }
+  );
+
+  await s.session.send("hi");
+  assert.equal(s.requests[0]!.body.prompt_mode, "reasoning");
+  assert.equal(result(s.lines).is_error, false);
+  const thinkingStarts = s.lines.filter(
+    (l) =>
+      l.type === "stream_event" &&
+      l.event?.type === "content_block_start" &&
+      l.event?.content_block?.type === "thinking"
+  );
+  assert.equal(thinkingStarts.length, 1);
+  const assistant = s.lines.find((l) => l.type === "assistant");
+  assert.deepEqual(assistant?.message?.content, [{ type: "text", text: "Hello Magistral." }]);
+});
+
+test("unindexed repeated tool_call id merges chunks and null provider fields do not wipe saved providerData", async () => {
+  const toolSse = sse([
+    {
+      choices: [
+        {
+          delta: {
+            tool_calls: [
+              {
+                id: "call_repeat",
+                type: "function",
+                extra_content: { google: { thought_signature: "sig-keep" } },
+                function: { name: "ae_status", arguments: '{"a":' }
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      choices: [
+        {
+          delta: {
+            tool_calls: [
+              {
+                id: "call_repeat",
+                extra_content: null,
+                function: { arguments: "1}" }
+              }
+            ]
+          },
+          finish_reason: "tool_calls"
+        }
+      ]
+    },
+    "data: [DONE]"
+  ]);
+  const finalSse = sse([
+    { choices: [{ delta: { content: "Done." }, finish_reason: "stop" }] },
+    "data: [DONE]"
+  ]);
+  const calls: { name: string; input: Record<string, unknown> }[] = [];
+  const s = setupSession(
+    makeConfig({ provider: "gemini", label: "Gemini" }),
+    [() => sseResponse(toolSse), () => sseResponse(finalSse)],
+    {
+      hostHandler: async (name, input) => {
+        calls.push({ name, input });
+        return { content: [{ type: "text", text: '{"status":"ok"}' }], isError: false };
+      }
+    }
+  );
+
+  await s.session.send("check");
+  assert.equal(result(s.lines).is_error, false);
+  assert.deepEqual(calls, [{ name: "ae_status", input: { a: 1 } }]);
+  const secondMsgs = s.requests[1]!.body.messages as Record<string, unknown>[];
+  const assistantMsg = secondMsgs.find((m) => m.role === "assistant") as {
+    tool_calls?: Record<string, unknown>[];
+  };
+  assert.equal(assistantMsg.tool_calls?.length, 1);
+  assert.deepEqual(assistantMsg.tool_calls?.[0]?.extra_content, {
+    google: { thought_signature: "sig-keep" }
+  });
+});
+
+test("reasoning_effort HTTP 422 fallback drops the field and remembers none in model-caps.json", async () => {
+  const capsDir = mkdtempSync(join(tmpdir(), "api-caps-422-"));
+  const modelCapsFile = join(capsDir, "model-caps.json");
+  const okSse = sse([
+    { choices: [{ delta: { content: "Recovered 422." }, finish_reason: "stop" }] },
+    "data: [DONE]"
+  ]);
+  const s = setupSession(
+    makeConfig({ provider: "mistral", label: "Mistral", model: "magistral-small-latest" }),
+    [
+      () =>
+        new Response(
+          JSON.stringify({
+            message: "Extra inputs are not permitted: prompt_mode"
+          }),
+          { status: 422, headers: { "content-type": "application/json" } }
+        ),
+      () => sseResponse(okSse)
+    ],
+    { effort: "on", modelCapsFile }
+  );
+
+  await s.session.send("hi");
+  assert.equal(result(s.lines).is_error, false);
+  assert.equal(s.requests.length, 2);
+  assert.equal(s.requests[0]!.body.prompt_mode, "reasoning");
+  assert.equal("prompt_mode" in s.requests[1]!.body, false);
+});
+
+test("stream read exceptions redact the API key", async () => {
+  const brokenStreamResponse = () =>
+    new Response(
+      new ReadableStream({
+        start(controller) {
+          controller.enqueue(
+            new TextEncoder().encode('data: {"choices":[{"delta":{"content":"hi"}}]}\n\n')
+          );
+        },
+        pull() {
+          throw new Error(`Stream broke with ${FAKE_KEY}`);
+        }
+      }),
+      { status: 200, headers: { "content-type": "text/event-stream" } }
+    );
+  const s = setupSession(makeConfig({ label: "OpenAI" }), [brokenStreamResponse]);
+
+  await s.session.send("hi");
+  const r = result(s.lines);
+  assert.equal(r.is_error, true);
+  assert.ok(!JSON.stringify(s.lines).includes(FAKE_KEY));
+  assert.match(r.result, /\[key\]/);
+});
+
+test("long session with 5 renders sends only the newest 2 images to OpenAI-compatible provider", async () => {
+  const replies: (() => Response)[] = [];
+  for (let i = 1; i <= 5; i++) {
+    replies.push(() =>
+      sseResponse(
+        sse([
+          {
+            choices: [
+              {
+                delta: {
+                  tool_calls: [
+                    {
+                      index: 0,
+                      id: `call_render_${i}`,
+                      type: "function",
+                      function: { name: "ae_render_frame", arguments: JSON.stringify({ frame: i }) }
+                    }
+                  ]
+                },
+                finish_reason: "tool_calls"
+              }
+            ]
+          },
+          "data: [DONE]"
+        ])
+      )
+    );
+  }
+  replies.push(() =>
+    sseResponse(
+      sse([
+        { choices: [{ delta: { content: "All 5 checked." }, finish_reason: "stop" }] },
+        "data: [DONE]"
+      ])
+    )
+  );
+
+  let renderCount = 0;
+  const s = setupSession(makeConfig({ images: true }), replies, {
+    hostHandler: async () => {
+      renderCount++;
+      return {
+        content: [
+          { type: "text", text: `{"status":"ok","frame":${renderCount}}` },
+          { type: "image", data: `IMG_DATA_${renderCount}`, mimeType: "image/png" }
+        ],
+        isError: false
+      };
+    }
+  });
+
+  await s.session.send("render 5 frames");
+  assert.equal(result(s.lines).is_error, false);
+  assert.equal(s.requests.length, 6);
+
+  const lastMsgs = s.requests[5]!.body.messages as Record<string, unknown>[];
+  const sentImageUrls: string[] = [];
+  for (const m of lastMsgs) {
+    if (Array.isArray(m.content)) {
+      for (const part of m.content as Record<string, unknown>[]) {
+        if (part.type === "image_url") {
+          sentImageUrls.push(String((part.image_url as { url?: string })?.url ?? ""));
+        }
+      }
+    }
+  }
+  assert.deepEqual(sentImageUrls, [
+    "data:image/png;base64,IMG_DATA_4",
+    "data:image/png;base64,IMG_DATA_5"
+  ]);
+  const prunedToolMsgs = lastMsgs.filter(
+    (m) =>
+      m.role === "tool" &&
+      typeof m.content === "string" &&
+      m.content.includes("Earlier rendered frame removed")
+  );
+  assert.equal(prunedToolMsgs.length, 3);
+
+  // Stored session file still preserves all 5 images.
+  const storedRaw = readFileSync(join(s.dir, `${s.session.id}.json`), "utf8");
+  for (let i = 1; i <= 5; i++) {
+    assert.ok(storedRaw.includes(`IMG_DATA_${i}`), `stored session keeps IMG_DATA_${i}`);
+  }
+});

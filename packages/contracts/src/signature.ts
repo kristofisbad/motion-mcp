@@ -1,6 +1,6 @@
 // Compact one-line signatures rendered from the JSON schemas, so MCP tool
 // definitions stay small without hand-duplicating (or drifting from) them.
-// Full validation still runs on the complete schemas in core.
+// Full validation still runs in core via planProblem, sceneProblem and batchProblem.
 type Schema = Record<string, unknown>;
 
 const PATTERNS: Record<string, string> = {

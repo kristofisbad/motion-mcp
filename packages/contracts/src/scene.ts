@@ -355,7 +355,10 @@ export function sceneProblem(value: unknown): AgentError | undefined {
         polygon: ["points", "radius"],
         path: ["geometry"]
       };
-      if (typeof element.shape !== "string" || !(element.shape in extra))
+      if (
+        typeof element.shape !== "string" ||
+        !Object.prototype.hasOwnProperty.call(extra, element.shape)
+      )
         return problem("shape is rect, ellipse, polygon or path", path);
       allowed = [...base, "shape", "fill", "fillOpacity", "stroke", ...extra[element.shape]!];
       required = ["shape", ...extra[element.shape]!];

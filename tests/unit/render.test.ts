@@ -240,3 +240,60 @@ test("rendering the same frames of an unchanged comp again returns no new images
   const other = await call("ae_render_frame", { compId: 12, frames: [5], maxSize: 256 });
   assert.equal(other.content.filter((item) => item.type === "image").length, 1);
 });
+
+function patchIhdr(png: Uint8Array, mutate: (ihdr: Uint8Array) => void): Uint8Array {
+  const copy = new Uint8Array(png);
+  mutate(copy.subarray(16, 29));
+  let crc = 0xffffffff;
+  for (let i = 12; i < 29; i++) {
+    crc ^= copy[i]!;
+    for (let k = 0; k < 8; k++) crc = crc & 1 ? 0xedb88320 ^ (crc >>> 1) : crc >>> 1;
+  }
+  const value = (crc ^ 0xffffffff) >>> 0;
+  copy[29] = (value >>> 24) & 0xff;
+  copy[30] = (value >>> 16) & 0xff;
+  copy[31] = (value >>> 8) & 0xff;
+  copy[32] = value & 0xff;
+  return copy;
+}
+
+test("collectRenders fails fast on permanent PNG decode errors with the real reason", async (t) => {
+  mkdirSync(renderFolder(), { recursive: true });
+  const base = encodePng({ width: 2, height: 2, pixels: new Uint8Array(16).fill(200) });
+  const interlaced = patchIhdr(base, (ihdr) => {
+    ihdr[12] = 1;
+  });
+  const huge = patchIhdr(base, (ihdr) => {
+    // 5000 x 5000 = 25 MP (> 16 MP limit)
+    ihdr[0] = 0;
+    ihdr[1] = 0;
+    ihdr[2] = 0x13;
+    ihdr[3] = 0x88;
+    ihdr[4] = 0;
+    ihdr[5] = 0;
+    ihdr[6] = 0x13;
+    ihdr[7] = 0x88;
+  });
+  for (const [label, bytes, expected] of [
+    ["interlaced", interlaced, /Interlaced PNG files are not supported/],
+    ["huge", huge, /PNG dimensions exceed the visual comparison limit/]
+  ] as const) {
+    const id = "render_perm_" + label + "_" + process.pid;
+    const path = join(renderFolder(), id + "-0.png");
+    t.after(() => rmSync(path, { force: true }));
+    writeFileSync(path, bytes);
+    const started = Date.now();
+    await assert.rejects(
+      collectRenders({ background: [0, 0, 0], files: [{ frame: 0, path }] }, id, 1024, 5000),
+      (error: unknown) =>
+        error instanceof MotionAgentError &&
+        error.detail.code === "RENDER_FAILED" &&
+        expected.test(error.detail.message)
+    );
+    assert.ok(
+      Date.now() - started < 1500,
+      label + " should fail fast instead of waiting for timeout"
+    );
+    assert.equal(existsSync(path), false);
+  }
+});

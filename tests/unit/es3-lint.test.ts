@@ -66,25 +66,43 @@ for (const text of [
   test("ES3 lint rejects modern construct: " + text, async () => {
     await assert.rejects(check(text), /Modern syntax is forbidden in ES3/);
   });
-for (const method of ["trim", "trimStart", "trimEnd", "bind", "findLast"])
+for (const method of [
+  "trim",
+  "trimStart",
+  "trimEnd",
+  "bind",
+  "findLast",
+  "findIndex",
+  "findLastIndex",
+  "flatMap",
+  "padEnd",
+  "replaceAll"
+])
   test("ES3 lint rejects unavailable helper: " + method, async () => {
     await assert.rejects(check("var v = s." + method + "();"), new RegExp("helper " + method));
   });
 for (const call of [
   "Array.isArray(a)",
+  "Array.from(a)",
   "Date.now()",
   "Object.create(null)",
   "Object.freeze(a)",
   "Object.getPrototypeOf(a)",
   "Object.getOwnPropertyNames(a)",
   "Object.fromEntries(a)",
+  "Object.hasOwn(a, 'k')",
+  "Number.isFinite(a)",
+  "Number.isInteger(a)",
+  "Number.isSafeInteger(a)",
   "a.at(0)"
 ])
   test("ES3 lint rejects unavailable helper call: " + call, async () => {
     await assert.rejects(check("var v = " + call + ";"), /Unavailable ES3 helper/);
   });
 test("ES3 lint allows data properties named like newer helpers", async () => {
-  await check("var d = {now: 1, at: 2, create: 3}; var v = d.now + d.at + d.create;");
+  await check(
+    "var d = {now: 1, at: 2, create: 3, from: 4, hasOwn: 5, isFinite: 6}; var v = d.now + d.at + d.create + d.from + d.hasOwn + d.isFinite;"
+  );
 });
 test("plain ES3 passes the lint", async () => {
   await check(

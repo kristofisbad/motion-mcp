@@ -308,6 +308,15 @@ test("prepareNativeClaudeFiles writes claudeMdExcludes and atomic 0600 mcp.json"
   );
   assert.equal(result.mcpConfig, "C:\\Users\\alice\\AppData\\Roaming\\ae-motion-agent\\mcp.json");
 
+  // userDataDir must be created with 0o700 before claude-workdir/.claude creates it with default umask.
+  const dirMkdirIdx = ops.mkdirs.findIndex(
+    (m) => m.path === "C:\\Users\\alice\\AppData\\Roaming\\ae-motion-agent"
+  );
+  const claudeDirMkdirIdx = ops.mkdirs.findIndex((m) => m.path.endsWith("\\.claude"));
+  assert.ok(dirMkdirIdx >= 0 && claudeDirMkdirIdx >= 0);
+  assert.ok(dirMkdirIdx < claudeDirMkdirIdx);
+  assert.equal(ops.mkdirs[dirMkdirIdx]!.mode, 0o700);
+
   const settingsWrite = ops.writes.find((w) => w.path.endsWith("\\.claude\\settings.json"));
   assert.ok(settingsWrite);
   assert.deepEqual(JSON.parse(settingsWrite.data), { claudeMdExcludes: [...CLAUDE_MD_EXCLUDES] });

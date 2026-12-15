@@ -9,7 +9,13 @@ import {
   type PlanOperation,
   type ToolResult
 } from "@motion-mcp/contracts";
-import { applyPlan, capturePlanContext, MotionAgentError, type PlanHost } from "@motion-mcp/core";
+import {
+  applyPlan,
+  capturePlanContext,
+  captureProjectContext,
+  MotionAgentError,
+  type PlanHost
+} from "@motion-mcp/core";
 import { card, editPlan, handwrittenPlans, title } from "../fixtures/plans";
 import { FakeAe } from "./fake-ae";
 function data(result: ToolResult) {
@@ -481,4 +487,60 @@ test("large comps are inspected in revision-checked chunks", async () => {
     capturePlanContext(host, 12),
     (error) => error instanceof MotionAgentError && error.detail.code === "STALE_STATE"
   );
+});
+test("createdCompRevisions uses one inspectComp per comp and warns for comps left without a revision", async () => {
+  const ae = new FakeAe();
+  const project = await captureProjectContext(ae);
+  const ops: PlanOperation[] = Array.from({ length: 9 }, (_, index) => ({
+    op: "createComp",
+    ref: "c" + (index + 1),
+    name: "Comp " + (index + 1),
+    size: [1920, 1080] as [number, number],
+    frameRate: 30,
+    durationFrames: 30
+  }));
+  const result = await applyPlan(
+    ae,
+    {
+      schemaVersion: 1,
+      target: { project: true, expectRevision: project.revision },
+      intent: "Create nine comps",
+      assumptions: [],
+      operations: ops
+    },
+    project,
+    { requestId: "nine_comps" }
+  );
+  valid(result);
+  assert.equal(result.status, "ok");
+  const afterApply = ae.requests.slice(
+    ae.requests.findIndex((entry) => entry.method === "applyBatch") + 1
+  );
+  assert.equal(afterApply.filter((entry) => entry.method === "listFonts").length, 0);
+  assert.equal(afterApply.filter((entry) => entry.method === "inspectLayers").length, 0);
+  assert.equal(afterApply.filter((entry) => entry.method === "inspectComp").length, 8);
+  const payload = result.data as {
+    createdCompRefs: Record<string, number>;
+    createdCompRevisions: Record<string, string>;
+  };
+  assert.equal(Object.keys(payload.createdCompRevisions).length, 8);
+  const ninthId = payload.createdCompRefs.c9!;
+  assert.equal(payload.createdCompRevisions[String(ninthId)], undefined);
+  assert.ok(
+    result.warnings.includes(
+      "Call ae_inspect_comp for comp " + ninthId + " before planning in it."
+    ),
+    result.warnings.join("\n")
+  );
+});
+test("applyPlan returns a valid error ToolResult on an invalid requestId", async () => {
+  const ae = new FakeAe();
+  const context = await capturePlanContext(ae, 12);
+  const before = ae.requests.length;
+  const result = await applyPlan(ae, editPlan(context), context, { requestId: "bad id!" });
+  valid(result);
+  assert.equal(result.status, "error");
+  assert.equal(result.error?.code, "VALIDATION_FAILED");
+  assert.equal(result.error?.partialChanges, false);
+  assert.equal(ae.requests.length, before);
 });

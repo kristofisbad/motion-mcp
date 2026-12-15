@@ -4,15 +4,22 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { basename, resolve } from "node:path";
 import ts from "typescript";
 
-function collectStatementsDeclarations(statements, names) {
-  for (const stmt of statements) {
-    if (ts.isFunctionDeclaration(stmt) && stmt.name) names.add(stmt.name.text);
-    else if (ts.isVariableStatement(stmt)) {
-      for (const decl of stmt.declarationList.declarations) {
-        if (ts.isIdentifier(decl.name)) names.add(decl.name.text);
-      }
+function collectHoistedDeclarations(node, names) {
+  if (ts.isFunctionDeclaration(node)) {
+    if (node.name) names.add(node.name.text);
+    return;
+  }
+  if (ts.isFunctionLike(node)) return;
+  if (ts.isVariableDeclarationList(node)) {
+    for (const decl of node.declarations) {
+      if (ts.isIdentifier(decl.name)) names.add(decl.name.text);
     }
   }
+  ts.forEachChild(node, (child) => collectHoistedDeclarations(child, names));
+}
+
+function collectStatementsDeclarations(statements, names) {
+  for (const stmt of statements) collectHoistedDeclarations(stmt, names);
 }
 
 function collectTopLevelNames(sourceText, unwrapIife = false) {

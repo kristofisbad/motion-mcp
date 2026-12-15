@@ -1179,15 +1179,21 @@
   }
   // Stage 17 item 5 (D28): inspected text animators in native 1-based order.
   function propStateSnapshot(prop) {
+    var value, numKeys, snap;
     if (!prop) return { value: null, keyed: false, expressionEnabled: false };
-    var value = prop.value,
+    try {
+      value = prop.value;
+      numKeys = typeof prop.numKeys === "number" ? prop.numKeys : 0;
       snap = {
         value: value instanceof Array ? value.slice(0) : value,
-        keyed: prop.numKeys > 0,
+        keyed: numKeys > 0,
         expressionEnabled: !!prop.expressionEnabled
       };
-    if (prop.numKeys > 0) snap.keys = prop.numKeys;
-    return snap;
+      if (numKeys > 0) snap.keys = numKeys;
+      return snap;
+    } catch (error) {
+      return { value: null, keyed: false, expressionEnabled: false };
+    }
   }
   function enumNameOf(map, value) {
     var key;
@@ -1209,7 +1215,14 @@
       prop,
       properties,
       selectors,
-      propKey;
+      propKey,
+      basedOn,
+      units,
+      shape,
+      useIndex,
+      startKey,
+      endKey,
+      offsetKey;
     if (!parade) return { complete: true, items: [] };
     if (parade.numProperties > contract.batch.limits.inspectTextAnimators)
       return { complete: false, items: [] };
@@ -1244,16 +1257,34 @@
         for (j = 1; j <= sels.numProperties; j += 1) {
           sel = sels.property(j);
           advanced = sel ? sel.property(A.advanced) : null;
+          basedOn = null;
+          units = null;
+          shape = null;
+          if (advanced) {
+            try {
+              basedOn = enumNameOf(A.basedOnByName, advanced.property(A.type).value);
+            } catch (eType) {}
+            try {
+              units = enumNameOf(A.unitsByName, advanced.property(A.units).value);
+            } catch (eUnits) {}
+            try {
+              shape = enumNameOf(A.shapesByName, advanced.property(A.shape).value);
+            } catch (eShape) {}
+          }
+          useIndex = units === "index";
+          startKey = useIndex ? A.indexStart : A.start;
+          endKey = useIndex ? A.indexEnd : A.end;
+          offsetKey = useIndex ? A.indexOffset : A.offset;
           selectors[selectors.length] = {
             index: j,
             // Based On is "ADBE Text Range Type2" (1-4); Units (1 percentage /
             // 2 index) decides which Start/End/Offset family is hidden.
-            basedOn: advanced ? enumNameOf(A.basedOnByName, advanced.property(A.type).value) : null,
-            units: advanced ? enumNameOf(A.unitsByName, advanced.property(A.units).value) : null,
-            shape: advanced ? enumNameOf(A.shapesByName, advanced.property(A.shape).value) : null,
-            start: propStateSnapshot(sel ? sel.property(A.start) : null),
-            end: propStateSnapshot(sel ? sel.property(A.end) : null),
-            offset: propStateSnapshot(sel ? sel.property(A.offset) : null)
+            basedOn: basedOn,
+            units: units,
+            shape: shape,
+            start: propStateSnapshot(sel ? sel.property(startKey) : null),
+            end: propStateSnapshot(sel ? sel.property(endKey) : null),
+            offset: propStateSnapshot(sel ? sel.property(offsetKey) : null)
           };
         }
       items[items.length] = {
@@ -1735,7 +1766,9 @@
       x,
       y,
       box,
-      source;
+      source,
+      inStart,
+      inEnd;
     for (i = 0; i < params.frames.length; i += 1)
       if (params.frames[i] * comp.frameDuration >= comp.duration - 0.0000001)
         fail("INVALID_VALUE", "Check frames must be inside the comp duration.");
@@ -1746,6 +1779,8 @@
         continue;
       }
       frames = [];
+      inStart = Math.min(layer.inPoint, layer.outPoint);
+      inEnd = Math.max(layer.inPoint, layer.outPoint);
       for (j = 0; j < params.frames.length; j += 1) {
         time = params.frames[j] * comp.frameDuration;
         box = null;
@@ -1770,7 +1805,7 @@
         }
         frames[frames.length] = {
           frame: params.frames[j],
-          inRange: time >= layer.inPoint && time < layer.outPoint,
+          inRange: time >= inStart && time < inEnd,
           opacity: evaluated(layer.property("ADBE Transform Group"), "ADBE Opacity", time),
           bounds: box
         };
@@ -1853,9 +1888,20 @@
         if (own(entry, key) && key !== "layer" && key !== "property" && key !== "value")
           fail("VALIDATION_FAILED", "Unexpected override field.");
       for (j = 0; j < path.length; j += 1)
-        if (typeof path[j] !== "string" || path[j].length < 1 || path[j].length > 120)
+        if (typeof path[j] !== "string" || !/^[^\u0000]{1,120}$/.test(path[j]))
           fail("VALIDATION_FAILED", "Invalid override property path.");
-      spec = writeSpec(path);
+      spec = null;
+      if (path.length === 2) {
+        for (j = 0; j < contract.batch.properties.length; j += 1) {
+          if (
+            path[0] === contract.batch.properties[j].path[0] &&
+            path[1] === contract.batch.properties[j].path[1]
+          ) {
+            spec = contract.batch.properties[j];
+            break;
+          }
+        }
+      }
       ok = false;
       if (spec) ok = writeValueMatches(entry.value, spec);
       else if (path.length === 3 && path[0] === contract.batch.effects.parade)
@@ -1884,6 +1930,8 @@
       property,
       effect;
     if (path.length === 2) {
+      if (layer.threeDLayer || layer instanceof CameraLayer || layer instanceof LightLayer)
+        fail("UNSUPPORTED", "Preview transform overrides support only 2D layers.");
       property = targetProperty(layer, path, false);
       clearPropertyKeys(property);
       property.setValue(entry.value);
@@ -1931,6 +1979,11 @@
       layer = p.layerByID(params.overrides[i].layer);
       if (!layer || !layer.containingComp || layer.containingComp.id !== comp.id)
         fail("LAYER_NOT_FOUND", "An override names a layer outside the comp.");
+      if (
+        params.overrides[i].property.length === 2 &&
+        (layer.threeDLayer || layer instanceof CameraLayer || layer instanceof LightLayer)
+      )
+        fail("UNSUPPORTED", "Preview transform overrides support only 2D layers.");
     }
     for (i = 0; i < params.frames.length; i += 1) {
       if (params.frames[i] * comp.frameDuration >= comp.duration - 0.0000001)
@@ -2309,7 +2362,8 @@
       data,
       result,
       encoded,
-      detail;
+      detail,
+      mutated;
     result = {
       schemaVersion: 1,
       requestId: "unknown",
@@ -2388,15 +2442,23 @@
     result.durationMs = new Date().getTime() - start;
     encoded = stringify(result);
     if (byteLength(encoded) > contract.limits.jsonBytes) {
-      result.status = "error";
-      if (result.createdLayerIds.length > 0 || result.changedLayerIds.length > 0)
-        result.status = "partial";
+      mutated =
+        result.status === "partial" ||
+        result.createdLayerIds.length > 0 ||
+        result.changedLayerIds.length > 0 ||
+        (result.status === "ok" &&
+          request &&
+          (request.method === "applyBatch" ||
+            request.method === "renderPreview" ||
+            request.method === "removePreview" ||
+            request.method === "selectLayers"));
+      result.status = mutated ? "partial" : "error";
       result.data = null;
       result.error = {
         code: "LIMIT_EXCEEDED",
         message: "Host response exceeds the payload limit.",
         retryable: false,
-        partialChanges: result.status === "partial",
+        partialChanges: mutated,
         hint: "Inspect fewer layers or request a smaller font page; never replay a mutation."
       };
       encoded = stringify(result);

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { planProblem, type SceneSpec } from "@motion-mcp/contracts";
+import { planProblem, sceneProblem, type SceneSpec } from "@motion-mcp/contracts";
 import { MotionAgentError, compileScene, STYLES } from "@motion-mcp/core";
 import { editPlan, planContext } from "../fixtures/plans";
 
@@ -743,4 +743,50 @@ test("scene effects refuse unknown matchName, bad param, missing layer ref and o
     })),
     /at most 64 effect operations per scene/
   );
+});
+
+test("sceneProblem refuses Object.prototype property names as shape without throwing", () => {
+  for (const shape of ["toString", "constructor", "__proto__", "valueOf", "hasOwnProperty"]) {
+    const issue = sceneProblem(
+      spec({
+        elements: [{ id: "s", type: "shape", shape } as unknown as SceneSpec["elements"][number]]
+      })
+    );
+    assert.equal(issue?.code, "VALIDATION_FAILED");
+    assert.match(issue!.message, /shape is rect, ellipse, polygon or path/);
+  }
+});
+
+test("bicycle rig scales crank speed and leg cadence to the comp frame rate", () => {
+  for (const [frameRate, durationFrames, expectedLegFrames] of [
+    [60, 121, [0, 30, 60, 90, 120]],
+    [24, 49, [0, 12, 24, 36, 48]]
+  ] as const) {
+    const compiled = compileScene(
+      {
+        schemaVersion: 1,
+        comp: { name: "Bike " + frameRate, size: [1920, 1080], frameRate, durationFrames },
+        elements: [{ id: "bike", type: "rig", rig: "bicycle", layout: { position: [960, 900] } }],
+        animations: []
+      },
+      fonts
+    );
+    const crank = compiled.operations.find(
+      (op) => op.op === "setKeyframes" && (op.layer as { ref: string }).ref === "bike_crank"
+    ) as { keys: { frame: number; value: number }[] };
+    assert.deepEqual(
+      crank.keys.map((key) => [key.frame, key.value]),
+      [
+        [0, 0],
+        [durationFrames - 1, 720]
+      ]
+    );
+    const leg = compiled.operations.find(
+      (op) => op.op === "setKeyframes" && (op.layer as { ref: string }).ref === "bike_leg_left"
+    ) as { keys: { frame: number; value: number }[] };
+    assert.deepEqual(
+      leg.keys.map((key) => key.frame),
+      [...expectedLegFrames]
+    );
+  }
 });

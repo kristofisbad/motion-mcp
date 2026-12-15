@@ -416,10 +416,7 @@ test("chat sends requests and renders one activity line, the reply and one foote
   assert.equal(last.children[0]!.children[1]!.children[0]!.className, "step failed");
   assert.deepEqual(
     last.children.slice(1).map((node) => node.className + ": " + node.textContent),
-    [
-      "stopped: Stopped. A plan already sent to After Effects still completes there.",
-      "error: The assistant stopped before finishing."
-    ]
+    ["stopped: Stopped. A plan already sent to After Effects still completes there."]
   );
   unload.forEach((listener) => listener());
   assert.equal(state.disposed, 1);
@@ -1646,11 +1643,13 @@ test("removing API key on a visible thread disables sending and blocks submit", 
   startChat(() => customRunner, "C:/ext", { host: fakeHost().host });
   await tick();
 
-  // Send one message so the thread is visible.
+  // Send one message so the thread is visible, then finish the turn so controls unlock.
   elements.prompt!.value = "Hello";
   elements.composer!.listeners.get("submit")?.({ preventDefault() {} });
   assert.equal(state.sent.length, 1);
   assert.equal(elements.thread!.hidden, false);
+  state.busy = false;
+  state.emit({ type: "turn-end", ok: true, error: null });
 
   // Remove the key via Backend -> Remove -> confirm.
   elements["settings-button"]!.click();
@@ -1861,10 +1860,14 @@ test("failed then successful apply shows one retried step with reason and '· 1 
   startChat(() => module, "C:/ext", { host: fakeHost().host });
   await tick();
 
-  // Direct reason formatting checks: mapped codes, first-sentence fallback, no secrets/paths/JSON.
+  // Direct reason formatting checks: mapped codes + safe first sentence, no secrets/paths/JSON.
   assert.equal(
-    formatFailureReason("STALE_STATE", "raw", false),
+    formatFailureReason("STALE_STATE", null, false),
     "AE changed since the last look. Nothing changed."
+  );
+  assert.equal(
+    formatFailureReason("VALIDATION_FAILED", "operations[2].fontSize must be a number", false),
+    "The plan had an invalid setting. operations[2].fontSize must be a number. Nothing changed."
   );
   // Checkpoint 19 run 4: comp and text in one project plan.
   assert.equal(
@@ -1876,15 +1879,15 @@ test("failed then successful apply shows one retried step with reason and '· 1 
     "The comp has to exist before layers can go in it. Nothing changed."
   );
   assert.equal(
-    formatFailureReason("FONT_MISSING", "raw", false),
+    formatFailureReason("FONT_MISSING", null, false),
     "That font is not installed under that name. Nothing changed."
   );
   assert.equal(
-    formatFailureReason("LAYER_NOT_FOUND", "raw", true),
+    formatFailureReason("LAYER_NOT_FOUND", null, true),
     "A layer it named no longer exists."
   );
   assert.equal(
-    formatFailureReason("LAYER_LOCKED", "raw", false),
+    formatFailureReason("LAYER_LOCKED", null, false),
     "That layer is locked. Nothing changed."
   );
   assert.equal(
@@ -1906,6 +1909,21 @@ test("failed then successful apply shows one retried step with reason and '· 1 
     "Nothing changed.",
     "never shows API keys"
   );
+  assert.equal(
+    formatFailureReason("VALIDATION_FAILED", "Failed at C:\\Users\\alice\\file.aep", false),
+    "The plan had an invalid setting. Nothing changed.",
+    "strips file paths even with a known error code"
+  );
+  assert.equal(
+    formatFailureReason("VALIDATION_FAILED", "Bad key sk-secret12345", false),
+    "The plan had an invalid setting. Nothing changed.",
+    "strips API keys even with a known error code"
+  );
+  const longDetail = "x".repeat(220);
+  const capped = formatFailureReason("VALIDATION_FAILED", longDetail, false);
+  assert.ok(capped.startsWith("The plan had an invalid setting. "), "keeps plain reason first");
+  assert.ok(capped.endsWith("… Nothing changed."), "caps long reason with ellipsis");
+  assert.ok(capped.length <= 180, "capped reason stays bounded");
 
   // Turn 1: failed apply followed by successful apply -> retried step + "· 1 fixed".
   elements.prompt!.value = "Animate title";
@@ -1963,7 +1981,7 @@ test("failed then successful apply shows one retried step with reason and '· 1 
   assert.equal(retriedStep.children[1]!.className, "r");
   assert.equal(
     retriedStep.children[1]!.textContent,
-    "AE changed since the last look. Nothing changed."
+    "AE changed since the last look. Comp revision mismatch. Nothing changed."
   );
 
   // Turn 2: final failure with no later success -> stays red, expanded, with reason + "Nothing changed.".
@@ -2000,6 +2018,494 @@ test("failed then successful apply shows one retried step with reason and '· 1 
   assert.equal(failedStep.children[1]!.className, "r");
   assert.equal(
     failedStep.children[1]!.textContent,
-    "That font is not installed under that name. Nothing changed."
+    "That font is not installed under that name. Font missing. Nothing changed."
   );
+});
+
+test("failed non-plan tools show a formatted reason and recover when retried in the same turn", async () => {
+  const { module, state } = fakeRunner(true);
+  const { elements } = setup();
+  const { startChat } = await import("../../apps/ae-panel/src/ui/chat");
+  startChat(() => module, "C:/ext", { host: fakeHost().host });
+  await tick();
+
+  // Turn 1: failed ae_build_scene without retry shows its reason and stays red.
+  elements.prompt!.value = "Build a card";
+  elements.composer!.listeners.get("submit")!({ preventDefault() {} });
+  state.emit({ type: "tool-start", id: "s1", name: "ae_build_scene", intent: null });
+  state.emit({
+    type: "tool-result",
+    id: "s1",
+    name: "ae_build_scene",
+    isError: true,
+    status: "error",
+    warnings: [],
+    images: [],
+    compId: null,
+    createdLayerIds: [],
+    changedLayerIds: [],
+    undoSteps: 0,
+    errorCode: "INVALID_VALUE",
+    errorMessage: "elements[0].size must be positive.",
+    partialChanges: false
+  });
+  state.busy = false;
+  state.emit({ type: "turn-end", ok: true, error: null });
+
+  const body1 = elements.thread!.children.at(-1)!.children[0]!;
+  const act1 = body1.children[0]!;
+  assert.equal(act1.children[0]!.className, "act failed");
+  const step1 = act1.children[1]!.children[0]!;
+  assert.equal(step1.className, "step failed");
+  assert.equal(step1.children[1]!.className, "r");
+  assert.equal(
+    step1.children[1]!.textContent,
+    "A value in the plan was out of range. elements[0].size must be positive. Nothing changed."
+  );
+
+  // Turn 2: failed ae_inspect_layers followed by a successful ae_inspect_layers becomes retried.
+  elements.prompt!.value = "Inspect layers";
+  elements.composer!.listeners.get("submit")!({ preventDefault() {} });
+  state.emit({ type: "tool-start", id: "i1", name: "ae_inspect_layers", intent: null });
+  state.emit({
+    type: "tool-result",
+    id: "i1",
+    name: "ae_inspect_layers",
+    isError: true,
+    status: "error",
+    warnings: [],
+    images: [],
+    compId: null,
+    createdLayerIds: [],
+    changedLayerIds: [],
+    undoSteps: 0,
+    errorCode: "LAYER_NOT_FOUND",
+    errorMessage: "Layer 99 does not exist."
+  });
+  state.emit({ type: "tool-start", id: "i2", name: "ae_inspect_layers", intent: null });
+  state.emit({
+    type: "tool-result",
+    id: "i2",
+    name: "ae_inspect_layers",
+    isError: false,
+    status: "ok",
+    warnings: [],
+    images: [],
+    compId: 12,
+    createdLayerIds: [],
+    changedLayerIds: [],
+    undoSteps: 0
+  });
+  state.busy = false;
+  state.emit({ type: "turn-end", ok: true, error: null });
+
+  const body2 = elements.thread!.children.at(-1)!.children[0]!;
+  const act2 = body2.children[0]!;
+  assert.equal(act2.children[0]!.className, "act done");
+  assert.equal(act2.children[0]!.textContent, "Inspected · 1 fixed");
+  assert.equal(act2.children[1]!.hidden, true, "collapsed when recovered");
+  assert.equal(act2.children[1]!.children[0]!.className, "step retried");
+  assert.equal(
+    act2.children[1]!.children[0]!.children[1]!.textContent,
+    "A layer it named no longer exists. Layer 99 does not exist."
+  );
+});
+
+test("a dry-run ae_apply_plan (undoSteps 0) does not mark earlier failed apply as retried", async () => {
+  const { module, state } = fakeRunner(true);
+  const { elements } = setup();
+  const { startChat } = await import("../../apps/ae-panel/src/ui/chat");
+  startChat(() => module, "C:/ext", { host: fakeHost().host });
+  await tick();
+
+  elements.prompt!.value = "Move layer";
+  elements.composer!.listeners.get("submit")!({ preventDefault() {} });
+  state.emit({ type: "tool-start", id: "p1", name: "ae_apply_plan", intent: "Move" });
+  state.emit({
+    type: "tool-result",
+    id: "p1",
+    name: "ae_apply_plan",
+    isError: true,
+    status: "error",
+    warnings: [],
+    images: [],
+    compId: null,
+    createdLayerIds: [],
+    changedLayerIds: [],
+    undoSteps: 0,
+    errorCode: "VALIDATION_FAILED",
+    errorMessage: "Bad op",
+    partialChanges: false
+  });
+  // Dry run returns ok with undoSteps: 0.
+  state.emit({ type: "tool-start", id: "p2", name: "ae_apply_plan", intent: "Dry run" });
+  state.emit({
+    type: "tool-result",
+    id: "p2",
+    name: "ae_apply_plan",
+    isError: false,
+    status: "ok",
+    warnings: [],
+    images: [],
+    compId: 12,
+    createdLayerIds: [],
+    changedLayerIds: [],
+    undoSteps: 0
+  });
+  state.busy = false;
+  state.emit({ type: "turn-end", ok: true, error: null });
+
+  const act = elements.thread!.children.at(-1)!.children[0]!.children[0]!;
+  assert.equal(act.children[0]!.className, "act failed");
+  assert.equal(act.children[1]!.children[0]!.className, "step failed");
+});
+
+test("turn-end does not steal focus from an open settings popup", async () => {
+  const { module, state } = fakeRunner(true);
+  const { elements } = setup();
+  const { startChat } = await import("../../apps/ae-panel/src/ui/chat");
+  startChat(() => module, "C:/ext", { host: fakeHost().host });
+
+  elements.prompt!.value = "go";
+  elements.composer!.listeners.get("submit")!({ preventDefault() {} });
+  // Open settings popup while busy.
+  elements["settings-button"]!.click();
+  assert.equal(elements.popup!.hidden, false);
+  const focusedBefore = elements.prompt!.focused;
+
+  state.busy = false;
+  state.emit({ type: "turn-end", ok: true, error: null });
+  assert.equal(elements.prompt!.focused, focusedBefore, "must not steal focus while popup is open");
+});
+
+test("in-flight key save does not overwrite the popup after navigating away, and masks list.error", async () => {
+  const FAKE_SECRET = "sk-LIVE-SECRET-44444";
+  let resolveModels: ((list: ModelList) => void) | null = null;
+  const { module } = fakeRunner(false, () => new Promise<ModelList>((r) => (resolveModels = r)));
+  let savedKey: string | null = "old-key";
+  const customRunner = {
+    ...module,
+    PROVIDERS: {
+      mistral: { label: "Mistral", baseUrl: "https://api.mistral.ai/v1", keyOptional: false }
+    },
+    readKeyStatus: () => ({
+      hasKey: savedKey !== null,
+      provider: savedKey !== null ? ("mistral" as const) : null,
+      label: savedKey !== null ? "Mistral" : null,
+      baseUrl: savedKey !== null ? "https://api.mistral.ai/v1" : null,
+      model: null
+    }),
+    readKeyFileBytes: () => (savedKey === null ? null : Buffer.from(savedKey, "utf8")),
+    restoreKeyFileBytes: (bytes: Buffer | Uint8Array | null) => {
+      savedKey = bytes === null ? null : Buffer.from(bytes).toString("utf8");
+    },
+    saveKeyFile: (input: { key?: string | null }) => {
+      savedKey = input.key ?? null;
+      return {
+        hasKey: true,
+        provider: "mistral" as const,
+        label: "Mistral",
+        baseUrl: "https://api.mistral.ai/v1",
+        model: null
+      };
+    },
+    listModels: () => new Promise<ModelList>((r) => (resolveModels = r))
+  };
+  const { elements } = setup();
+  const { startChat } = await import("../../apps/ae-panel/src/ui/chat");
+  startChat(() => customRunner, "C:/ext", { host: fakeHost().host });
+  resolveModels!(MISTRAL_LIST);
+  await tick();
+
+  // Open Backend page and start saving a key.
+  elements["settings-button"]!.click();
+  elements.popup!.children[0]!.click();
+  const formWrap = elements.popup!.children[2]!;
+  const keyInput = formWrap.children[1]!;
+  keyInput.value = FAKE_SECRET;
+  keyInput.listeners.get("input")?.({});
+  formWrap.children[2]!.children[2]!.click();
+
+  // Before listModels resolves, navigate Back -> Instructions.
+  elements.popup!.children[0]!.children[0]!.click();
+  elements.popup!.children[3]!.click();
+  assert.match(elements.popup!.children[0]!.textContent, /Instructions/);
+
+  // listModels resolves: popup must stay on Instructions, not jump to Model.
+  resolveModels!(MISTRAL_LIST);
+  await tick();
+  assert.match(elements.popup!.children[0]!.textContent, /Instructions/);
+
+  // Now test list.error masking when the provider echoes the typed key.
+  elements.popup!.children[0]!.children[0]!.click();
+  elements.popup!.children[0]!.click();
+  const formWrap2 = elements.popup!.children[2]!;
+  const keyInput2 = formWrap2.children[1]!;
+  keyInput2.value = FAKE_SECRET;
+  keyInput2.listeners.get("input")?.({});
+  formWrap2.children[2]!.children[2]!.click();
+  resolveModels!({
+    ...MISTRAL_LIST,
+    error: "Invalid key " + FAKE_SECRET + " with Bearer tok-999"
+  });
+  await tick();
+  const errNode = formWrap2.children.find((c) => c.className === "form-error");
+  assert.ok(errNode);
+  assert.equal(errNode!.textContent.includes(FAKE_SECRET), false, "typed key is masked");
+  assert.equal(errNode!.textContent.includes("tok-999"), false, "Bearer token is masked");
+  assert.ok(errNode!.textContent.includes("[key]"));
+});
+
+test("key form controls are disabled and guarded while busy", async () => {
+  const { module } = fakeRunner(false, MISTRAL_LIST);
+  let removeCalls = 0;
+  let saveCalls = 0;
+  const customRunner = {
+    ...module,
+    PROVIDERS: {
+      mistral: { label: "Mistral", baseUrl: "https://api.mistral.ai/v1", keyOptional: false }
+    },
+    readKeyStatus: () => ({
+      hasKey: true,
+      provider: "mistral" as const,
+      label: "Mistral",
+      baseUrl: "https://api.mistral.ai/v1",
+      model: null
+    }),
+    saveKeyFile: () => {
+      saveCalls++;
+      return {
+        hasKey: true,
+        provider: "mistral" as const,
+        label: "Mistral",
+        baseUrl: "https://api.mistral.ai/v1",
+        model: null
+      };
+    },
+    removeKeyFile: () => {
+      removeCalls++;
+    }
+  };
+  const { elements } = setup();
+  const { startChat } = await import("../../apps/ae-panel/src/ui/chat");
+  startChat(() => customRunner, "C:/ext", { host: fakeHost().host });
+  await tick();
+
+  // Start a turn so agent.busy is true.
+  elements.prompt!.value = "go";
+  elements.composer!.listeners.get("submit")!({ preventDefault() {} });
+
+  elements["settings-button"]!.click();
+  elements.popup!.children[0]!.click();
+  const formWrap = elements.popup!.children[2]!;
+  const provBtn = formWrap.children[0]!;
+  const keyInput = formWrap.children[1]!;
+  const removeBtn = formWrap.children[2]!.children[0]!;
+  const saveBtn = formWrap.children[2]!.children[2]!;
+  assert.equal(provBtn.disabled, true);
+  assert.equal(keyInput.disabled, true);
+  assert.equal(removeBtn.disabled, true);
+  assert.equal(saveBtn.disabled, true);
+  removeBtn.click();
+  saveBtn.click();
+  assert.equal(removeCalls, 0);
+  assert.equal(saveCalls, 0);
+});
+
+test("removing key mid-thread and clicking New chat shows the start-screen key card", async () => {
+  const { module, state } = fakeRunner(false, MISTRAL_LIST);
+  let hasKey = true;
+  const customRunner = {
+    ...module,
+    readKeyStatus: () => ({
+      hasKey,
+      provider: hasKey ? ("mistral" as const) : null,
+      label: hasKey ? "Mistral" : null,
+      baseUrl: hasKey ? "https://api.mistral.ai/v1" : null,
+      model: null
+    }),
+    removeKeyFile: () => {
+      hasKey = false;
+    }
+  };
+  const { elements } = setup();
+  const { startChat } = await import("../../apps/ae-panel/src/ui/chat");
+  startChat(() => customRunner, "C:/ext", { host: fakeHost().host });
+  await tick();
+
+  elements.prompt!.value = "hello";
+  elements.composer!.listeners.get("submit")!({ preventDefault() {} });
+  state.busy = false;
+  state.emit({ type: "turn-end", ok: true, error: null });
+
+  // Remove the key while thread is visible.
+  elements["settings-button"]!.click();
+  elements.popup!.children[0]!.click();
+  const formWrap = elements.popup!.children[2]!;
+  formWrap.children[2]!.children[0]!.click();
+  formWrap.children[2]!.children[3]!.click();
+
+  // Click New chat -> start screen must show the Add an API key card.
+  elements["new-chat"]!.click();
+  assert.equal(elements.start!.hidden, false);
+  assert.equal(elements.start!.children[0]!.className, "start-card");
+  assert.equal(elements.start!.children[0]!.children[0]!.textContent, "Add an API key");
+});
+
+test("switching to API key with no saved key shows only the start-screen key card, not two forms", async () => {
+  const { module } = fakeRunner(true, MISTRAL_LIST);
+  const customRunner = {
+    ...module,
+    readKeyStatus: () => ({
+      hasKey: false,
+      provider: null,
+      label: null,
+      baseUrl: null,
+      model: null
+    })
+  };
+  const { elements } = setup();
+  const { startChat } = await import("../../apps/ae-panel/src/ui/chat");
+  startChat(() => customRunner, "C:/ext", { host: fakeHost().host });
+
+  elements["settings-button"]!.click();
+  elements.popup!.children[0]!.click();
+  // Click "API key" segment.
+  elements.popup!.children[1]!.children[1]!.click();
+
+  assert.equal(elements.start!.children[0]!.className, "start-card");
+  assert.equal(
+    elements.popup!.hidden,
+    true,
+    "popup stays closed when start-card key form is shown"
+  );
+});
+
+test("model page refreshes in place when listModels arrives and never sits blank without a key", async () => {
+  let resolveModels: ((list: ModelList) => void) | null = null;
+  let hasKey = true;
+  const { module } = fakeRunner(false, () => new Promise<ModelList>((r) => (resolveModels = r)));
+  const customRunner = {
+    ...module,
+    readKeyStatus: () => ({
+      hasKey,
+      provider: hasKey ? ("mistral" as const) : null,
+      label: hasKey ? "Mistral" : null,
+      baseUrl: hasKey ? "https://api.mistral.ai/v1" : null,
+      model: null
+    }),
+    removeKeyFile: () => {
+      hasKey = false;
+    }
+  };
+  const { elements } = setup();
+  const { startChat } = await import("../../apps/ae-panel/src/ui/chat");
+  startChat(() => customRunner, "C:/ext", { host: fakeHost().host });
+
+  // Open Model page while loading -> shows "Loading models…".
+  elements["settings-button"]!.click();
+  elements.popup!.children[1]!.click();
+  assert.deepEqual(
+    menuItems(elements.popup!).map((i) => i.textContent),
+    ["Loading models…"]
+  );
+
+  // Resolve listModels while Model page is still open -> refreshes in place with models.
+  resolveModels!(MISTRAL_LIST);
+  await tick();
+  const items = menuItems(elements.popup!);
+  assert.deepEqual(
+    items.map((i) => i.textContent),
+    ["ministral-8b-latest", "mistral-large-latest"]
+  );
+  // 12d: menuitemradio + aria-checked on model items.
+  assert.equal(items[0]!.getAttribute("role"), "menuitemradio");
+  assert.equal(items[0]!.getAttribute("aria-checked"), "true");
+  assert.equal(items[1]!.getAttribute("aria-checked"), "false");
+
+  // Remove the key -> modelList is null and !modelsLoading; opening Model page shows a note, not blank.
+  elements.popup!.children[0]!.children[0]!.click();
+  elements.popup!.children[0]!.click();
+  const formWrap = elements.popup!.children[2]!;
+  formWrap.children[2]!.children[0]!.click();
+  formWrap.children[2]!.children[3]!.click();
+
+  elements["settings-button"]!.click();
+  elements.popup!.children[1]!.click();
+  assert.deepEqual(
+    menuItems(elements.popup!).map((i) => i.textContent + ":" + i.disabled),
+    ["No key configured:true"]
+  );
+});
+
+test("stop deduplicates lines, turn-end error is capped, async attachments drop after New chat, and thinking uses menuitemradio", async () => {
+  const { module, state } = fakeRunner(true);
+  const { elements } = setup();
+  let resolveContext: ((ctx: PanelContext | null) => void) | null = null;
+  const { host } = fakeHost();
+  host.panelContext = () => new Promise<PanelContext | null>((r) => (resolveContext = r));
+  const { startChat } = await import("../../apps/ae-panel/src/ui/chat");
+  startChat(() => module, "C:/ext", { host });
+
+  // 12d: Thinking items have role=menuitemradio and aria-checked.
+  elements["settings-button"]!.click();
+  elements.popup!.children[2]!.click();
+  const thinkItems = menuItems(elements.popup!);
+  assert.equal(thinkItems[0]!.getAttribute("role"), "menuitemradio");
+  assert.equal(thinkItems[0]!.getAttribute("aria-checked"), "false");
+  thinkItems[2]!.click(); // High
+  elements["settings-button"]!.click();
+  elements.popup!.children[2]!.click();
+  assert.equal(menuItems(elements.popup!)[2]!.getAttribute("aria-checked"), "true");
+  elements["settings-button"]!.click();
+
+  // 12a: Clicking Stop twice + turn-end ok:false produces only one stopped line.
+  elements.prompt!.value = "go";
+  elements.composer!.listeners.get("submit")!({ preventDefault() {} });
+  elements.stop!.click();
+  elements.stop!.click();
+  assert.equal(state.cancelled, 1);
+  state.busy = false;
+  state.emit({ type: "turn-end", ok: false, error: "The assistant stopped before finishing." });
+  const body1 = elements.thread!.children.at(-1)!.children[0]!;
+  assert.deepEqual(
+    body1.children.map((n) => n.className),
+    ["stopped"]
+  );
+
+  // 12b: Long turn-end error is capped at 300 chars.
+  elements.prompt!.value = "fail";
+  elements.composer!.listeners.get("submit")!({ preventDefault() {} });
+  state.busy = false;
+  state.emit({ type: "turn-end", ok: false, error: "E".repeat(500) });
+  const errLine = elements.thread!.children.at(-1)!.children[0]!.children[0]!;
+  assert.equal(errLine.className, "error");
+  assert.equal(errLine.textContent.length, 300);
+  assert.ok(errLine.textContent.endsWith("…"));
+
+  // 12c: attachContext started before New chat is dropped when it resolves after New chat.
+  elements["plus-button"]!.click();
+  elements.popup!.children[1]!.click(); // Current frame
+  elements["new-chat"]!.click();
+  resolveContext!({
+    comp: { id: 12, name: "Intro", currentFrame: 10, selectedLayers: [], selectedCount: 0 }
+  });
+  await tick();
+  assert.equal(elements.attachments!.children.length, 0);
+  assert.equal(elements.attachments!.hidden, true);
+
+  // 12c: attachImage handles arrayBuffer() rejection without unhandled rejection.
+  const badFile = {
+    type: "image/png",
+    size: 100,
+    name: "bad.png",
+    arrayBuffer: () => Promise.reject(new Error("read failed"))
+  };
+  elements.composer!.listeners.get("drop")!({
+    preventDefault() {},
+    dataTransfer: { files: [badFile] }
+  });
+  await tick();
+  assert.equal(elements["chat-note"]!.hidden, false);
+  assert.match(elements["chat-note"]!.textContent, /Could not read the image/);
 });

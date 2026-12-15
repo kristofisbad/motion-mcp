@@ -326,7 +326,7 @@ keys: [{frame, value, ease?}]}` replaces keys (all `path` keys in one call
   layer's bar (it plays twice as fast), `200` doubles it (slow motion) and
   `-100` plays it backwards at the same length. Percent is nonzero, 0.1–10000 in
   absolute value; the in-point stays and the bar scales by |new| / |old|, and
-  existing keys keep their comp times. 0 is refused — use `freezeFrame`. A
+  AE carries existing keys and markers along with the layer's time. 0 is refused — use `freezeFrame`. A
   layer that already has Time Remapping on cannot be stretched (its duration
   comes from the keys): reset the remapping, stretch, then remap. Retime keys on
   a stretched layer only after setting the stretch back to 100.

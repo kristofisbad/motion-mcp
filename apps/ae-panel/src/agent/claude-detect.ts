@@ -189,6 +189,8 @@ export function prepareNativeClaudeFiles(options: {
   const claudeSettings = pathMod.join(claudeDir, "settings.json");
   const mcpConfig = pathMod.join(paths.dir, "mcp.json");
 
+  fs.mkdirSync(paths.dir, { recursive: true, mode: 0o700 });
+
   fs.mkdirSync(claudeDir, { recursive: true });
   fs.writeFileSync(
     claudeSettings,
@@ -196,7 +198,6 @@ export function prepareNativeClaudeFiles(options: {
     { encoding: "utf8" }
   );
 
-  fs.mkdirSync(paths.dir, { recursive: true, mode: 0o700 });
   const tmpFile = mcpConfig + ".tmp";
   const content = buildNativeMcpConfig(options.token, options.port ?? MCP_HTTP_PORT);
   fs.writeFileSync(tmpFile, content, { mode: 0o600, encoding: "utf8" });

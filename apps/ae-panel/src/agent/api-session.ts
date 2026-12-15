@@ -86,6 +86,7 @@ export const MAX_ROUNDS = 40;
 // The same tool error this many times in one request means the model is
 // stuck: stop instead of spending the rest of MAX_ROUNDS on it.
 export const MAX_SAME_ERROR = 3;
+export const EMPTY_TURN_TEXT = "(Waiting for the user's answer.)";
 export const SAME_ERROR_STOP =
   "Stopped: the model sent the same failing request " +
   MAX_SAME_ERROR +
@@ -119,6 +120,61 @@ export const STOPPED =
   "Stopped before this call returned. If it was a plan it may still have applied: inspect again before relying on state.";
 export const NOT_RUN = "This call was cut off before its input was complete and was not run.";
 export const INVALID_JSON_ARGS = "The call's arguments were not valid JSON; it was not run.";
+export const MAX_HISTORY_IMAGE_RESULTS = 2;
+export const PRUNED_IMAGE_NOTE =
+  "[Earlier rendered frame removed to save tokens; render again if needed.]";
+
+// Keep image parts only for the newest `keepNewest` tool results that carry
+// images; older image parts become a short text note so long sessions do not
+// resend every past render on every round. Does not mutate `messages`.
+export function pruneToolResultImages(
+  messages: MessageParam[],
+  keepNewest = MAX_HISTORY_IMAGE_RESULTS
+): MessageParam[] {
+  const imageLocations: { msgIdx: number; blockIdx: number }[] = [];
+  for (let msgIdx = 0; msgIdx < messages.length; msgIdx++) {
+    const msg = messages[msgIdx]!;
+    if (msg.role !== "user" || !Array.isArray(msg.content)) continue;
+    for (let blockIdx = 0; blockIdx < msg.content.length; blockIdx++) {
+      const block = msg.content[blockIdx] as unknown as Record<string, unknown>;
+      if (
+        block.type === "tool_result" &&
+        Array.isArray(block.content) &&
+        (block.content as Record<string, unknown>[]).some((part) => part.type === "image")
+      ) {
+        imageLocations.push({ msgIdx, blockIdx });
+      }
+    }
+  }
+  if (imageLocations.length <= keepNewest) return messages;
+  const pruneCount = imageLocations.length - Math.max(0, keepNewest);
+  const pruneByMsg = new Map<number, Set<number>>();
+  for (let i = 0; i < pruneCount; i++) {
+    const loc = imageLocations[i]!;
+    let set = pruneByMsg.get(loc.msgIdx);
+    if (!set) {
+      set = new Set<number>();
+      pruneByMsg.set(loc.msgIdx, set);
+    }
+    set.add(loc.blockIdx);
+  }
+  return messages.map((msg, msgIdx) => {
+    const blockSet = pruneByMsg.get(msgIdx);
+    if (msg.role !== "user" || !blockSet || !Array.isArray(msg.content)) return msg;
+    const nextContent = msg.content.map((block, blockIdx) => {
+      if (!blockSet.has(blockIdx)) return block;
+      const tr = block as unknown as ToolResult;
+      if (!Array.isArray(tr.content)) return block;
+      const prunedParts = tr.content.map((part) =>
+        (part as { type?: unknown }).type === "image"
+          ? { type: "text" as const, text: PRUNED_IMAGE_NOTE }
+          : part
+      );
+      return { ...tr, content: prunedParts } as unknown as ContentBlock;
+    });
+    return { ...msg, content: nextContent } as MessageParam;
+  });
+}
 
 interface Stored {
   schemaVersion: 1;
@@ -300,7 +356,13 @@ export function createApiSession(options: ApiSessionOptions): ApiSession {
             return;
           }
           const turn = await options.api.turn(
-            { model, system, tools, messages, effort: options.effort },
+            {
+              model,
+              system,
+              tools,
+              messages: pruneToolResultImages(messages),
+              effort: options.effort
+            },
             (event) => {
               if (!signal?.aborted) options.emit({ type: "stream_event", session_id: id, event });
             },
@@ -314,6 +376,13 @@ export function createApiSession(options: ApiSessionOptions): ApiSession {
           const content = turn.content;
           // An empty assistant turn (refusal before output) is not resendable.
           if (content.length > 0) messages.push({ role: "assistant", content });
+          else if (turn.stopReason === "end_turn" && messages[messages.length - 1]?.role === "user")
+            // A silent end after a tool result (ask_comp_settings): keep roles
+            // alternating so strict providers accept the user's next message.
+            messages.push({
+              role: "assistant",
+              content: [{ type: "text", text: EMPTY_TURN_TEXT }]
+            });
           options.emit({
             type: "assistant",
             session_id: id,

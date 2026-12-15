@@ -241,3 +241,91 @@ test("payload and nesting limits are enforced without any mutation", () => {
   );
   assert.equal(executeRaw("[".repeat(40) + "0" + "]".repeat(40)).error?.code, "LIMIT_EXCEEDED");
 });
+test("checkLayers reports reversed-stretch layers (inPoint > outPoint) as inRange within their span", () => {
+  const { call, context } = fixture();
+  runInContext(
+    `
+    function AVLayer() {}
+    layer.inPoint = 1.5;
+    layer.outPoint = 0.5;
+    transform.property = function (name) {
+      if (name === "ADBE Opacity") return { valueAtTime: function () { return 100; }, value: 100, numKeys: 0 };
+      if (name === "ADBE Scale") return { valueAtTime: function () { return [100, 100, 100]; }, value: [100, 100, 100], numKeys: 0 };
+      if (name === "ADBE Rotation") return { valueAtTime: function () { return 0; }, value: 0, numKeys: 0 };
+      return { valueAtTime: function () { return [0, 0, 0]; }, value: [0, 0, 0], numKeys: 0 };
+    };
+    text.valueAtTime = function () { return { text: "Reversed" }; };
+    `,
+    context
+  );
+  const result = call("checkLayers", { compId: 12, layerIds: [431], frames: [0, 15, 30, 45] });
+  assert.equal(result.status, "ok");
+  const data = result.data as { layers: { frames: { frame: number; inRange: boolean }[] }[] };
+  const frames = data.layers[0]!.frames;
+  // Frame 0 = 0.0s (< 0.5), 15 = 0.5s (in), 30 = 1.0s (in), 45 = 1.5s (>= 1.5 out)
+  assert.deepEqual(
+    frames.map((f) => [f.frame, f.inRange]),
+    [
+      [0, false],
+      [15, true],
+      [30, true],
+      [45, false]
+    ]
+  );
+});
+test("payload-overflow guard flags partialChanges on non-layer mutations", () => {
+  const context = createContext({});
+  runInContext(
+    `
+    function CompItem() {}
+    function TextLayer() {}
+    function ShapeLayer() {}
+    function CameraLayer() {}
+    function LightLayer() {}
+    var comp = new CompItem();
+    comp.id = 12; comp.name = "Overflow fixture"; comp.width = 1920; comp.height = 1080;
+    comp.frameRate = 30; comp.frameDuration = 1 / 30; comp.duration = 2; comp.time = 0;
+    var layer = new TextLayer();
+    layer.id = 431; layer.index = 1; layer.name = "Title"; layer.comment = "";
+    layer.containingComp = comp; layer.selected = false;
+    comp.numLayers = 1; comp.layer = function () { return layer; }; comp.selectedLayers = [];
+    var app = {
+      version: "26.5-fake",
+      project: {
+        numItems: 1, activeItem: comp, renderQueue: { numItems: 0 }, dirty: false, revision: 1,
+        item: function () { return comp; },
+        layerByID: function (id) { return id === layer.id ? layer : null; }
+      },
+      beginUndoGroup: function () {}, endUndoGroup: function () {}
+    };
+    var $ = { global: {} };
+    `,
+    context
+  );
+  const tinyContract = {
+    ...HOST_CONTRACT,
+    limits: { ...HOST_CONTRACT.limits, jsonBytes: 120 }
+  };
+  const tinyHost = hostSource().replace(JSON.stringify(HOST_CONTRACT), () =>
+    JSON.stringify(tinyContract)
+  );
+  runInContext(tinyHost, context);
+  const raw = runInContext(
+    "$.global.AEMotionAgent.execute(" +
+      JSON.stringify(
+        JSON.stringify({
+          schemaVersion: 1,
+          requestId: "overflow_1",
+          method: "selectLayers",
+          params: { compId: 12, layerIds: [431] }
+        })
+      ) +
+      ")",
+    context
+  ) as string;
+  const result = JSON.parse(raw) as HostResult;
+  assert.equal(result.status, "partial");
+  assert.equal(result.error?.code, "LIMIT_EXCEEDED");
+  assert.equal(result.error?.partialChanges, true);
+  assert.equal(runInContext("layer.selected", context), true);
+});

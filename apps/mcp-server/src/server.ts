@@ -86,12 +86,12 @@ import effectsGuide from "../../../guides/effects.md";
 export const SERVER_INSTRUCTIONS = `Motion MCP controls the user's open After Effects project through validated plans. You never send scripts.
 Workflow: find the comp with ae_list_comps when the user names one, call ae_inspect_comp (or ae_status for new comps) and ae_inspect_layers for the layers you edit, then write ONE EditPlan and call ae_apply_plan. Use dryRun to check a plan without changing AE. Read the guide resource ${"`"}motion-mcp://guides/using-motion-mcp${"`"} for plan examples. When layers should follow a leader's animation, react to a moving layer, or move as a carousel, use the owner action from ${"`"}motion-mcp://guides/owner-tools${"`"}; never key it by hand. For effect recipes (glow, drop shadow, gradients, displacement, Colorama, motion blur, light sweep), read ${"`"}motion-mcp://guides/effects${"`"}. After visual changes follow ${"`"}motion-mcp://guides/self-check${"`"}: read Check warnings, ae_render_frame, fix at most twice, then stop. To recreate a reference image or video, follow ${"`"}motion-mcp://guides/recreation-workflow${"`"} (video: every frame).
 - Address existing layers by their numeric id from the inspection ({"id": 431}); layers created in the same plan by {"ref": "name"}. Never guess ids or use names as identity.
-- target: {"compId", "expectRevision"} from ae_inspect_comp; after an applied plan, the result's revision is that comp's new expectRevision, and after a project plan that creates comps, each new comp's revision is in data.createdCompRevisions[compId]. Any applied plan changes every other comp's revision, so inspect another comp again before planning there. Project targets {"project": true, "expectRevision": projectRevision from ae_status, ae_list_comps or ae_list_items} run createComp, createFolder, moveItems, renameItem, or cross-comp copyAnimation / copyEffects / recolor / createImage (with like) (addressing layers as {"compId", "id"} or {"comps", "match"}).
+- target: {"compId", "expectRevision"} from ae_inspect_comp; after an applied plan, the result's revision is that comp's new expectRevision, and after a project plan that creates comps, each new comp's revision is in data.createdCompRevisions[compId]. Any applied plan changes every other comp's revision, so inspect another comp again before planning there. Project targets {"project": true, "expectRevision": projectRevision from ae_status, ae_list_comps or ae_list_items} run createComp, createFolder, moveItems, renameItem, importFile, placeItem, replaceFootage, or cross-comp copyAnimation / copyEffects / recolor / createImage (with like) (addressing layers as {"compId", "id"} or {"comps", "match"}).
 - Frames are integers at the comp's real frame rate; colors are "#RRGGBB"; text fonts must be exact PostScript names from ae_list_fonts.
 - Properties: anchorPoint, position, scale, rotation, opacity. Remove keys before setting a static value. Ease: linear, hold, ease, easeIn, easeOut, custom.
-- Fill/stroke address shape contents by the vectors paths from ae_inspect_layers; a setStroke patch may also set lineCap, lineJoin, miterLimit and dashes (null clears them). precompose returns movedLayerIds (old -> new ids).
-- Effects: addEffect with a matchName from ae_list_effects and params checked with ae_describe_effect (native units and ranges); later operations name it by effectRef, or an inspected effect by {"index", "matchName"}. setEffectParams writes static values (replacing keys); setEffectKeys replaces a parameter's keys.
-- Detail operations are listed by name in ae_apply_plan; call ae_capabilities {ops: [names]} for their exact signatures and rules.
+- Fill/stroke address shape contents by vectors paths from ae_inspect_layers; a setStroke patch may also set lineCap, lineJoin, miterLimit and dashes (null clears them). precompose returns movedLayerIds (old -> new ids).
+- Effects: addEffect with a matchName from ae_list_effects and params (matchName or exact name) checked with ae_describe_effect (native units and ranges); later ops name it by effectRef or {"index", "matchName"}. setEffectParams writes static values (replacing keys); setEffectKeys replaces a parameter's keys.
+- Detail ops are listed by name in ae_apply_plan; call ae_capabilities {ops: [names]} for exact signatures and rules.
 - Every applied plan is one undo step: tell the user one Ctrl+Z in After Effects reverts it. If a result says partialChanges or the outcome is unknown, inspect again and never repeat the same plan blindly.
 - New comps (createComp, ae_build_scene): when the user has not given the resolution, frame rate and duration, ask for all three in one short question and wait for the answer before creating the comp. Do not pick defaults. Skip the question only when the request states them, says to match an existing comp (use its inspected settings) or recreates a reference whose size and rate you know.
 - Stagger: one stagger operation (layers, stepFrames, order). Only delete layers this tool created unless the user explicitly asked.`;
@@ -242,7 +242,7 @@ const OP_NOTES: Record<string, string> = {
     TIME_NOTES +
     " One hold key at the layer's in-point shows source frame `frame` for the whole layer.",
   setTimeStretch:
-    "Stretch percent 0.1-10000; negative reverses and 0 is refused. AE keeps the in-point and scales the layer bar by |new|/|old| (50 halves the bar, 200 doubles it; key times do not move), so a stretched layer cannot be key-retimed in a later plan without resetting it. A time-remapped layer cannot be stretched: stretch first, then remap.",
+    "Stretch percent 0.1-10000; negative reverses and 0 is refused. AE keeps the in-point and scales the layer bar by |new|/|old| (50 halves the bar, 200 doubles it; AE carries existing keys and markers along with the layer's time), so a stretched layer cannot be key-retimed in a later plan without resetting it. A time-remapped layer cannot be stretched: stretch first, then remap.",
   sequenceLayers:
     "Where the previous layer ends: the first starts at startFrame (default 0), each next one starts where the previous visible bar ends minus overlapFrames (default 0; negative leaves a gap). Places whole layers with setTiming, like Keyframe Assistant > Sequence Layers; the macro expands, so result indices refer to the expanded plan.",
   align:
@@ -292,21 +292,20 @@ const CORE_OP_LINES = PLAN_OPERATIONS.filter((item) => !DETAIL_OP_SET.has(opName
   .map((item) => abbreviate(schemaSignature(item), PLAN_NAMES))
   .join("\n");
 const planDescription = (expressions: boolean) =>
-  "Validate, compile and apply one EditPlan in AE as one undo step. Refuses stale/unsafe plans before mutating; errors name failing operationIndex and hint. dryRun compiles only.\n" +
-  "Revisions: returns `revision`, `createdCompRevisions` (new comps); invalidates other comps.\n" +
-  "plan = {schemaVersion: 1, target: {compId, expectRevision} | {project: true, expectRevision}, intent: string (≤200 chars), assumptions: string[], operations: Op[] (≤300)}. Project targets: createComp, createFolder, moveItems, renameItem, copyAnimation, copyEffects, recolor, createImage (like).\n" +
-  "Names: Layer = {id} inspected | {ref} created earlier. Effect = {ref} from addEffect | {index, matchName} inspected. Prop = anchorPoint|position|scale|rotation|opacity. Ease = linear|hold|ease|easeIn|easeOut. Justify = left|center|right. ColorKeys = {frame, value: #RRGGBB, ease}[]. Dashes = null|{pattern: 1-3 {dash, gap}, offset?} (each 0-16000 or 1-60 keys). PathGeom = {vertices, inTangents, outTangents, closed}. Params = {[name]: number|bool|string}.\n" +
-  "Units: position/anchorPoint [x,y] px; scale [x,y] %; rotation deg; opacity 0-100; frames integers at comp fps; colors #RRGGBB; fonts exact PostScript. Custom ease: incoming/outgoing hold 1 {speed, influence}/side (3 for scale); first incoming/last outgoing speed 0. Remove keys before static writes. Effect params: matchName/exact name -> value (check ae_describe_effect). setFill/setStroke with vector patch an inspected path; group+index add one.\n" +
+  "Apply one EditPlan as one undo step (dryRun compiles only); errors name operationIndex and hint.\n" +
+  "plan: target {compId, expectRevision}|{project: true, expectRevision}; intent ≤200 chars; operations ≤300.\n" +
+  "Types: Layer = {id}|{ref}; Effect = {ref}|{index, matchName}; Justify = left|center|right; ColorKeys = {frame, value: #RRGGBB, ease}[]; Dashes = null|{pattern: 1-3 {dash, gap}, offset?} (0-16000 or 1-60 keys); PathGeom = {vertices, inTangents, outTangents, closed}; Params = {[name]: number|bool|string}.\n" +
+  "Units: position/anchorPoint [x,y] px; scale [x,y] %; rotation deg; opacity 0-100. Custom ease: incoming/outgoing hold 1 {speed, influence}/side (3 for scale); first incoming/last outgoing speed 0. setFill/setStroke: vector patches an inspected path, group+index adds one.\n" +
   "Op is one of:\n" +
   CORE_OP_LINES +
-  "\nMore ops (signatures/rules: ae_capabilities {ops: [names]}): " +
+  "\nMore ops (ae_capabilities {ops: [names]}): " +
   DETAIL_OPERATIONS.filter((name) => expressions || !EXPRESSION_OPERATIONS.includes(name)).join(
     ", "
   );
 const PLAN_DESCRIPTION = planDescription(false);
 const SCENE_DESCRIPTION =
-  "Build a whole new comp from a SceneSpec: text, shapes, solids, nulls, groups, images and rigs with palette roles (style presets midnight, daylight, bold, pastel, mono), safe-area alignment, element effects and keyframe tracks. Creates the comp, the layers and animation, then measures text and fits it. Read the scene-building guide first. dryRun compiles without changing AE.\n" +
-  "Color = #RRGGBB or a palette role. keys are plan keys ({frame, value, ease: Ease} or custom eases, see ae_apply_plan); with curve (one name, or one per segment) keys are {frame, value} only. Element effects use addEffect matchNames/params (layer params take an element id) and {frame, value, ease} keys. Shape geometry is the createShape path geometry. At most 100 elements; layout takes exactly one of position or align (offset only with align); key frames must lie inside the comp (0 to durationFrames-1). Curve = " +
+  "Build a new comp from a SceneSpec (text, shapes, solids, nulls, groups, images, rigs; style presets midnight, daylight, bold, pastel, mono; creates comp, layers and animation, then measures and fits text). Read motion-mcp://guides/scene-building first. dryRun compiles only.\n" +
+  "Color = #RRGGBB|palette role. keys = plan keys (or {frame, value} only with curve: one name or one per segment). Element effects use addEffect matchNames/params (layer params take an element id) and {frame, value, ease} keys. Shape geometry = PathGeom. ≤100 elements; layout takes exactly one of position or align (offset only with align); key frames in 0..durationFrames-1. Curve = " +
   Object.values(
     (SCENE_SPEC_SCHEMA.properties.animations.items.properties.curve.anyOf[0] as { enum: string[] })
       .enum
@@ -410,7 +409,7 @@ export const TOOLS = [
       type: "object",
       properties: {
         query: { type: "string", minLength: 1, maxLength: 100 },
-        type: { enum: ["comp", "footage", "folder", "solid"] },
+        type: { type: "string", enum: ["comp", "footage", "folder", "solid"] },
         folderId: { type: "integer", minimum: 0 },
         offset: { type: "integer", minimum: 0 },
         limit: { type: "integer", minimum: 1, maximum: LIMITS.itemPage }
@@ -443,12 +442,17 @@ export const TOOLS = [
   {
     name: "ae_render_frame",
     description:
-      "Render frames (active comp by default; compIds: several comps, frames x comps <= 6) as images: frames, fromLastPlan (last plan's key frames), else current frame. maxSize 768; render only needed frames. Unchanged frames return no new images. Stops at timeoutMs (90000) with incomplete. overrides [{layer,property,value}] preview static values on a temporary copy (undo entries, new revision); else read-only.",
+      "Render frames (active comp by default; compIds: several comps, frames x comps <= 6) as images: frames, fromLastPlan (last plan's key frames), else current frame. maxSize 768; render only needed frames. Unchanged frames return no new images. Stops at timeoutMs (90000) with incomplete. overrides preview static values on a temporary copy (undo entries, new revision); else read-only.",
     inputSchema: {
       type: "object",
       properties: {
         compId: idSchema,
-        compIds: { type: "array", maxItems: LIMITS.renderComps, items: { type: "integer" } },
+        compIds: {
+          type: "array",
+          minItems: 1,
+          maxItems: LIMITS.renderComps,
+          items: { type: "integer", minimum: 1 }
+        },
         frames: {
           type: "array",
           minItems: 1,
@@ -457,8 +461,29 @@ export const TOOLS = [
         },
         fromLastPlan: { type: "boolean" },
         maxSize: { type: "integer", minimum: 256, maximum: 2048 },
-        timeoutMs: { type: "integer", maximum: LIMITS.renderBudgetMaxMs },
-        overrides: { type: "array", maxItems: LIMITS.renderOverrides }
+        timeoutMs: { type: "integer", minimum: 1000, maximum: LIMITS.renderBudgetMaxMs },
+        overrides: {
+          type: "array",
+          minItems: 1,
+          maxItems: LIMITS.renderOverrides,
+          items: {
+            type: "object",
+            properties: {
+              layer: { type: "integer", minimum: 1 },
+              property: { type: "array", minItems: 2, maxItems: 3, items: { type: "string" } },
+              value: {
+                anyOf: [
+                  { type: "number" },
+                  { type: "boolean" },
+                  { type: "string" },
+                  { type: "array", items: { type: "number" } }
+                ]
+              }
+            },
+            required: ["layer", "property", "value"],
+            additionalProperties: false
+          }
+        }
       },
       additionalProperties: false
     }
@@ -572,9 +597,10 @@ export const TOOLS = [
 
 // Capabilities come from the contracts so they never drift from validation.
 function capabilities(): JsonValue {
+  const expr = expressionsEnabled();
   return {
     schemaVersion: 1,
-    operations: operationNames(expressionsEnabled()),
+    operations: operationNames(expr),
     properties: Object.keys(PROPERTY_ALIASES),
     easeClasses: [...EASE_CLASSES],
     shapes: ["rect", "ellipse", "polygon", "path"],
@@ -603,7 +629,7 @@ function capabilities(): JsonValue {
       maxTargets: action.maxTargets
     })),
     unsupported: [
-      "expressions",
+      ...(expr ? [] : ["expressions"]),
       "third-party effects (remove, enable or reorder only) and mask, custom or button effect parameters",
       "3D layers",
       "cameras and lights",
@@ -1886,7 +1912,9 @@ export function createAeMcpServer(host: PlanHost, options: ServerOptions = {}): 
         const input = args(raw, ["query", "limit"]);
         if (
           (input.query !== undefined &&
-            (typeof input.query !== "string" || input.query.length === 0)) ||
+            (typeof input.query !== "string" ||
+              input.query.length === 0 ||
+              input.query.length > 100)) ||
           (input.limit !== undefined &&
             (!isPositiveId(input.limit) || (input.limit as number) > LIMITS.compPage))
         )
@@ -2044,7 +2072,9 @@ export function createAeMcpServer(host: PlanHost, options: ServerOptions = {}): 
         const input = args(raw, ["query", "limit"]);
         if (
           (input.query !== undefined &&
-            (typeof input.query !== "string" || input.query.length === 0)) ||
+            (typeof input.query !== "string" ||
+              input.query.length === 0 ||
+              input.query.length > 100)) ||
           (input.limit !== undefined &&
             (!Number.isSafeInteger(input.limit) ||
               (input.limit as number) < 1 ||

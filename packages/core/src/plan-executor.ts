@@ -526,9 +526,9 @@ export async function applyPlan(
   context: PlanContext | ProjectContext,
   options: ApplyPlanOptions
 ): Promise<ToolResult> {
-  if (!isId(options.requestId)) fail("VALIDATION_FAILED", "Expected a valid unique request ID.");
-  const requestId = options.requestId,
-    dryRun = options.dryRun === true;
+  const validRequestId = isId(options?.requestId);
+  const requestId = validRequestId ? options.requestId : randomUUID(),
+    dryRun = options?.dryRun === true;
   const started = Date.now();
   let mutating = false;
   const base: ToolResult = {
@@ -543,6 +543,7 @@ export async function applyPlan(
     durationMs: 0
   };
   try {
+    if (!validRequestId) fail("VALIDATION_FAILED", "Expected a valid unique request ID.");
     if (options.dryRun !== undefined && typeof options.dryRun !== "boolean")
       fail("VALIDATION_FAILED", "dryRun must be a boolean.");
     // Compile/snapshot synchronously before any async boundary. Caller changes
@@ -1255,19 +1256,31 @@ export async function applyPlan(
       isRecord(result.data) &&
       isRecord(result.data.createdCompRefs)
     ) {
-      const createdIds = Object.values(result.data.createdCompRefs)
-        .filter((id): id is number => typeof id === "number" && Number.isSafeInteger(id) && id > 0)
-        .slice(0, 8);
-      if (createdIds.length > 0) {
+      const allCreatedIds = [
+        ...new Set(
+          Object.values(result.data.createdCompRefs).filter(
+            (id): id is number => typeof id === "number" && Number.isSafeInteger(id) && id > 0
+          )
+        )
+      ];
+      if (allCreatedIds.length > 0) {
         const createdCompRevisions: Record<string, string> = {};
-        for (const id of createdIds) {
+        for (const id of allCreatedIds.slice(0, 8)) {
           try {
-            const inspected = await capturePlanContext(host, id);
-            createdCompRevisions[String(id)] = inspected.revision;
+            const inspected = await read(
+              host,
+              request("inspectComp", { compId: id }),
+              reply.hostSessionId
+            );
+            if (typeof inspected.result.revision === "string" && inspected.result.revision)
+              createdCompRevisions[String(id)] = inspected.result.revision;
+            else checks.push("Call ae_inspect_comp for comp " + id + " before planning in it.");
           } catch {
             checks.push("Call ae_inspect_comp for comp " + id + " before planning in it.");
           }
         }
+        for (const id of allCreatedIds.slice(8))
+          checks.push("Call ae_inspect_comp for comp " + id + " before planning in it.");
         resultData = { ...result.data, createdCompRevisions };
       }
     }

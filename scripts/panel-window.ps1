@@ -14,7 +14,7 @@ if($owner.requestId -cne $RequestId -or $owner.workspace -cne $Workspace -or $ow
 }
 if($Action -eq 'Capture'){
  if(-not $OutDir){throw 'Capture requires an ignored output directory.'}
- $local=[IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..\..\..\.local'))
+ $local=[IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\.local'))
  $OutDir=[IO.Path]::GetFullPath($OutDir)
  if(-not $OutDir.StartsWith($local+'\',[StringComparison]::OrdinalIgnoreCase)){throw 'Capture output must be inside this repository .local directory.'}
 }
@@ -63,7 +63,7 @@ $parent=[MotionPanelWindow]::GetParent($h)
 $root=[MotionPanelWindow]::GetAncestor($h,2)
 $main=[MotionPanelWindow]::GetParent($root)
 if(-not [MotionPanelWindow]::IsWindow($h) -or (WindowClass $h) -ne $uuid -or (WindowPid $h) -ne $hostPid -or (WindowClass $parent) -ne 'WC_PLUGPLUG_HTMLEXTENSION_CLASS_NAME' -or (WindowTitle $parent) -ne 'Motion MCP' -or (WindowPid $parent) -ne $hostPid){throw 'Exact panel HWND ownership failed.'}
-if($root -eq $main -or (WindowClass $root) -ne 'DroverLord - Window Class' -or (WindowClass $main) -notlike 'AE_CApplication_27.*' -or (WindowPid $root) -ne $hostPid -or (WindowPid $main) -ne $hostPid){throw 'Expected our floating outer panel, not a docked/unknown window.'}
+if($root -eq $main -or (WindowClass $root) -ne 'DroverLord - Window Class' -or (WindowClass $main) -notmatch '^AE_CApplication_(26|27)\.' -or (WindowPid $root) -ne $hostPid -or (WindowPid $main) -ne $hostPid){throw 'Expected our floating outer panel, not a docked/unknown window.'}
 [void][MotionPanelWindow]::SetProcessDPIAware()
 $r=New-Object MotionPanelWindow+RECT
 if(-not [MotionPanelWindow]::GetWindowRect($h,[ref]$r)){throw 'Panel geometry unavailable.'}

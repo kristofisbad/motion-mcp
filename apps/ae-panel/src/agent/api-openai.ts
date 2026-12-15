@@ -455,7 +455,7 @@ export function createOpenAiApi(config: KeyConfig, options?: OpenAiApiOptions): 
             }
             const err = await httpError(response, config.key);
             if (
-              response.status === 400 &&
+              (response.status === 400 || response.status === 422) &&
               hasReasoningEffort &&
               !retriedWithoutReasoning &&
               /reasoning|effort|prompt_mode|unsupported.*param/i.test(err.message)
@@ -491,8 +491,37 @@ export function createOpenAiApi(config: KeyConfig, options?: OpenAiApiOptions): 
           let finishReason: string | null = null;
           let usage: { prompt_tokens?: number; completion_tokens?: number } | null = null;
           const callsByIndex = new Map<number, PendingToolCall>();
+          const indexById = new Map<string, number>();
           let autoIndex = 0;
           let lastUnindexed: number | null = null;
+
+          const emitThinking = () => {
+            if (thinkingEmitted) return;
+            thinkingEmitted = true;
+            emit({
+              type: "content_block_start",
+              index: nextBlockIndex++,
+              content_block: { type: "thinking" }
+            });
+          };
+
+          const emitText = (text: string) => {
+            if (text.length === 0) return;
+            if (textBlockIndex === null) {
+              textBlockIndex = nextBlockIndex++;
+              emit({
+                type: "content_block_start",
+                index: textBlockIndex,
+                content_block: { type: "text" }
+              });
+            }
+            textAccum += text;
+            emit({
+              type: "content_block_delta",
+              index: textBlockIndex,
+              delta: { type: "text_delta", text }
+            });
+          };
 
           const processLine = (rawLine: string): boolean => {
             const line = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine;
@@ -539,42 +568,35 @@ export function createOpenAiApi(config: KeyConfig, options?: OpenAiApiOptions): 
                 : typeof delta.reasoning === "string"
                   ? delta.reasoning
                   : "";
-            if (reasoning.length > 0 && !thinkingEmitted) {
-              thinkingEmitted = true;
-              emit({
-                type: "content_block_start",
-                index: nextBlockIndex++,
-                content_block: { type: "thinking" }
-              });
-            }
+            if (reasoning.length > 0) emitThinking();
 
             if (typeof delta.refusal === "string" && delta.refusal.length > 0) sawRefusal = true;
 
-            if (typeof delta.content === "string" && delta.content.length > 0) {
-              if (textBlockIndex === null) {
-                textBlockIndex = nextBlockIndex++;
-                emit({
-                  type: "content_block_start",
-                  index: textBlockIndex,
-                  content_block: { type: "text" }
-                });
+            if (typeof delta.content === "string") {
+              emitText(delta.content);
+            } else if (Array.isArray(delta.content)) {
+              for (const part of delta.content) {
+                if (!part || typeof part !== "object") continue;
+                const p = part as Record<string, unknown>;
+                if (p.type === "thinking") emitThinking();
+                else if (p.type === "text" && typeof p.text === "string") emitText(p.text);
               }
-              textAccum += delta.content;
-              emit({
-                type: "content_block_delta",
-                index: textBlockIndex,
-                delta: { type: "text_delta", text: delta.content }
-              });
             }
 
             if (Array.isArray(delta.tool_calls)) {
               for (const rawTc of delta.tool_calls as Record<string, unknown>[]) {
                 let idx: number;
+                const tcId = typeof rawTc.id === "string" && rawTc.id.length > 0 ? rawTc.id : null;
                 if (typeof rawTc.index === "number") {
                   idx = rawTc.index;
-                } else if (typeof rawTc.id === "string" && rawTc.id.length > 0) {
-                  while (callsByIndex.has(autoIndex)) autoIndex++;
-                  idx = autoIndex++;
+                } else if (tcId !== null) {
+                  const existing = indexById.get(tcId);
+                  if (existing !== undefined) {
+                    idx = existing;
+                  } else {
+                    while (callsByIndex.has(autoIndex)) autoIndex++;
+                    idx = autoIndex++;
+                  }
                   lastUnindexed = idx;
                 } else if (lastUnindexed !== null) {
                   idx = lastUnindexed;
@@ -583,12 +605,13 @@ export function createOpenAiApi(config: KeyConfig, options?: OpenAiApiOptions): 
                   idx = autoIndex++;
                   lastUnindexed = idx;
                 }
+                if (tcId !== null) indexById.set(tcId, idx);
                 let call = callsByIndex.get(idx);
                 if (!call) {
                   call = { id: "", name: "", arguments: "", announced: false, providerData: null };
                   callsByIndex.set(idx, call);
                 }
-                if (typeof rawTc.id === "string" && rawTc.id.length > 0) call.id = rawTc.id;
+                if (tcId !== null) call.id = tcId;
                 const fn = rawTc.function as Record<string, unknown> | undefined;
                 if (fn && typeof fn === "object") {
                   if (typeof fn.name === "string" && fn.name.length > 0) {
@@ -605,7 +628,7 @@ export function createOpenAiApi(config: KeyConfig, options?: OpenAiApiOptions): 
                   if (typeof fn.arguments === "string") call.arguments += fn.arguments;
                 }
                 for (const [k, v] of Object.entries(rawTc)) {
-                  if (!KNOWN_TC_KEYS.has(k) && v !== undefined) {
+                  if (!KNOWN_TC_KEYS.has(k) && v !== undefined && v !== null) {
                     call.providerData = { ...(call.providerData ?? {}), [k]: v };
                   }
                 }
@@ -665,6 +688,13 @@ export function createOpenAiApi(config: KeyConfig, options?: OpenAiApiOptions): 
               clearTimer();
               await sleepWithSignal(sleep, BACKOFF_MS[attempt]!, signal);
               continue;
+            }
+            if (error instanceof Error) {
+              const sanitized = redactKey(error.message, config.key).slice(0, 300);
+              const status = (error as { status?: unknown }).status;
+              const wrapped = new Error(sanitized);
+              if (typeof status === "number") Object.assign(wrapped, { status });
+              throw wrapped;
             }
             throw error;
           } finally {
@@ -733,7 +763,12 @@ export function createOpenAiApi(config: KeyConfig, options?: OpenAiApiOptions): 
           else if (finishReason === "stop" || finishReason === null) stopReason = "end_turn";
           else stopReason = finishReason;
 
-          if (content.length === 0 && stopReason === "end_turn") {
+          const lastMsg = request.messages[request.messages.length - 1];
+          const afterToolCall =
+            lastMsg?.role === "user" &&
+            Array.isArray(lastMsg.content) &&
+            lastMsg.content.some((b) => (b as { type?: unknown }).type === "tool_result");
+          if (content.length === 0 && stopReason === "end_turn" && !afterToolCall) {
             throw new Error(`${config.label} sent an empty reply.`);
           }
 

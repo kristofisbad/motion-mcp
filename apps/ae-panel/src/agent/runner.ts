@@ -339,6 +339,12 @@ export function readKeyStatus(keyFile: string = userPaths().keyFile): KeyStatus 
     return { hasKey: false, provider: null, label: null, baseUrl: null, model: null };
   }
 }
+type ConfigChangeKind = "key" | "instructions";
+const configChangeListeners = new Set<(kind: ConfigChangeKind) => void>();
+function notifyConfigChange(kind: ConfigChangeKind): void {
+  for (const listener of configChangeListeners) listener(kind);
+}
+
 export function saveKeyFile(
   input: {
     provider: ProviderId;
@@ -371,6 +377,7 @@ export function saveKeyFile(
     model: input.model ?? null
   });
   writeKeyFileAtomically(serialized, keyFile, null);
+  notifyConfigChange("key");
   return {
     hasKey: true,
     provider: input.provider,
@@ -393,12 +400,15 @@ export function restoreKeyFileBytes(
 ): void {
   if (bytes === null) {
     rmSync(keyFile, { force: true });
+    notifyConfigChange("key");
     return;
   }
   writeKeyFileAtomically(bytes, keyFile, null);
+  notifyConfigChange("key");
 }
 export function removeKeyFile(keyFile: string = userPaths().keyFile): void {
   rmSync(keyFile, { force: true });
+  notifyConfigChange("key");
 }
 export function readInstructions(filePath: string = userPaths().instructionsFile): string {
   return readUserInstructions(filePath);
@@ -407,7 +417,9 @@ export function saveInstructions(
   text: string,
   filePath: string = userPaths().instructionsFile
 ): string {
-  return writeUserInstructions(text, filePath);
+  const saved = writeUserInstructions(text, filePath);
+  notifyConfigChange("instructions");
+  return saved;
 }
 export function getModelCaps(filePath: string = userPaths().modelCapsFile): ModelCaps {
   return readModelCaps(filePath);
@@ -610,6 +622,7 @@ export function createAgent(
   let child: ChildProcessWithoutNullStreams | null = null;
   let sessionId: string | null = null;
   let busy = false;
+  let pendingRestart = false;
   // Processes dropped on purpose (model change, dispose): their output and
   // exit must not touch the current turn.
   const retired = new WeakSet<object>();
@@ -750,10 +763,15 @@ export function createAgent(
         ok,
         error: ok ? null : typeof event.result === "string" ? event.result : "The turn failed."
       });
+      if (pendingRestart && !busy) {
+        pendingRestart = false;
+        restartWith(config);
+      }
     }
   }
   function restartWith(next: AgentConfig): void {
     if (busy) throw new Error("Change this after the current reply.");
+    pendingRestart = false;
     config = next;
     const current = child;
     child = null;
@@ -761,6 +779,15 @@ export function createAgent(
     current?.stdin.end();
     current?.kill();
   }
+  const onConfigChange = (kind: ConfigChangeKind): void => {
+    if (kind === "key" && activeBackend() !== "api") return;
+    if (busy) {
+      pendingRestart = true;
+      return;
+    }
+    if (child !== null) restartWith(config);
+  };
+  configChangeListeners.add(onConfigChange);
   function start(): ChildProcessWithoutNullStreams {
     const userInstructions = readUserInstructions();
     let process: ChildProcessWithoutNullStreams;
@@ -800,6 +827,9 @@ export function createAgent(
     let stderr = "";
     process.stdout.setEncoding("utf8");
     process.stderr.setEncoding("utf8");
+    process.stdin.on("error", () => {
+      // Ignore EPIPE / ERR_STREAM_DESTROYED when the child exits before a write/end.
+    });
     process.stdout.on("data", (chunk: string) => {
       if (retired.has(process)) return;
       buffer += chunk;
@@ -831,7 +861,9 @@ export function createAgent(
         busy = false;
         onEvent({ type: "turn-end", ok: false, error: "The assistant stopped before finishing." });
       }
-      onEvent({ type: "exit", code, detail: stderr.trim() });
+      if (!retired.has(process)) {
+        onEvent({ type: "exit", code, detail: stderr.trim() });
+      }
     });
     return process;
   }
@@ -855,6 +887,10 @@ export function createAgent(
       const message = text.trim();
       if (busy) throw new Error("The assistant is still working on the last message.");
       if (!message) return;
+      if (pendingRestart) {
+        pendingRestart = false;
+        restartWith(config);
+      }
       child ??= start();
       busy = true;
       child.stdin.write(
@@ -897,6 +933,8 @@ export function createAgent(
       child?.kill();
     },
     dispose() {
+      configChangeListeners.delete(onConfigChange);
+      pendingRestart = false;
       const current = child;
       child = null;
       busy = false;

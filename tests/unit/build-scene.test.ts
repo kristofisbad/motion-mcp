@@ -367,3 +367,21 @@ test("ae_build_scene applies element effects, keys and element-to-layer referenc
     data.layers.map
   );
 });
+
+test("buildScene reuses createdCompRevisions instead of capturing plan context again after createComp", async () => {
+  const ae = fake();
+  const build = await buildScene(ae, scene([{ id: "bg", type: "solid" }]), "reuse-rev");
+  assert.equal(build.status, "ok", JSON.stringify(build.error));
+  assert.equal(ae.requests.filter((entry) => entry.method === "listFonts").length, 1);
+  assert.equal(ae.requests.filter((entry) => entry.method === "inspectComp").length, 2);
+});
+
+test("buildScene inspects the new comp again for a fractional frame rate", async () => {
+  const ae = fake();
+  const spec = scene([{ id: "bg", type: "solid" }]) as { comp: { frameRate: number } };
+  spec.comp.frameRate = 29.97;
+  const build = await buildScene(ae, spec, "ntsc-rate");
+  assert.equal(build.status, "ok", JSON.stringify(build.error));
+  assert.ok(ae.requests.filter((entry) => entry.method === "inspectComp").length >= 2);
+  assert.ok(ae.requests.filter((entry) => entry.method === "listFonts").length >= 2);
+});

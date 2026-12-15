@@ -7,7 +7,9 @@ import { resolve } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { S4_COMP, S4_LAYERS } from "../tests/fixtures/s4-fixture.mjs";
-import "./ae-session.mjs"; // Pins the shared runner to AE 2026 by default.
+import { requireRunningAe } from "./ae-session.mjs";
+
+requireRunningAe(); // Refuses unless exactly one AE is open, so the MCP steps and the selftest hit the same AE.
 
 const root = resolve(import.meta.dirname, "..");
 if (process.argv[2] !== "--owner-ready")

@@ -13,6 +13,8 @@ import {
   readAgentConfig,
   readKeyFileBytes,
   restoreKeyFileBytes,
+  saveInstructions,
+  saveKeyFile,
   PANEL_PROMPT,
   TOOL_PREFIX,
   type AgentConfig,
@@ -809,6 +811,29 @@ test("thinkingLevelsForModel maps known families and remembered caps", () => {
     thinkingLevelsForModel("custom", "unknown-model-1", { custom: { "unknown-model-1": "none" } }),
     []
   );
+  // Persisted "none" wins over hardcoded prefix families.
+  assert.deepEqual(
+    thinkingLevelsForModel("openrouter", "anthropic/claude-3.5-sonnet", {
+      openrouter: { "anthropic/claude-3.5-sonnet": "none" }
+    }),
+    []
+  );
+  assert.deepEqual(
+    thinkingLevelsForModel("openai", "o1-mini", { openai: { "o1-mini": "none" } }),
+    []
+  );
+  assert.deepEqual(
+    thinkingLevelsForModel("mistral", "magistral-small", {
+      mistral: { "magistral-small": "none" }
+    }),
+    []
+  );
+  assert.deepEqual(
+    thinkingLevelsForModel("deepseek", "deepseek-reasoner", {
+      deepseek: { "deepseek-reasoner": "none" }
+    }),
+    []
+  );
 });
 
 test("readKeyFileBytes and restoreKeyFileBytes snapshot and roll back key files", () => {
@@ -910,4 +935,128 @@ test("tool-result carries bounded errorCode, errorMessage and partialChanges and
     },
     { type: "comp-choices", matchComp: null }
   ]);
+});
+
+test("saveKeyFile and saveInstructions restart the idle child and defer when busy while keeping the session", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "runner-cfg-restart-"));
+  const keyFile = join(dir, "api-key.json");
+  const instFile = join(dir, "instructions.txt");
+
+  // API-key backend: saveKeyFile restarts when idle, defers when busy, keeps sessionId.
+  const apiChildren: FakeChild[] = [];
+  const apiResumes: (string | null)[] = [];
+  const apiEvents: AgentEvent[] = [];
+  const apiAgent = createAgent(
+    { ...apiConfig, backend: "api" },
+    (e) => apiEvents.push(e),
+    () => {
+      throw new Error("should not spawn wsl");
+    },
+    (opts) => {
+      apiResumes.push(opts.resume);
+      const child = new FakeChild();
+      apiChildren.push(child);
+      return child as never;
+    }
+  );
+  try {
+    apiAgent.send("first");
+    apiChildren[0]!.emitLines([
+      { type: "system", subtype: "init", session_id: "s-api-1" },
+      { type: "result", subtype: "success", is_error: false, session_id: "s-api-1" }
+    ]);
+    await tick();
+    assert.equal(apiAgent.busy, false);
+
+    // Idle saveKeyFile retires child 0 immediately; next send resumes s-api-1.
+    saveKeyFile({ provider: "openai", key: "sk-proj-FAKEKEY1234567890" }, keyFile);
+    assert.equal(apiChildren[0]!.killed, true);
+
+    apiAgent.send("second");
+    assert.equal(apiChildren.length, 2);
+    assert.equal(apiResumes[1], "s-api-1");
+    assert.equal(apiAgent.busy, true);
+
+    // Busy saveKeyFile defers restart until after turn-end.
+    saveKeyFile({ provider: "openai", key: "sk-proj-FAKEKEY9876543210" }, keyFile);
+    assert.equal(apiChildren[1]!.killed, false);
+
+    apiChildren[1]!.emitLines([
+      { type: "result", subtype: "success", is_error: false, session_id: "s-api-1" }
+    ]);
+    await tick();
+    assert.equal(apiChildren[1]!.killed, true);
+
+    apiAgent.send("third");
+    assert.equal(apiChildren.length, 3);
+    assert.equal(apiResumes[2], "s-api-1");
+  } finally {
+    apiAgent.dispose();
+  }
+
+  // Subscription backend: saveKeyFile does not restart it, but saveInstructions does.
+  const sub = harness();
+  try {
+    sub.agent.send("hello");
+    sub.children[0]!.emitLines([
+      { type: "system", subtype: "init", session_id: "s-sub-1" },
+      { type: "result", subtype: "success", is_error: false, session_id: "s-sub-1" }
+    ]);
+    await tick();
+
+    saveKeyFile({ provider: "openai", key: "sk-proj-FAKEKEY0000000000" }, keyFile);
+    assert.equal(sub.children[0]!.killed, false);
+
+    saveInstructions("Keep replies short.", instFile);
+    assert.equal(sub.children[0]!.killed, true);
+
+    sub.agent.send("again");
+    assert.equal(sub.children.length, 2);
+    assert.ok(sub.calls[1]!.args.includes("--resume"));
+    assert.ok(sub.calls[1]!.args.includes("s-sub-1"));
+  } finally {
+    sub.agent.dispose();
+  }
+});
+
+test("stdin error on child process does not throw an uncaught exception", async () => {
+  const { agent, children } = harness();
+  try {
+    agent.send("hello");
+    assert.doesNotThrow(() => {
+      children[0]!.stdin.emit("error", Object.assign(new Error("write EPIPE"), { code: "EPIPE" }));
+    });
+  } finally {
+    agent.dispose();
+  }
+});
+
+test("retired child process does not emit an exit event", async () => {
+  const { agent, children, events } = harness();
+  try {
+    agent.send("hello");
+    children[0]!.emitLines([
+      { type: "system", subtype: "init", session_id: "s-retire" },
+      { type: "result", subtype: "success", is_error: false, session_id: "s-retire" }
+    ]);
+    await tick();
+
+    // Override kill to simulate Windows TerminateProcess exiting with code 1 and stderr.
+    const oldChild = children[0]!;
+    oldChild.kill = () => {
+      oldChild.killed = true;
+      oldChild.stderr.write("terminated by signal\n");
+      setImmediate(() => oldChild.emit("close", 1));
+      return true;
+    };
+
+    agent.setModel("claude-sonnet-5-5");
+    await tick();
+    assert.equal(
+      events.some((e) => e.type === "exit"),
+      false
+    );
+  } finally {
+    agent.dispose();
+  }
 });

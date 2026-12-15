@@ -4,6 +4,45 @@ import { spawnSync } from "node:child_process";
 import { basename, resolve } from "node:path";
 import { requireRunningAe, withAeSession } from "./ae-session.mjs";
 
+export function enableOwnerActionInHostSource(source, actionId) {
+  const idAt = source.indexOf(`"id":${JSON.stringify(actionId)}`);
+  if (idAt < 0) return source;
+  const objStart = source.lastIndexOf("{", idAt);
+  if (objStart < 0) return source;
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  let objEnd = -1;
+  for (let i = objStart; i < source.length; i += 1) {
+    const ch = source[i];
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (ch === "\\") escaped = true;
+      else if (ch === '"') inString = false;
+    } else if (ch === '"') {
+      inString = true;
+    } else if (ch === "{") {
+      depth += 1;
+    } else if (ch === "}") {
+      depth -= 1;
+      if (depth === 0) {
+        objEnd = i + 1;
+        break;
+      }
+    }
+  }
+  if (objEnd < 0) return source;
+  const entry = source.slice(objStart, objEnd);
+  const coveredAt = entry.indexOf('"covered":false');
+  if (coveredAt < 0) return source;
+  const absoluteAt = objStart + coveredAt;
+  return (
+    source.slice(0, absoluteAt) +
+    '"covered":true' +
+    source.slice(absoluteAt + '"covered":false'.length)
+  );
+}
+
 export async function runAeOwnerActionSuite(config) {
   const root = resolve(import.meta.dirname, "..");
   if (process.argv.slice(2).length !== 1 || process.argv[2] !== "--owner-ready")
@@ -29,16 +68,9 @@ export async function runAeOwnerActionSuite(config) {
       await cp(ffxDir, resolve(root, ".local/stage-12/ffx"), { recursive: true });
     }
     const source = await readFile(host, "utf8");
-    // Enable the uncovered action in this staged copy only: the first
-    // "covered":false after its id (params contain nested objects).
-    const idAt = source.indexOf(`"id":"${config.actionId}"`);
-    const coveredAt = idAt < 0 ? -1 : source.indexOf('"covered":false', idAt);
-    const coveredSource =
-      coveredAt < 0
-        ? source
-        : source.slice(0, coveredAt) +
-          '"covered":true' +
-          source.slice(coveredAt + '"covered":false'.length);
+    // Enable the uncovered action in this staged copy only, bounded to its own
+    // JSON entry so a later uncovered action is never flipped.
+    const coveredSource = enableOwnerActionInHostSource(source, config.actionId);
     await writeFile(resolve(root, ".local/stage-12/jsx/host.jsx"), coveredSource, "utf8");
     const ownerFile = resolve(root, ".local/stage-12/selftest-owner.json");
     await writeFile(ownerFile, JSON.stringify(session.owner) + "\n");

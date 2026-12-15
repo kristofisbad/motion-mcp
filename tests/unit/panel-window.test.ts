@@ -82,3 +82,41 @@ test(
     }
   }
 );
+
+test(
+  "native capture accepts a path inside this repository .local directory",
+  windowsOnly,
+  async (t) => {
+    const f = await fixture(t);
+    const result = f.run([
+      "-RequestId",
+      f.owner.requestId,
+      "-Workspace",
+      f.owner.workspace,
+      "-Label",
+      f.owner.label,
+      "-Action",
+      "Capture",
+      "-OutDir",
+      resolve(".local", "panel-window-test")
+    ]);
+    assert.equal(result.error, undefined);
+    assert.doesNotMatch(result.stderr, /Capture output must be inside this repository/);
+  }
+);
+
+test("panel-window.ps1 resolves repo .local from scripts/ and accepts AE 26 and 27 main window classes", async () => {
+  const script = await readFile(helper, "utf8");
+  const localMatch = script.match(/Join-Path \$PSScriptRoot '([^']+)'/);
+  assert.ok(localMatch, "expected Join-Path $PSScriptRoot for .local");
+  const resolved = resolve("scripts", localMatch[1]!.replace(/\\/g, "/"));
+  assert.equal(resolved, resolve(".local"));
+
+  const classMatch = script.match(/\(WindowClass \$main\) -notmatch '([^']+)'/);
+  assert.ok(classMatch, "expected AE 26/27 main window class regex");
+  const pattern = new RegExp(classMatch[1]!);
+  assert.ok(pattern.test("AE_CApplication_26.5"));
+  assert.ok(pattern.test("AE_CApplication_27.0"));
+  assert.ok(!pattern.test("AE_CApplication_25.0"));
+  assert.ok(!pattern.test("DroverLord - Window Class"));
+});

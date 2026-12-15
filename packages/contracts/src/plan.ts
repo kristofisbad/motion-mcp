@@ -4485,7 +4485,7 @@ const operationSchemas = [
       maxItems: PLAN_LIMITS.keys,
       items: objectSchema({
         frame: { type: "integer", minimum: 0, maximum: Number.MAX_SAFE_INTEGER },
-        text: { type: "string", maxLength: PLAN_LIMITS.textLength, pattern: "^[^\\\\u0000]*$" }
+        text: { type: "string", maxLength: PLAN_LIMITS.textLength, pattern: "^[^\\u0000]*$" }
       })
     }
   }),

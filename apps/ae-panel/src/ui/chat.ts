@@ -190,7 +190,48 @@ function fmtCompNum(n: number): string {
   return String(Math.round(n * 100) / 100);
 }
 
-// Short, user-readable reason for a failed apply step; never exposes keys,
+const MAX_REASON_CHARS = 160;
+const MAX_TURN_ERROR_CHARS = 300;
+
+// Extract a safe first sentence from an error message; returns "" when empty,
+// raw JSON, or containing something that looks like a file path or API key.
+function safeFirstSentence(message?: string | null): string {
+  if (typeof message !== "string") return "";
+  const trimmed = message.trim();
+  if (!trimmed || trimmed.startsWith("{") || trimmed.startsWith("[")) return "";
+  const firstLine =
+    trimmed
+      .split(/\r?\n/)
+      .find((l) => l.trim().length > 0)
+      ?.trim() ?? "";
+  if (!firstLine) return "";
+  const sentenceMatch = /^(.+?[.!?])(?:\s|$)/.exec(firstLine);
+  const first = sentenceMatch ? sentenceMatch[1]! : firstLine;
+  const unsafe =
+    /\bsk-[A-Za-z0-9_-]+/.test(first) ||
+    /\bBearer\s+\S+/i.test(first) ||
+    /\b(?:api[_-]?key|token)\s*[:=]\s*\S+/i.test(first) ||
+    /[A-Za-z]:[\\/]/.test(first) ||
+    /\\\\\S+/.test(first) ||
+    /(?:^|\s)\/(?:home|Users|tmp|var|etc|mnt|usr)\//.test(first) ||
+    /"[A-Za-z0-9_]+"\s*:/.test(first);
+  return unsafe ? "" : first;
+}
+
+function maskKeyError(msg: string, typedKey: string): string {
+  const out = typedKey ? msg.split(typedKey).join("[key]") : msg;
+  return out.replace(/\bsk-[A-Za-z0-9_-]+/g, "[key]").replace(/\bBearer\s+\S+/gi, "Bearer [key]");
+}
+
+function capTurnError(text: string): string {
+  const trimmed = text.trim();
+  if (!trimmed) return "The assistant stopped.";
+  return trimmed.length > MAX_TURN_ERROR_CHARS
+    ? trimmed.slice(0, MAX_TURN_ERROR_CHARS - 1).trimEnd() + "…"
+    : trimmed;
+}
+
+// Short, user-readable reason for a failed step; never exposes keys,
 // paths or raw JSON.
 export function formatFailureReason(
   code?: string | null,
@@ -203,28 +244,19 @@ export function formatFailureReason(
       reason = text;
       break;
     }
-  if (!reason && code && code in ERROR_REASONS) reason = ERROR_REASONS[code]!;
-  if (!reason && typeof message === "string") {
-    const trimmed = message.trim();
-    if (trimmed && !trimmed.startsWith("{") && !trimmed.startsWith("[")) {
-      const firstLine =
-        trimmed
-          .split(/\r?\n/)
-          .find((l) => l.trim().length > 0)
-          ?.trim() ?? "";
-      const sentenceMatch = /^(.+?[.!?])(?:\s|$)/.exec(firstLine);
-      let first = sentenceMatch ? sentenceMatch[1]! : firstLine;
-      const unsafe =
-        /\bsk-[A-Za-z0-9_-]+/.test(first) ||
-        /\bBearer\s+\S+/i.test(first) ||
-        /[A-Za-z]:[\\/]/.test(first) ||
-        /\\\\\S+/.test(first) ||
-        /(?:^|\s)\/(?:home|Users|tmp|var|etc|mnt|usr)\//.test(first) ||
-        /"[A-Za-z0-9_]+"\s*:/.test(first);
-      if (!unsafe && first) {
-        if (first.length > 140) first = first.slice(0, 139).trimEnd() + "…";
-        reason = first;
-      }
+  if (!reason) {
+    const generic = code && code in ERROR_REASONS ? ERROR_REASONS[code]! : "";
+    const detail = safeFirstSentence(message);
+    if (generic && detail) {
+      const same =
+        generic.replace(/[.!?]+$/, "").toLowerCase() ===
+        detail.replace(/[.!?]+$/, "").toLowerCase();
+      reason = same ? generic : generic + " " + detail;
+    } else {
+      reason = generic || detail;
+    }
+    if (reason.length > MAX_REASON_CHARS) {
+      reason = reason.slice(0, MAX_REASON_CHARS - 1).trimEnd() + "…";
     }
   }
   if (partialChanges === false) {
@@ -334,10 +366,14 @@ export function startChat(
 
   // ---- Menus: one open at a time; Escape and outside clicks close it.
   let open: { button: Item; panel: Item } | null = null;
+  let menuToken = 0;
+  let openPage: string | null = null;
   let slashOpen = false;
   let slashIndex = 0;
   let slashActions: { node: Item; run: () => void }[] = [];
   function closeMenu(): void {
+    menuToken++;
+    openPage = null;
     if (!open) return;
     open.panel.hidden = true;
     open.panel.classList.remove("compact");
@@ -391,6 +427,8 @@ export function startChat(
     const same = open?.button === button;
     closeMenu();
     if (same && !replace) return;
+    menuToken++;
+    openPage = null;
     panel.replaceChildren();
     fill(panel);
     panel.hidden = false;
@@ -399,6 +437,8 @@ export function startChat(
     open = { button, panel };
   }
   function openSubmenu(panel: Item, fill: (panel: Item) => void): void {
+    menuToken++;
+    openPage = null;
     panel.replaceChildren();
     panel.classList.add("compact");
     fill(panel);
@@ -458,8 +498,11 @@ export function startChat(
   // The four Claude models, for the subscription and for an Anthropic key.
   function appendClaudeModels(panel: Item, locked: boolean): void {
     for (const [id, label] of MODELS) {
+      const selected = agent?.model === id;
       const node = item("model", label);
-      if (agent?.model === id) node.classList.add("on");
+      node.setAttribute("role", "menuitemradio");
+      node.setAttribute("aria-checked", String(selected));
+      if (selected) node.classList.add("on");
       if (id === "claude-fable-5-1") node.classList.add("dim");
       (node as HTMLButtonElement).disabled = locked;
       choose(panel, node, () => setModel(id));
@@ -469,7 +512,21 @@ export function startChat(
   // chosen one is on. Loading, error and empty states are one disabled item.
   function appendApiModels(panel: Item, locked: boolean): void {
     if (modelList === null) {
-      if (!modelsLoading) return;
+      if (!modelsLoading) {
+        if (!readKeyStatusSafe().hasKey) {
+          const info = item(null, "No key configured") as HTMLButtonElement;
+          info.disabled = true;
+          panel.appendChild(info);
+          return;
+        }
+        ensureModels();
+        if (!modelsLoading) {
+          const info = item(null, "No model configured") as HTMLButtonElement;
+          info.disabled = true;
+          panel.appendChild(info);
+          return;
+        }
+      }
       const loading = item(null, "Loading models…") as HTMLButtonElement;
       loading.disabled = true;
       panel.appendChild(loading);
@@ -485,13 +542,16 @@ export function startChat(
         ? [list.defaultModel, ...list.models.filter((id) => id !== list.defaultModel)]
         : list.models;
     for (const id of ordered) {
+      const selected = agent?.model === id;
       const node = item("model", id);
-      if (agent?.model === id) node.classList.add("on");
+      node.setAttribute("role", "menuitemradio");
+      node.setAttribute("aria-checked", String(selected));
+      if (selected) node.classList.add("on");
       (node as HTMLButtonElement).disabled = locked;
       choose(panel, node, () => setModel(id));
     }
     const note = list.error
-      ? "Could not list models: " + list.error
+      ? "Could not list models: " + maskKeyError(list.error, "")
       : ordered.length === 0
         ? "No model configured"
         : null;
@@ -605,16 +665,19 @@ export function startChat(
     let saving = false;
     let confirmingRemove = false;
 
+    const isBusy = (): boolean => Boolean(agent?.busy);
     const render = (): void => {
       container.replaceChildren();
+      const locked = saving || isBusy();
       const savedForThisProvider =
         opts.hasSavedKey && readKeyStatusSafe().provider === selectedProvider;
       const provBtn = item(null, providerLabel(selectedProvider)) as HTMLButtonElement;
       provBtn.classList.add("select-btn");
       provBtn.insertAdjacentHTML("beforeend", icon("caret"));
-      provBtn.disabled = saving;
+      provBtn.disabled = locked;
       provBtn.addEventListener("click", (event) => {
         event.stopPropagation();
+        if (saving || isBusy()) return;
         opts.onOpenProviders(selectedProvider, (chosen) => {
           if (chosen !== selectedProvider) {
             selectedProvider = chosen;
@@ -634,7 +697,7 @@ export function startChat(
         urlInput.type = "text";
         urlInput.placeholder = "Server URL";
         urlInput.value = draftUrl;
-        urlInput.disabled = saving;
+        urlInput.disabled = locked;
         urlInput.addEventListener("input", () => {
           draftUrl = urlInput!.value;
         });
@@ -644,7 +707,7 @@ export function startChat(
       const keyInput = make("input", "field") as HTMLInputElement;
       keyInput.type = "password";
       keyInput.autocomplete = "off";
-      keyInput.disabled = saving;
+      keyInput.disabled = locked;
       if (keyEdited) {
         keyInput.placeholder = "Key";
         keyInput.value = draftKey;
@@ -683,15 +746,19 @@ export function startChat(
         actions.appendChild(make("span", "spacer"));
         const cancelBtn = make("button", "pill", "Cancel") as HTMLButtonElement;
         cancelBtn.type = "button";
+        cancelBtn.disabled = isBusy();
         cancelBtn.addEventListener("click", (event) => {
           event.stopPropagation();
+          if (isBusy()) return;
           confirmingRemove = false;
           render();
         });
         const confirmBtn = make("button", "pill danger", "Remove") as HTMLButtonElement;
         confirmBtn.type = "button";
+        confirmBtn.disabled = isBusy();
         confirmBtn.addEventListener("click", (event) => {
           event.stopPropagation();
+          if (isBusy()) return;
           runner?.removeKeyFile?.();
           modelList = null;
           confirmingRemove = false;
@@ -705,9 +772,10 @@ export function startChat(
         if (opts.canRemove) {
           const removeBtn = make("button", "pill danger", "Remove") as HTMLButtonElement;
           removeBtn.type = "button";
-          removeBtn.disabled = saving;
+          removeBtn.disabled = locked;
           removeBtn.addEventListener("click", (event) => {
             event.stopPropagation();
+            if (saving || isBusy()) return;
             confirmingRemove = true;
             render();
           });
@@ -720,10 +788,10 @@ export function startChat(
           saving ? "Saving…" : "Save"
         ) as HTMLButtonElement;
         saveBtn.type = "button";
-        saveBtn.disabled = saving;
+        saveBtn.disabled = locked;
         saveBtn.addEventListener("click", (event) => {
           event.stopPropagation();
-          if (saving || !runner?.saveKeyFile) return;
+          if (saving || isBusy() || !runner?.saveKeyFile) return;
           saving = true;
           errorText = "";
           const typedKey = keyEdited ? keyInput.value.trim() : "";
@@ -752,7 +820,7 @@ export function startChat(
           } catch (error) {
             saving = false;
             const msg = error instanceof Error ? error.message : "Could not save the key.";
-            errorText = typedKey ? msg.split(typedKey).join("[key]") : msg;
+            errorText = maskKeyError(msg, typedKey);
             render();
             return;
           }
@@ -762,7 +830,7 @@ export function startChat(
               saving = false;
               if (list.error) {
                 rollback();
-                errorText = list.error;
+                errorText = maskKeyError(list.error, typedKey);
                 render();
                 return;
               }
@@ -776,7 +844,7 @@ export function startChat(
               saving = false;
               rollback();
               const msg = error instanceof Error ? error.message : "Could not list models.";
-              errorText = typedKey ? msg.split(typedKey).join("[key]") : msg;
+              errorText = maskKeyError(msg, typedKey);
               render();
             });
         });
@@ -835,6 +903,7 @@ export function startChat(
   function openBackendPage(panel: Item): void {
     panel.replaceChildren();
     panel.classList.add("compact");
+    const pageToken = menuToken;
     const locked = !agent || agent.busy;
     const backend = agent?.backend ?? "subscription";
     const subscriptionAvailable =
@@ -854,7 +923,8 @@ export function startChat(
         disabled: locked || (id === "subscription" && !subscriptionAvailable),
         action: () => {
           setBackend(id);
-          if (id === "api") openMenu(el["settings-button"], el.popup, openBackendPage, false, true);
+          if (id === "api" && !showingKeyCard)
+            openMenu(el["settings-button"], el.popup, openBackendPage, false, true);
         }
       })),
       "Backend",
@@ -876,14 +946,19 @@ export function startChat(
             panel.replaceChildren(back, segs, formWrap);
             onPick(chosen);
           }),
-        onSaved: () => openSubmenu(panel, openModelPage),
-        onRemoved: () => closeMenu()
+        onSaved: () => {
+          if (open?.panel === panel && menuToken === pageToken) openSubmenu(panel, openModelPage);
+        },
+        onRemoved: () => {
+          if (open?.panel === panel && menuToken === pageToken) closeMenu();
+        }
       });
     }
   }
   function openKeyPage(panel: Item): void {
     panel.replaceChildren();
     panel.classList.add("compact");
+    const pageToken = menuToken;
     const back = backRow("API key", () => openSubmenu(panel, openSettingsRoot));
     const formWrap = make("div");
     panel.appendChild(back);
@@ -899,13 +974,18 @@ export function startChat(
           panel.replaceChildren(back, formWrap);
           onPick(chosen);
         }),
-      onSaved: () => openSubmenu(panel, openModelPage),
-      onRemoved: () => closeMenu()
+      onSaved: () => {
+        if (open?.panel === panel && menuToken === pageToken) openSubmenu(panel, openModelPage);
+      },
+      onRemoved: () => {
+        if (open?.panel === panel && menuToken === pageToken) closeMenu();
+      }
     });
   }
   function openModelPage(panel: Item): void {
     panel.replaceChildren();
     panel.classList.add("compact");
+    openPage = "model";
     const locked = !agent || agent.busy;
     const backend = agent?.backend ?? "subscription";
     panel.appendChild(backRow("Model", () => openSubmenu(panel, openSettingsRoot)));
@@ -925,8 +1005,11 @@ export function startChat(
       return;
     }
     for (const lv of levels) {
+      const selected = agent?.effort === lv;
       const node = item(null, THINKING_LABELS[lv]) as HTMLButtonElement;
-      if (agent?.effort === lv) node.classList.add("on");
+      node.setAttribute("role", "menuitemradio");
+      node.setAttribute("aria-checked", String(selected));
+      if (selected) node.classList.add("on");
       node.disabled = locked;
       choose(panel, node, () => setEffort(agent?.effort === lv ? null : lv));
     }
@@ -1072,19 +1155,31 @@ export function startChat(
     const extension = file.type === "image/png" ? "png" : file.type === "image/jpeg" ? "jpg" : null;
     if (extension === null) return flash("Paste or drop a PNG or JPEG image.");
     if (file.size > MAX_IMAGE_BYTES) return flash("That image is larger than 50 MB.");
-    void file.arrayBuffer().then((buffer) => {
-      const path = host.saveImage(new Uint8Array(buffer), extension);
-      if (path === null) return flash("Could not save the image.");
-      const reader = new FileReader();
-      reader.onload = () =>
-        attach({
-          key: "reference",
-          label: file.name && file.name !== "image." + extension ? file.name : "Pasted image",
-          context: "Reference image (Windows path for ae_compare_frames): " + path,
-          thumb: typeof reader.result === "string" ? reader.result : undefined
-        });
-      reader.readAsDataURL(file);
-    });
+    const mine = nameGeneration;
+    void file
+      .arrayBuffer()
+      .then((buffer) => {
+        if (mine !== nameGeneration) return;
+        const path = host.saveImage(new Uint8Array(buffer), extension);
+        if (path === null) return flash("Could not save the image.");
+        const reader = new FileReader();
+        reader.onload = () => {
+          if (mine !== nameGeneration) return;
+          attach({
+            key: "reference",
+            label: file.name && file.name !== "image." + extension ? file.name : "Pasted image",
+            context: "Reference image (Windows path for ae_compare_frames): " + path,
+            thumb: typeof reader.result === "string" ? reader.result : undefined
+          });
+        };
+        reader.onerror = () => {
+          if (mine === nameGeneration) flash("Could not read the image.");
+        };
+        reader.readAsDataURL(file);
+      })
+      .catch(() => {
+        if (mine === nameGeneration) flash("Could not read the image.");
+      });
   }
   input.addEventListener("paste", (event) => {
     const list = (event as ClipboardEvent).clipboardData?.items;
@@ -1115,7 +1210,9 @@ export function startChat(
     }, 4000);
   }
   async function attachContext(kind: "frame" | "layers"): Promise<void> {
+    const mine = nameGeneration;
     const context = await host.panelContext(targetId);
+    if (mine !== nameGeneration) return;
     if (context === null) return flash("After Effects is busy; try again in a moment.");
     const comp = context.comp;
     if (comp === null) return flash("Open a comp in After Effects first.");
@@ -1174,6 +1271,7 @@ export function startChat(
     undo: number;
     // Reply lines since the last tool call; a tool call turns them into its note.
     said: Item[];
+    stopped: boolean;
   }
   let turn: Turn | null = null;
   let activeCompCard: { node: Item; setDisabled: (disabled: boolean) => void } | null = null;
@@ -1367,7 +1465,7 @@ export function startChat(
     const body = make("div", "ai-body");
     li.appendChild(body);
     el.thread.appendChild(li);
-    turn = { body, activity: null, steps: [], changes: [], undo: 0, said: [] };
+    turn = { body, activity: null, steps: [], changes: [], undo: 0, said: [], stopped: false };
     return turn;
   }
   function line(className: string, text: string): Item {
@@ -1676,9 +1774,9 @@ export function startChat(
             event.errorMessage,
             event.partialChanges
           );
-        } else {
+        } else if (event.undoSteps > 0) {
           // A later successful apply in the same turn turns earlier failed
-          // apply steps into retried steps.
+          // apply steps into retried steps (dry runs have undoSteps === 0).
           for (const earlier of t.steps) {
             if (
               earlier !== step &&
@@ -1695,7 +1793,22 @@ export function startChat(
           .map((warning) => warning.replace(/^Check: /, ""));
       } else {
         step.state = event.isError ? "failed" : "done";
-        if (event.isError) step.label = "Failed · " + step.label;
+        if (event.isError) {
+          step.label = "Failed · " + step.label;
+          step.reason = formatFailureReason(
+            event.errorCode,
+            event.errorMessage,
+            event.partialChanges
+          );
+        } else {
+          // A later successful call of the same tool in the same turn turns
+          // earlier failed steps of that tool into retried steps.
+          for (const earlier of t.steps) {
+            if (earlier !== step && earlier.name === step.name && earlier.state === "failed") {
+              earlier.state = "retried";
+            }
+          }
+        }
       }
       step.images = event.images;
       t.undo += event.undoSteps;
@@ -1711,7 +1824,7 @@ export function startChat(
       showStatus("Thinking");
       scroll();
     } else if (event.type === "turn-end") {
-      if (!event.ok) line("error", event.error ?? "The assistant stopped.");
+      if (!event.ok && !turn?.stopped) line("error", capTurnError(event.error ?? ""));
       // Steps that never got a result (Stop, crash) must not spin forever.
       // A plan may still have finished in AE, so say "not finished", not "failed".
       for (const step of pending.values()) {
@@ -1757,6 +1870,15 @@ export function startChat(
   // per session and again after a switch to the API key backend.
   let modelList: RunnerModule.ModelList | null = null;
   let modelsLoading = false;
+  function refreshOpenModelPage(): void {
+    if (
+      open?.panel === el.popup &&
+      openPage === "model" &&
+      (agent?.backend ?? "subscription") === "api"
+    ) {
+      openSubmenu(el.popup, openModelPage);
+    }
+  }
   function ensureModels(): void {
     if (modelList !== null || modelsLoading) return;
     if (!runner || agentConfig === null) return;
@@ -1769,6 +1891,7 @@ export function startChat(
         modelList = list;
         applyStoredApiModel();
         showModel();
+        refreshOpenModelPage();
       })
       .catch(() => {
         modelsLoading = false;
@@ -1781,6 +1904,7 @@ export function startChat(
           error: "Could not list the models."
         };
         showModel();
+        refreshOpenModelPage();
       });
   }
   // The remembered API model for a provider, only when it still lists it.
@@ -1986,7 +2110,11 @@ export function startChat(
     el.stop.hidden = !busy;
     input.disabled = busy || needsFirstKey();
     activeCompCard?.setDisabled(busy || needsFirstKey());
-    if (!busy && !input.disabled) input.focus();
+    const active = (document.activeElement as Node | null | undefined) ?? null;
+    const inPopup =
+      open !== null ||
+      (active !== null && (el.popup.contains(active) || el["comp-menu"].contains(active)));
+    if (!busy && !input.disabled && !inPopup) input.focus();
   }
   function resetThread(): void {
     nameGeneration++;
@@ -2009,8 +2137,8 @@ export function startChat(
   function newConversation(): void {
     if (chatOff) return;
     agent?.dispose();
-    createAgent();
     resetThread();
+    createAgent();
   }
   function sendText(rawText: string, fromComposer = false): void {
     const text = rawText.trim();
@@ -2241,6 +2369,9 @@ export function startChat(
     }
   });
   el.stop.addEventListener("click", () => {
+    const t = currentTurn();
+    if (t.stopped) return;
+    t.stopped = true;
     agent?.cancel();
     line("stopped", "Stopped. A plan already sent to After Effects still completes there.");
   });

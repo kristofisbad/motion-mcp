@@ -40,6 +40,8 @@ function bicycle(
     accent: SceneColor = rig.accent ?? "accent";
   const [ox, oy] = origin(rig, scene.comp.size);
   const end = scene.comp.durationFrames - 1;
+  const fps = scene.comp.frameRate;
+  const halfTurn = Math.max(1, Math.round(fps / 2));
   const r = 90 * s,
     stroke = (width: number) => ({ color, width: round(width * s) });
   const at = (x: number, y: number): Pair => [round(ox + x * s), round(oy + y * s)];
@@ -161,7 +163,7 @@ function bicycle(
   animations.push({
     target: id("crank"),
     property: "rotation",
-    keys: [linear(0, 0), linear(end, round((end / 30) * 360))]
+    keys: [linear(0, 0), linear(end, round((end / fps) * 360))]
   });
   elements.push(
     {
@@ -217,7 +219,7 @@ function bicycle(
       layout: { position: at(...hip) }
     });
     const keys: { frame: number; value: number }[] = [];
-    for (let frame = 0, step = 0; frame <= end && keys.length < 60; frame += 15, step++)
+    for (let frame = 0, step = 0; frame <= end && keys.length < 60; frame += halfTurn, step++)
       keys.push({ frame, value: phase * (step % 2 === 0 ? 18 : -18) });
     animations.push(
       keys.length > 1

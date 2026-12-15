@@ -56,12 +56,16 @@ const forbiddenMethods = new Set([
   "some",
   "every",
   "find",
+  "findIndex",
   "includes",
   "flat",
+  "flatMap",
   "startsWith",
   "endsWith",
   "padStart",
+  "padEnd",
   "repeat",
+  "replaceAll",
   "keys",
   "values",
   "entries",
@@ -72,14 +76,20 @@ const forbiddenMethods = new Set([
   "trimEnd",
   "bind",
   "isArray",
+  "from",
   "now",
   "create",
   "freeze",
   "getPrototypeOf",
   "getOwnPropertyNames",
   "fromEntries",
+  "hasOwn",
+  "isFinite",
+  "isInteger",
+  "isSafeInteger",
   "at",
-  "findLast"
+  "findLast",
+  "findLastIndex"
 ]);
 // ES5+ statics: flagged only on their built-in (ExtendScript's Folder.create
 // and similar host methods share the names). "at" is flagged as any call.
@@ -88,9 +98,14 @@ const builtinStatics = new Map([
   ["create", "Object"],
   ["freeze", "Object"],
   ["isArray", "Array"],
+  ["from", "Array"],
   ["getPrototypeOf", "Object"],
   ["getOwnPropertyNames", "Object"],
-  ["fromEntries", "Object"]
+  ["fromEntries", "Object"],
+  ["hasOwn", "Object"],
+  ["isFinite", "Number"],
+  ["isInteger", "Number"],
+  ["isSafeInteger", "Number"]
 ]);
 const errors = [];
 async function check(directory) {
@@ -179,7 +194,7 @@ async function check(directory) {
         const isCall = ts.isCallExpression(node.parent) && node.parent.expression === node;
         const onBuiltin =
           ts.isIdentifier(node.expression) &&
-          ["Object", "Array", "Date"].includes(node.expression.text);
+          ["Object", "Array", "Date", "Number"].includes(node.expression.text);
         let dataAccess = false;
         if (["keys", "values", "entries"].includes(name)) dataAccess = !isCall && !onBuiltin;
         else if (builtinStatics.has(name))

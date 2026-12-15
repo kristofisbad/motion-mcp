@@ -580,3 +580,17 @@ test("non-Range text selectors keep the comp editable and refuse selector edits"
   assert.equal(problem?.code, "PROTOCOL_MISMATCH");
   assert.match(problem!.message, /layer 431: text animators failed the inspection check/);
 });
+
+test("setTextKeys schema pattern matches setText (rejects NUL, allows backslash/u/0)", () => {
+  const ops = (EDIT_PLAN_SCHEMA.properties.operations as { items: { oneOf: unknown[] } }).items
+    .oneOf;
+  const setTextKeys = ops.find(
+    (item) =>
+      (item as { properties: { op: { const: string } } }).properties.op.const === "setTextKeys"
+  ) as {
+    properties: { keys: { items: { properties: { text: { pattern: string } } } } };
+  };
+  const pattern = new RegExp(setTextKeys.properties.keys.items.properties.text.pattern);
+  assert.equal(pattern.test("user 0 \\ path"), true);
+  assert.equal(pattern.test("bad\u0000text"), false);
+});

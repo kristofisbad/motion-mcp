@@ -8,6 +8,7 @@ import {
   type HostRequest,
   type JsonValue,
   type Pair,
+  type PlanContext,
   type PlanOperation,
   type SceneSpec,
   type ToolResult
@@ -143,7 +144,8 @@ export async function buildScene(
   spec: unknown,
   requestId: string
 ): Promise<SceneBuild> {
-  const compiled = compileScene(spec, await installedFonts(host));
+  const fonts = await installedFonts(host);
+  const compiled = compileScene(spec, fonts);
   const scene = spec as SceneSpec;
   const result: SceneBuild = {
     status: "ok",
@@ -212,9 +214,40 @@ export async function buildScene(
   );
   if (!finish(comp)) return result;
   result.compId = (comp.data as { createdCompRefs: Record<string, number> }).createdCompRefs.scene!;
-  const inspected = await inspectAfterApply(() => capturePlanContext(host, result.compId!));
-  if ("failed" in inspected) return partialFailure(inspected.failed);
-  let context = inspected.context;
+  const createdRevision =
+    isRecord(comp.data) && isRecord(comp.data.createdCompRevisions)
+      ? comp.data.createdCompRevisions[String(result.compId)]
+      : undefined;
+  let context: PlanContext;
+  // Reuse the revision only for whole frame rates: AE stores NTSC rates such as
+  // 29.97 as 30000/1001, so a hand-built context would drift by a frame.
+  if (
+    typeof createdRevision === "string" &&
+    typeof comp.hostSessionId === "string" &&
+    Number.isInteger(scene.comp.frameRate)
+  ) {
+    const frameDuration = 1 / scene.comp.frameRate;
+    context = {
+      schemaVersion: 1,
+      hostSessionId: comp.hostSessionId,
+      revision: createdRevision,
+      comp: {
+        id: result.compId,
+        width: scene.comp.size[0],
+        height: scene.comp.size[1],
+        frameRate: scene.comp.frameRate,
+        frameDuration,
+        durationSeconds: scene.comp.durationFrames * frameDuration,
+        layerCount: 0
+      },
+      layers: [],
+      fonts
+    };
+  } else {
+    const inspected = await inspectAfterApply(() => capturePlanContext(host, result.compId!));
+    if ("failed" in inspected) return partialFailure(inspected.failed);
+    context = inspected.context;
+  }
   const layers = await applyPlan(
     host,
     plan(
