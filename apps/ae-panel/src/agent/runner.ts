@@ -181,6 +181,7 @@ export function panelPrompt(hasCompChoices = false): string {
     "If a tool fails, read its hint and fix the cause; never repeat the same failing call. " +
     "Apply plans directly: ae_apply_plan validates before it changes anything, so do not dry-run first. " +
     (hasCompChoices ? COMP_ASK_TOOL : COMP_ASK_TEXT) +
+    "Make a new comp in two plans: first a project plan with createComp only, then a plan targeting {compId, expectRevision} from data.createdCompRevisions that adds its layers. " +
     "When layers should follow a leader's animation (cascade), react to a moving layer, such as growing, fading or turning when another layer passes near (proxrig), or move as a carousel, use that owner action in one ownerAction operation; never key it by hand. Covered owner actions: " +
     ownerActionsLine() +
     ". Cascade picks the animated leader itself; in proxrig the first driverCount targets drive and the rest react; autoOrient 1 keeps cards flat to the viewer (3D: 2 Camera, 3 Path, 4 Center, 5 Outward). Choose every setting in params: later plans cannot edit a rig's controls. " +

@@ -1866,6 +1866,15 @@ test("failed then successful apply shows one retried step with reason and '· 1 
     formatFailureReason("STALE_STATE", "raw", false),
     "AE changed since the last look. Nothing changed."
   );
+  // Checkpoint 19 run 4: comp and text in one project plan.
+  assert.equal(
+    formatFailureReason(
+      "VALIDATION_FAILED",
+      "createText needs a comp-targeted plan: apply createComp in a project plan first.",
+      false
+    ),
+    "The comp has to exist before layers can go in it. Nothing changed."
+  );
   assert.equal(
     formatFailureReason("FONT_MISSING", "raw", false),
     "That font is not installed under that name. Nothing changed."

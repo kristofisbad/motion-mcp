@@ -161,6 +161,14 @@ export const ERROR_REASONS: Record<string, string> = {
   UNSUPPORTED: "After Effects does not support that change."
 };
 
+// Specific reasons for messages a model commonly triggers, before the
+// generic per-code reason.
+const MESSAGE_REASONS: [RegExp, string][] = [
+  [/needs a comp-targeted plan/, "The comp has to exist before layers can go in it."],
+  [/project revision; comp plans need/, "It used the project's version instead of the comp's."],
+  [/schemaVersion must be the number 1/, "The plan's version number was written as text."],
+  [/expectRevision must be the revision string/, "The plan guessed AE's version number."]
+];
 const COMP_SIZES: { label: string; value: string; custom?: boolean }[] = [
   { label: "1920×1080", value: "1920×1080" },
   { label: "1080×1920 vertical", value: "1080×1920" },
@@ -189,7 +197,13 @@ export function formatFailureReason(
   message?: string | null,
   partialChanges?: boolean | null
 ): string {
-  let reason = code && code in ERROR_REASONS ? ERROR_REASONS[code]! : "";
+  let reason = "";
+  for (const [pattern, text] of MESSAGE_REASONS)
+    if (typeof message === "string" && pattern.test(message)) {
+      reason = text;
+      break;
+    }
+  if (!reason && code && code in ERROR_REASONS) reason = ERROR_REASONS[code]!;
   if (!reason && typeof message === "string") {
     const trimmed = message.trim();
     if (trimmed && !trimmed.startsWith("{") && !trimmed.startsWith("[")) {
