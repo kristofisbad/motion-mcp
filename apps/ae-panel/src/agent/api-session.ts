@@ -64,7 +64,7 @@ export interface ToolHost {
   call(
     name: string,
     input: Record<string, unknown>
-  ): Promise<{ content: unknown[]; isError: boolean }>;
+  ): Promise<{ content: unknown[]; isError: boolean; endTurn?: boolean }>;
 }
 export interface ApiSessionOptions {
   api: ModelApi;
@@ -412,6 +412,7 @@ export function createApiSession(options: ApiSessionOptions): ApiSession {
           save();
           const invalidIds = new Set(turn.invalidToolIds ?? []);
           const results: ToolResult[] = [];
+          let endTurn = false;
           for (const call of calls) {
             if (signal?.aborted) {
               messages = repairHistory(messages);
@@ -443,6 +444,7 @@ export function createApiSession(options: ApiSessionOptions): ApiSession {
                 is_error: reply.isError,
                 content: toResultContent(reply.content)
               };
+              if (reply.endTurn === true && !reply.isError) endTurn = true;
             } catch (error) {
               if (signal?.aborted) {
                 messages = repairHistory(messages);
@@ -480,6 +482,17 @@ export function createApiSession(options: ApiSessionOptions): ApiSession {
             if (count >= MAX_SAME_ERROR) stuck = true;
           });
           if (stuck) return finish(SAME_ERROR_STOP);
+          // A panel-local question (ask_comp_settings) waits for the user: end
+          // the turn here instead of trusting the model to stop (weaker models
+          // call it again and again).
+          if (endTurn) {
+            messages.push({
+              role: "assistant",
+              content: [{ type: "text", text: EMPTY_TURN_TEXT }]
+            });
+            save();
+            return finish(null);
+          }
         }
         return finish("Stopped after " + MAX_ROUNDS + " tool calls in one request.");
       } catch (error) {

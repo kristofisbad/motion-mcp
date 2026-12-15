@@ -1740,6 +1740,37 @@ function headerProblem(value: unknown): string {
     " characters each)"
   );
 }
+// Names the exact fields a model got wrong, so it can fix them in one try.
+function fieldProblemText(
+  op: Record<string, unknown>,
+  required: string[],
+  optional: string[]
+): string {
+  const name = String(op.op);
+  const missing = required.filter((key) => !own(op, key));
+  const unknown = Object.keys(op).filter(
+    (key) => !required.includes(key) && !optional.includes(key)
+  );
+  const parts: string[] = [];
+  if (missing.length > 0) parts.push("missing " + missing.slice(0, 6).join(", "));
+  if (unknown.length > 0)
+    parts.push(
+      "unknown " +
+        unknown
+          .slice(0, 6)
+          .map((key) => key.slice(0, 40))
+          .join(", ")
+    );
+  const allowed = [...required.filter((key) => key !== "op"), ...optional.map((key) => key + "?")];
+  return (
+    name +
+    ": " +
+    (parts.length > 0 ? parts.join("; ") : "invalid fields") +
+    ". Fields: " +
+    allowed.join(", ") +
+    "."
+  );
+}
 export function planProblem(
   value: unknown,
   ownerActions: readonly OwnerAction[] = OWNER_ACTIONS
@@ -1994,47 +2025,42 @@ export function planProblem(
                                                                                 "convertToShapes"
                                                                               ? ["ref"]
                                                                               : ["name"];
-    if (
-      !own(fields, op.op) ||
-      !exact(
-        op,
-        ["op", ...fields[op.op]!],
-        creation ||
-          op.op === "addEffect" ||
-          op.op === "setExpression" ||
-          op.op === "addMarkers" ||
-          op.op === "ownerAction" ||
-          op.op === "setLayerStyle" ||
-          op.op === "setParent" ||
-          op.op === "centerAnchor" ||
-          op.op === "copyAnimation" ||
-          op.op === "copyEffects" ||
-          op.op === "recolor" ||
-          op.op === "fitFont" ||
-          op.op === "align" ||
-          op.op === "distribute" ||
-          op.op === "addMask" ||
-          op.op === "addTextAnimator" ||
-          op.op === "setTextAnimatorSelector" ||
-          op.op === "createText" ||
-          op.op === "createFolder" ||
-          op.op === "addShapeModifier" ||
-          op.op === "setKeyframes" ||
-          op.op === "setKeyEase" ||
-          op.op === "setTimeRemap" ||
-          op.op === "sequenceLayers" ||
-          op.op === "importFile" ||
-          op.op === "replaceFootage" ||
-          op.op === "convertToShapes"
-          ? optional
-          : []
-      )
-    )
+    const optionalFields =
+      creation ||
+      op.op === "addEffect" ||
+      op.op === "setExpression" ||
+      op.op === "addMarkers" ||
+      op.op === "ownerAction" ||
+      op.op === "setLayerStyle" ||
+      op.op === "setParent" ||
+      op.op === "centerAnchor" ||
+      op.op === "copyAnimation" ||
+      op.op === "copyEffects" ||
+      op.op === "recolor" ||
+      op.op === "fitFont" ||
+      op.op === "align" ||
+      op.op === "distribute" ||
+      op.op === "addMask" ||
+      op.op === "addTextAnimator" ||
+      op.op === "setTextAnimatorSelector" ||
+      op.op === "createText" ||
+      op.op === "createFolder" ||
+      op.op === "addShapeModifier" ||
+      op.op === "setKeyframes" ||
+      op.op === "setKeyEase" ||
+      op.op === "setTimeRemap" ||
+      op.op === "sequenceLayers" ||
+      op.op === "importFile" ||
+      op.op === "replaceFootage" ||
+      op.op === "convertToShapes"
+        ? optional
+        : [];
+    if (!own(fields, op.op) || !exact(op, ["op", ...fields[op.op]!], optionalFields))
       return issue(
         "VALIDATION_FAILED",
         op.op === "setTrackMatte"
           ? "setTrackMatte needs a matte layer and type, or matte null alone to remove it."
-          : "Missing, unknown or executable plan fields.",
+          : fieldProblemText(op, ["op", ...(fields[op.op] ?? [])], optionalFields),
         index
       );
     if (

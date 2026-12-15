@@ -176,7 +176,8 @@ export function withPanelLocalTools(
         emit({ type: "comp_choices", matchComp });
         return {
           content: [{ type: "text", text: ASK_COMP_SETTINGS_REPLY }],
-          isError: false
+          isError: false,
+          endTurn: true
         };
       }
       return base.call(name, input);

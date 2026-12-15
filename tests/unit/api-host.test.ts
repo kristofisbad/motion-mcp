@@ -7,11 +7,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { createAuditLog } from "@motion-mcp/core";
 import { createAeMcpServer } from "../../apps/mcp-server/src/server";
-import {
-  ASK_COMP_SETTINGS_REPLY,
-  ASK_COMP_SETTINGS_TOOL,
-  InPanelChild
-} from "../../apps/ae-panel/src/agent/api-host";
+import { ASK_COMP_SETTINGS_TOOL, InPanelChild } from "../../apps/ae-panel/src/agent/api-host";
 import { createAnthropicApi, type MessagesApi } from "../../apps/ae-panel/src/agent/api-anthropic";
 import { createAgent, type AgentEvent } from "../../apps/ae-panel/src/agent/runner";
 import { serializeKeyFile } from "../../scripts/api-providers.mjs";
@@ -800,7 +796,13 @@ test("InPanelChild exposes ask_comp_settings locally without calling MCP and emi
 
     assert.ok(seenTools.includes(ASK_COMP_SETTINGS_TOOL), "local tool listed for API agent");
     assert.deepEqual(mcpCalls, [], "ask_comp_settings is never passed to MCP server");
-    assert.deepEqual(seenToolResults, [ASK_COMP_SETTINGS_REPLY]);
+    // The panel ends the turn itself after ask_comp_settings: the model is not
+    // asked again (weaker models kept calling the tool until the round cap).
+    assert.equal(responses.length, 1, "no second model request after ask_comp_settings");
+    assert.deepEqual(seenToolResults, []);
+    assert.equal(events.filter((e) => e.type === "comp-choices").length, 1);
+    const ended = events.find((e) => e.type === "turn-end") as { ok?: boolean } | undefined;
+    assert.equal(ended?.ok, true);
     assert.deepEqual(
       events.find((e) => e.type === "comp-choices"),
       {

@@ -1000,3 +1000,18 @@ test("FONT_MISSING suggests up to 5 matching installed PostScript fonts without 
   assert.equal(noMatch?.code, "FONT_MISSING");
   assert.equal(noMatch?.hint, "Inspect AE before trying again.");
 });
+
+test("a wrong operation field names the missing and unknown fields", () => {
+  const issue = planProblem({
+    schemaVersion: 1,
+    target: { compId: 14, expectRevision: "r1-a_b_1_2_3_14_c" },
+    intent: "blue background",
+    assumptions: [],
+    operations: [{ op: "setCompSettings", background: "#0000FF" }]
+  });
+  assert.equal(issue?.code, "VALIDATION_FAILED");
+  assert.match(
+    issue!.message,
+    /setCompSettings: missing patch; unknown background\. Fields: patch/
+  );
+});
