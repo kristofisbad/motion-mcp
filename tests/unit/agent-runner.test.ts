@@ -828,3 +828,86 @@ test("readKeyFileBytes and restoreKeyFileBytes snapshot and roll back key files"
   restoreKeyFileBytes(snap, file);
   assert.equal(readFileSync(file).equals(prev), true);
 });
+
+test("tool-result carries bounded errorCode, errorMessage and partialChanges and comp_choices emits comp-choices", async () => {
+  const { agent, children, events } = harness();
+  agent.send("run plan");
+  const longMsg = "X".repeat(500);
+  children[0]!.emitLines([
+    { type: "system", subtype: "init", session_id: "s-err" },
+    {
+      type: "assistant",
+      message: {
+        content: [
+          {
+            type: "tool_use",
+            id: "t-err",
+            name: TOOL_PREFIX + "ae_apply_plan",
+            input: { plan: { intent: "Move title" } }
+          }
+        ]
+      }
+    },
+    {
+      type: "user",
+      message: {
+        content: [
+          {
+            type: "tool_result",
+            tool_use_id: "t-err",
+            is_error: true,
+            content: [
+              {
+                type: "text",
+                text: JSON.stringify({
+                  status: "error",
+                  error: {
+                    code: "STALE_STATE",
+                    message: longMsg,
+                    partialChanges: false
+                  }
+                })
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      type: "comp_choices",
+      matchComp: {
+        id: 7,
+        name: "Hero",
+        width: 1920,
+        height: 1080,
+        frameRate: 24,
+        durationSeconds: 5
+      }
+    },
+    { type: "comp_choices", matchComp: { id: "bad" } },
+    { type: "result", subtype: "success", is_error: false, session_id: "s-err" }
+  ]);
+  await tick();
+
+  const tr = events.find((e) => e.type === "tool-result");
+  assert.ok(tr && tr.type === "tool-result");
+  assert.equal(tr.errorCode, "STALE_STATE");
+  assert.equal(tr.errorMessage?.length, 300);
+  assert.equal(tr.partialChanges, false);
+
+  const choices = events.filter((e) => e.type === "comp-choices");
+  assert.deepEqual(choices, [
+    {
+      type: "comp-choices",
+      matchComp: {
+        id: 7,
+        name: "Hero",
+        width: 1920,
+        height: 1080,
+        frameRate: 24,
+        durationSeconds: 5
+      }
+    },
+    { type: "comp-choices", matchComp: null }
+  ]);
+});

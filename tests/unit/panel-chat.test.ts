@@ -1714,3 +1714,283 @@ test("native Claude Code enables Subscription without agent.json and shows Nativ
   wslSetup.elements.popup!.children[0]!.click();
   assert.ok(wslSetup.elements.popup!.children[0]!.textContent.includes("WSL"));
 });
+
+function findAll(root: Node, predicate: (node: Node) => boolean): Node[] {
+  const out: Node[] = [];
+  const walk = (node: Node) => {
+    if (predicate(node)) out.push(node);
+    for (const child of node.children) walk(child);
+  };
+  walk(root);
+  return out;
+}
+
+test("comp-choices card renders choices, validates Custom, sends message and retires on send", async () => {
+  const { module, state } = fakeRunner(false, MISTRAL_LIST);
+  const { elements } = setup();
+  const { startChat } = await import("../../apps/ae-panel/src/ui/chat");
+  startChat(() => module, "C:/ext", { host: fakeHost().host });
+  await tick();
+
+  elements.prompt!.value = "Create a comp";
+  elements.composer!.listeners.get("submit")!({ preventDefault() {} });
+  state.emit({
+    type: "comp-choices",
+    matchComp: {
+      id: 12,
+      name: "Main Comp",
+      width: 1920,
+      height: 1080,
+      frameRate: 30,
+      durationSeconds: 10
+    }
+  });
+  state.emit({ type: "assistant-text", text: "Choose your settings." });
+
+  const thread = elements.thread!;
+  const aiBody = thread.children.at(-1)!.children[0]!;
+  // Card sits after the assistant text and is disabled while busy.
+  assert.deepEqual(
+    aiBody.children.map((node) => node.className),
+    ["activity", "reply", "comp-card"]
+  );
+  const card = aiBody.children[2]!;
+  const createBtn = findAll(card, (n) => n.classList.contains("create-btn"))[0]!;
+  const pills = findAll(card, (n) => n.classList.contains("comp-pill"));
+  assert.equal(createBtn.disabled, true);
+  assert.equal(pills[0]!.disabled, true, "controls disabled while turn runs");
+
+  // Turn ends: pills enable, Create stays disabled until all three rows are chosen.
+  state.busy = false;
+  state.emit({ type: "turn-end", ok: true, error: null });
+  assert.deepEqual(
+    aiBody.children.map((node) => node.className),
+    ["reply", "comp-card"]
+  );
+  assert.equal(pills[0]!.disabled, false);
+  assert.equal(createBtn.disabled, true);
+
+  const sameLink = findAll(card, (n) => n.classList.contains("same-link"))[0]!;
+  assert.equal(sameLink.textContent, "Same as Main Comp (1920×1080, 30 fps, 10 s)");
+
+  // Pick Size, Frame rate, Length -> Create enables.
+  const pickPill = (label: string) => pills.find((p) => p.textContent === label)!;
+  pickPill("1920×1080").click();
+  assert.equal(pickPill("1920×1080").getAttribute("aria-pressed"), "true");
+  assert.equal(createBtn.disabled, true);
+  pickPill("30 fps").click();
+  assert.equal(createBtn.disabled, true);
+  pickPill("10 s").click();
+  assert.equal(createBtn.disabled, false);
+
+  // Switch to Custom…: Create disables until valid W and H (4..30000 integers).
+  pickPill("Custom…").click();
+  assert.equal(pickPill("1920×1080").getAttribute("aria-pressed"), "false");
+  assert.equal(pickPill("Custom…").getAttribute("aria-pressed"), "true");
+  const customBox = findAll(card, (n) => n.className === "comp-custom")[0]!;
+  assert.equal(customBox.hidden, false);
+  const [wInput, hInput] = findAll(customBox, (n) => n.tag === "input");
+  assert.equal(createBtn.disabled, true);
+
+  wInput!.value = "3";
+  hInput!.value = "1080";
+  wInput!.listeners.get("input")!({});
+  assert.equal(createBtn.disabled, true, "rejects width < 4");
+
+  wInput!.value = "30001";
+  wInput!.listeners.get("input")!({});
+  assert.equal(createBtn.disabled, true, "rejects width > 30000");
+
+  wInput!.value = "1280.5";
+  wInput!.listeners.get("input")!({});
+  assert.equal(createBtn.disabled, true, "rejects non-integer");
+
+  wInput!.value = "1280";
+  hInput!.value = "720";
+  hInput!.listeners.get("input")!({});
+  assert.equal(createBtn.disabled, false, "accepts valid integer custom size");
+
+  createBtn.click();
+  assert.equal(state.sent.at(-1), "New comp: 1280×720, 30 fps, 10 s");
+  assert.equal(
+    findAll(thread, (n) => n.className === "comp-card").length,
+    0,
+    "card retires after Create comp"
+  );
+  assert.equal(thread.children.at(-2)!.className, "me");
+  assert.equal(thread.children.at(-2)!.textContent, "New comp: 1280×720, 30 fps, 10 s");
+
+  // Clicking "Same as" link sends matching message and retires card.
+  state.emit({
+    type: "comp-choices",
+    matchComp: {
+      id: 12,
+      name: "Main Comp",
+      width: 1920,
+      height: 1080,
+      frameRate: 30,
+      durationSeconds: 10
+    }
+  });
+  state.busy = false;
+  state.emit({ type: "turn-end", ok: true, error: null });
+  const card2 = findAll(thread, (n) => n.className === "comp-card")[0]!;
+  findAll(card2, (n) => n.classList.contains("same-link"))[0]!.click();
+  assert.equal(state.sent.at(-1), "New comp: same as Main Comp (1920×1080, 30 fps, 10 s)");
+  assert.equal(findAll(thread, (n) => n.className === "comp-card").length, 0);
+
+  // Without a match comp, "Same as" link is hidden; sending another message retires the card.
+  state.emit({ type: "comp-choices", matchComp: null });
+  state.busy = false;
+  state.emit({ type: "turn-end", ok: true, error: null });
+  const card3 = findAll(thread, (n) => n.className === "comp-card")[0]!;
+  assert.equal(findAll(card3, (n) => n.classList.contains("same-link")).length, 0);
+  elements.prompt!.value = "Actually 800x600 at 24fps for 4s";
+  elements.composer!.listeners.get("submit")!({ preventDefault() {} });
+  assert.equal(
+    findAll(thread, (n) => n.className === "comp-card").length,
+    0,
+    "sending any other message retires the card"
+  );
+});
+
+test("failed then successful apply shows one retried step with reason and '· 1 fixed'; final failure stays red", async () => {
+  const { module, state } = fakeRunner(true);
+  const { elements } = setup();
+  const { startChat, formatFailureReason } = await import("../../apps/ae-panel/src/ui/chat");
+  startChat(() => module, "C:/ext", { host: fakeHost().host });
+  await tick();
+
+  // Direct reason formatting checks: mapped codes, first-sentence fallback, no secrets/paths/JSON.
+  assert.equal(
+    formatFailureReason("STALE_STATE", "raw", false),
+    "AE changed since the last look. Nothing changed."
+  );
+  assert.equal(
+    formatFailureReason("FONT_MISSING", "raw", false),
+    "That font is not installed under that name. Nothing changed."
+  );
+  assert.equal(
+    formatFailureReason("LAYER_NOT_FOUND", "raw", true),
+    "A layer it named no longer exists."
+  );
+  assert.equal(
+    formatFailureReason("LAYER_LOCKED", "raw", false),
+    "That layer is locked. Nothing changed."
+  );
+  assert.equal(
+    formatFailureReason("HOST_EXCEPTION", "Could not set keyframe. Extra details here.", false),
+    "Could not set keyframe. Nothing changed."
+  );
+  assert.equal(
+    formatFailureReason("HOST_EXCEPTION", '{"code":"X"}', false),
+    "Nothing changed.",
+    "never shows raw JSON"
+  );
+  assert.equal(
+    formatFailureReason("HOST_EXCEPTION", "Failed at C:\\Users\\alice\\file.aep", false),
+    "Nothing changed.",
+    "never shows file paths"
+  );
+  assert.equal(
+    formatFailureReason("HOST_EXCEPTION", "Bad key sk-secret12345", false),
+    "Nothing changed.",
+    "never shows API keys"
+  );
+
+  // Turn 1: failed apply followed by successful apply -> retried step + "· 1 fixed".
+  elements.prompt!.value = "Animate title";
+  elements.composer!.listeners.get("submit")!({ preventDefault() {} });
+  state.emit({ type: "tool-start", id: "a1", name: "ae_apply_plan", intent: "Move title" });
+  state.emit({
+    type: "tool-result",
+    id: "a1",
+    name: "ae_apply_plan",
+    isError: true,
+    status: "error",
+    warnings: [],
+    images: [],
+    compId: null,
+    createdLayerIds: [],
+    changedLayerIds: [],
+    undoSteps: 0,
+    errorCode: "STALE_STATE",
+    errorMessage: "Comp revision mismatch",
+    partialChanges: false
+  });
+  state.emit({ type: "tool-start", id: "a2", name: "ae_apply_plan", intent: "Move title" });
+  state.emit({
+    type: "tool-result",
+    id: "a2",
+    name: "ae_apply_plan",
+    isError: false,
+    status: "ok",
+    warnings: [],
+    images: [],
+    compId: 12,
+    createdLayerIds: [],
+    changedLayerIds: [5],
+    undoSteps: 1
+  });
+  state.busy = false;
+  state.emit({ type: "turn-end", ok: true, error: null });
+
+  const thread = elements.thread!;
+  const body1 = thread.children.at(-1)!.children[0]!;
+  const actRow1 = body1.children[0]!.children[0]!;
+  assert.equal(actRow1.className, "act done");
+  assert.equal(actRow1.textContent, "Applied 1 plan · 1 fixed");
+  const fixedSpan = findAll(actRow1, (n) => n.className === "fixed")[0]!;
+  assert.equal(fixedSpan.textContent, " · 1 fixed");
+  const steps1 = body1.children[0]!.children[1]!;
+  assert.equal(steps1.hidden, true, "collapsed when fixed");
+  const retriedStep = steps1.children[0]!;
+  assert.equal(retriedStep.className, "step retried");
+  assert.equal(retriedStep.children[0]!.textContent, "Not applied · Move title");
+  assert.ok(
+    retriedStep.children[0]!.html.some((h) => h.includes('stroke="currentColor"')),
+    "retried step uses inline stroke SVG retry icon"
+  );
+  assert.equal(retriedStep.children[1]!.className, "r");
+  assert.equal(
+    retriedStep.children[1]!.textContent,
+    "AE changed since the last look. Nothing changed."
+  );
+
+  // Turn 2: final failure with no later success -> stays red, expanded, with reason + "Nothing changed.".
+  elements.prompt!.value = "Set font";
+  elements.composer!.listeners.get("submit")!({ preventDefault() {} });
+  state.emit({ type: "tool-start", id: "b1", name: "ae_apply_plan", intent: "Change font" });
+  state.emit({
+    type: "tool-result",
+    id: "b1",
+    name: "ae_apply_plan",
+    isError: true,
+    status: "error",
+    warnings: [],
+    images: [],
+    compId: null,
+    createdLayerIds: [],
+    changedLayerIds: [],
+    undoSteps: 0,
+    errorCode: "FONT_MISSING",
+    errorMessage: "Font missing",
+    partialChanges: false
+  });
+  state.busy = false;
+  state.emit({ type: "turn-end", ok: true, error: null });
+
+  const body2 = thread.children.at(-1)!.children[0]!;
+  const actRow2 = body2.children[0]!.children[0]!;
+  assert.equal(actRow2.className, "act failed");
+  assert.equal(actRow2.textContent, "Not applied (error) · Change font");
+  const steps2 = body2.children[0]!.children[1]!;
+  assert.equal(steps2.hidden, false, "final failure starts expanded");
+  const failedStep = steps2.children[0]!;
+  assert.equal(failedStep.className, "step failed");
+  assert.equal(failedStep.children[1]!.className, "r");
+  assert.equal(
+    failedStep.children[1]!.textContent,
+    "That font is not installed under that name. Nothing changed."
+  );
+});

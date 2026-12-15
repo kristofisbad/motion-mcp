@@ -16,6 +16,7 @@ export type IconName =
   | "close"
   | "caret"
   | "warning"
+  | "retry"
   | "undo"
   | "comp"
   | "animate"
@@ -76,6 +77,10 @@ const ICONS: Record<IconName, [string, string]> = {
   warning: [
     "0 0 256 256",
     '<path d="M128,24A104,104,0,1,0,232,128,104.11,104.11,0,0,0,128,24Zm0,192a88,88,0,1,1,88-88A88.1,88.1,0,0,1,128,216Zm-8-80V80a8,8,0,0,1,16,0v56a8,8,0,0,1-16,0Zm20,36a12,12,0,1,1-12-12A12,12,0,0,1,140,172Z"/>'
+  ],
+  retry: [
+    "0 0 24 24",
+    '<path d="M3 12a9 9 0 1 0 3-6.7L3 8" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M3 3v5h5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>'
   ],
   undo: [
     "0 0 256 256",

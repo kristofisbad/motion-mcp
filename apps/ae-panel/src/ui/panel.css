@@ -559,6 +559,9 @@ main {
 .act.failed {
   color: var(--bad);
 }
+.act .fixed {
+  color: var(--warn);
+}
 .toggle {
   display: inline-flex;
   align-items: center;
@@ -601,6 +604,16 @@ main {
 .step.failed .s .icon {
   color: var(--bad);
 }
+.step.retried .s,
+.step.retried .s .icon {
+  color: var(--warn);
+}
+.step .r {
+  margin-top: 2px;
+  padding-left: 19px;
+  color: var(--dim);
+  overflow-wrap: anywhere;
+}
 .step .n {
   margin-top: 2px;
   padding-left: 19px;
@@ -616,6 +629,75 @@ main {
 .note {
   padding: 2px 4px 8px;
   color: var(--bad);
+  font-size: 11px;
+}
+
+/* Comp settings choice card */
+.comp-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--card);
+}
+.comp-card .same-link {
+  align-self: flex-start;
+  color: var(--accent-text);
+  font-size: 11px;
+  text-align: left;
+}
+.comp-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.comp-row-label {
+  color: var(--dim);
+  font-size: 11px;
+}
+.comp-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.comp-pill {
+  height: 24px;
+  padding: 0 9px;
+  font-size: 11px;
+}
+.comp-pill.on {
+  background: var(--accent);
+  color: #fff;
+}
+.comp-pill.on:hover:not(:disabled) {
+  background: #2b63d9;
+}
+.comp-custom {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 2px;
+}
+.comp-custom .field {
+  width: 78px;
+  margin: 0;
+  padding: 4px 8px;
+  font-size: 11px;
+}
+.comp-custom .sep {
+  color: var(--dim);
+  font-size: 11px;
+}
+.comp-foot {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 2px;
+}
+.comp-foot .hint {
+  color: var(--dim);
   font-size: 11px;
 }
 

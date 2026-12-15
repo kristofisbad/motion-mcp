@@ -32,6 +32,39 @@ import {
   type ToolHost
 } from "./api-session";
 
+export interface CompChoiceMatch {
+  id: number;
+  name: string;
+  width: number;
+  height: number;
+  frameRate: number;
+  durationSeconds: number;
+}
+
+export type ResolveComp = (
+  compId: number | null
+) => CompChoiceMatch | null | Promise<CompChoiceMatch | null>;
+
+export const ASK_COMP_SETTINGS_TOOL = "ask_comp_settings";
+export const ASK_COMP_SETTINGS_REPLY =
+  "The panel is showing size, frame rate and length choices. End your turn now without asking again in text; the user's answer arrives as the next message.";
+export const ASK_COMP_SETTINGS_DEF = {
+  name: ASK_COMP_SETTINGS_TOOL,
+  description:
+    "Show the user quick choices for a new comp's size, frame rate and length. Pass matchCompId when the user is in an existing comp to offer a 'Same as' shortcut. End your turn after calling this.",
+  inputSchema: {
+    type: "object",
+    properties: {
+      matchCompId: {
+        type: "integer",
+        minimum: 1,
+        description: "ID of an existing comp to offer as a 'Same as' shortcut."
+      }
+    },
+    additionalProperties: false
+  }
+};
+
 export interface ApiAgentOptions {
   keyFile: string;
   tokenSupplier: () => string;
@@ -44,6 +77,8 @@ export interface ApiAgentOptions {
   // When defined, overrides process-level expressionsEnabled(); omitted in-panel
   // so expressionsEnabled() reads the process's own setting directly.
   expressions?: boolean;
+  // Optional panel-side comp lookup for ask_comp_settings ("Same as ...").
+  resolveComp?: ResolveComp | undefined;
   emit: (line: Record<string, unknown>) => void;
   onError?: (message: string) => void;
   // Test hooks (fakes only).
@@ -115,6 +150,40 @@ async function createDefaultHost(
   };
 }
 
+export function withPanelLocalTools(
+  base: ToolHost,
+  emit: (line: Record<string, unknown>) => void,
+  resolveComp?: ResolveComp
+): ToolHost {
+  const hasTool = base.tools.some((tool) => tool.name === ASK_COMP_SETTINGS_TOOL);
+  const tools = hasTool ? base.tools : [...base.tools, ASK_COMP_SETTINGS_DEF];
+  return {
+    tools,
+    instructions: base.instructions,
+    async call(name, input) {
+      if (name === ASK_COMP_SETTINGS_TOOL) {
+        const rawId = input?.matchCompId;
+        const matchCompId =
+          typeof rawId === "number" && Number.isSafeInteger(rawId) && rawId > 0 ? rawId : null;
+        let matchComp: CompChoiceMatch | null = null;
+        if (resolveComp) {
+          try {
+            matchComp = (await resolveComp(matchCompId)) ?? null;
+          } catch {
+            matchComp = null;
+          }
+        }
+        emit({ type: "comp_choices", matchComp });
+        return {
+          content: [{ type: "text", text: ASK_COMP_SETTINGS_REPLY }],
+          isError: false
+        };
+      }
+      return base.call(name, input);
+    }
+  };
+}
+
 export function startApiAgent(options: ApiAgentOptions): ApiAgentHandle {
   const controller = new AbortController();
   let resolveEnded!: (code: number) => void;
@@ -181,7 +250,7 @@ export function startApiAgent(options: ApiAgentOptions): ApiAgentHandle {
 
       const session = createApiSession({
         api,
-        host: created.host,
+        host: withPanelLocalTools(created.host, safeEmit, options.resolveComp),
         sessionsDir: options.sessionsDir,
         model: options.model,
         effort: options.effort,
@@ -304,6 +373,7 @@ export interface InPanelSpawnOptions {
   effort: string | null;
   resume: string | null;
   userInstructions?: string | null;
+  resolveComp?: ResolveComp | undefined;
 }
 
 export function inPanelSpawn(options: InPanelSpawnOptions): ChildProcessWithoutNullStreams {
@@ -316,6 +386,7 @@ export function inPanelSpawn(options: InPanelSpawnOptions): ChildProcessWithoutN
     model: options.model,
     effort: options.effort,
     resume: options.resume,
-    userInstructions: options.userInstructions ?? readUserInstructions(paths.instructionsFile)
+    userInstructions: options.userInstructions ?? readUserInstructions(paths.instructionsFile),
+    resolveComp: options.resolveComp
   }) as unknown as ChildProcessWithoutNullStreams;
 }

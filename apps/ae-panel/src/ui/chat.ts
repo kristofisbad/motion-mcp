@@ -69,7 +69,8 @@ const TOOL_LABELS: Record<string, string> = {
   ae_build_scene: "Built a scene",
   ae_render_frame: "Rendered frames",
   ae_compare_frames: "Compared with the reference",
-  ae_undo_last: "Looked up undo"
+  ae_undo_last: "Looked up undo",
+  ask_comp_settings: "Asked for comp settings"
 };
 // Live status while a tool call is written and while it runs.
 const RUNNING_LABELS: Record<string, [string, string]> = {
@@ -87,7 +88,8 @@ const RUNNING_LABELS: Record<string, [string, string]> = {
   ae_build_scene: ["Writing the scene", "Building in After Effects"],
   ae_render_frame: ["Choosing frames", "Rendering frames"],
   ae_compare_frames: ["Preparing the comparison", "Comparing with the reference"],
-  ae_undo_last: ["Looking up undo", "Looking up undo"]
+  ae_undo_last: ["Looking up undo", "Looking up undo"],
+  ask_comp_settings: ["Preparing comp choices", "Preparing comp choices"]
 };
 const TOOLS: [IconName, string, string][] = [
   ["animate", "Animate in", "Animate in "],
@@ -138,6 +140,86 @@ const API_MODEL_KEY = "ae-motion-agent.apiModel.";
 
 type Attachment = { key: string; label: string; context: string; thumb?: string | undefined };
 type Item = HTMLElement;
+
+// User-facing reasons for common plan failure codes.
+export const ERROR_REASONS: Record<string, string> = {
+  STALE_STATE: "AE changed since the last look.",
+  FONT_MISSING: "That font is not installed under that name.",
+  LAYER_NOT_FOUND: "A layer it named no longer exists.",
+  LAYER_LOCKED: "That layer is locked.",
+  VALIDATION_FAILED: "The plan had an invalid setting.",
+  INVALID_VALUE: "A value in the plan was out of range.",
+  COMP_NOT_FOUND: "That composition no longer exists.",
+  NO_ACTIVE_COMP: "No composition is open in After Effects.",
+  NO_PROJECT: "No project is open in After Effects.",
+  AE_BUSY: "After Effects was busy.",
+  AE_NOT_CONNECTED: "After Effects is not connected.",
+  PROPERTY_NOT_FOUND: "That property was not found on the layer.",
+  PROPERTY_NOT_ANIMATABLE: "That property cannot be animated.",
+  TIMEOUT: "After Effects took too long to respond.",
+  CANCELLED: "Cancelled before it finished.",
+  UNSUPPORTED: "After Effects does not support that change."
+};
+
+const COMP_SIZES: { label: string; value: string; custom?: boolean }[] = [
+  { label: "1920×1080", value: "1920×1080" },
+  { label: "1080×1920 vertical", value: "1080×1920" },
+  { label: "1080×1080", value: "1080×1080" },
+  { label: "3840×2160", value: "3840×2160" },
+  { label: "Custom…", value: "custom", custom: true }
+];
+const COMP_FPS = ["24 fps", "25 fps", "30 fps", "60 fps"];
+const COMP_LENGTHS = ["5 s", "10 s", "15 s", "30 s"];
+
+function validCustomDim(raw: string): number | null {
+  const trimmed = raw.trim();
+  if (!/^\d+$/.test(trimmed)) return null;
+  const n = Number(trimmed);
+  return Number.isSafeInteger(n) && n >= 4 && n <= 30000 ? n : null;
+}
+
+function fmtCompNum(n: number): string {
+  return String(Math.round(n * 100) / 100);
+}
+
+// Short, user-readable reason for a failed apply step; never exposes keys,
+// paths or raw JSON.
+export function formatFailureReason(
+  code?: string | null,
+  message?: string | null,
+  partialChanges?: boolean | null
+): string {
+  let reason = code && code in ERROR_REASONS ? ERROR_REASONS[code]! : "";
+  if (!reason && typeof message === "string") {
+    const trimmed = message.trim();
+    if (trimmed && !trimmed.startsWith("{") && !trimmed.startsWith("[")) {
+      const firstLine =
+        trimmed
+          .split(/\r?\n/)
+          .find((l) => l.trim().length > 0)
+          ?.trim() ?? "";
+      const sentenceMatch = /^(.+?[.!?])(?:\s|$)/.exec(firstLine);
+      let first = sentenceMatch ? sentenceMatch[1]! : firstLine;
+      const unsafe =
+        /\bsk-[A-Za-z0-9_-]+/.test(first) ||
+        /\bBearer\s+\S+/i.test(first) ||
+        /[A-Za-z]:[\\/]/.test(first) ||
+        /\\\\\S+/.test(first) ||
+        /(?:^|\s)\/(?:home|Users|tmp|var|etc|mnt|usr)\//.test(first) ||
+        /"[A-Za-z0-9_]+"\s*:/.test(first);
+      if (!unsafe && first) {
+        if (first.length > 140) first = first.slice(0, 139).trimEnd() + "…";
+        reason = first;
+      }
+    }
+  }
+  if (partialChanges === false) {
+    if (!reason) return "Nothing changed.";
+    const punctuated = /[.!?…]$/.test(reason) ? reason : reason + ".";
+    return punctuated + " Nothing changed.";
+  }
+  return reason;
+}
 
 // The panel shows plain text: drop Markdown bold and list markers the model
 // may still write, keeping the words.
@@ -215,6 +297,25 @@ export function startChat(
     comps = list;
     if (targetId !== null && !comps.some((comp) => comp.id === targetId)) targetId = null;
     showComp();
+  }
+  async function resolveComp(compId: number | null): Promise<RunnerModule.CompChoiceMatch | null> {
+    const pick = (): CompEntry | null =>
+      compId !== null ? (comps.find((comp) => comp.id === compId) ?? null) : target();
+    let found = pick();
+    if (!found) {
+      await refreshComps();
+      found = pick();
+    }
+    if (!found || found.frameRate <= 0) return null;
+    const durationSeconds = Math.round((found.durationFrames / found.frameRate) * 100) / 100;
+    return {
+      id: found.id,
+      name: found.name,
+      width: found.width,
+      height: found.height,
+      frameRate: found.frameRate,
+      durationSeconds: durationSeconds > 0 ? durationSeconds : 1
+    };
   }
 
   // ---- Menus: one open at a time; Escape and outside clicks close it.
@@ -1034,7 +1135,8 @@ export function startChat(
     name: string;
     label: string;
     intent: string;
-    state: "running" | "done" | "failed";
+    state: "running" | "done" | "failed" | "retried";
+    reason: string;
     warnings: string[];
     images: string[];
     // Text the model wrote just before this call: shown with the step only.
@@ -1060,6 +1162,174 @@ export function startChat(
     said: Item[];
   }
   let turn: Turn | null = null;
+  let activeCompCard: { node: Item; setDisabled: (disabled: boolean) => void } | null = null;
+  function retireCompCard(): void {
+    if (!activeCompCard) return;
+    activeCompCard.node.remove();
+    activeCompCard = null;
+  }
+  function keepCompCardLast(t: Turn): void {
+    if (activeCompCard && activeCompCard.node.parentNode === t.body)
+      t.body.appendChild(activeCompCard.node);
+  }
+  function showCompChoices(matchComp: RunnerModule.CompChoiceMatch | null): void {
+    retireCompCard();
+    const t = currentTurn();
+    const card = make("div", "comp-card");
+    card.setAttribute("role", "region");
+    card.setAttribute("aria-label", "New comp settings");
+
+    let cardDisabled = (agent?.busy ?? false) || needsFirstKey();
+    let chosenSize: string | null = null;
+    let chosenFps: string | null = null;
+    let chosenLength: string | null = null;
+    const controls: (HTMLButtonElement | HTMLInputElement)[] = [];
+
+    if (matchComp !== null) {
+      const spec =
+        matchComp.width +
+        "×" +
+        matchComp.height +
+        ", " +
+        fmtCompNum(matchComp.frameRate) +
+        " fps, " +
+        fmtCompNum(matchComp.durationSeconds) +
+        " s";
+      const sameLink = make(
+        "button",
+        "link same-link",
+        "Same as " + matchComp.name + " (" + spec + ")"
+      ) as HTMLButtonElement;
+      sameLink.type = "button";
+      sameLink.addEventListener("click", () => {
+        if (sameLink.disabled) return;
+        sendText("New comp: same as " + matchComp.name + " (" + spec + ")", false);
+      });
+      controls.push(sameLink);
+      card.appendChild(sameLink);
+    }
+
+    const customBox = make("div", "comp-custom");
+    customBox.hidden = true;
+    const wInput = make("input", "field") as HTMLInputElement;
+    wInput.type = "number";
+    wInput.min = "4";
+    wInput.max = "30000";
+    wInput.step = "1";
+    wInput.placeholder = "W";
+    wInput.setAttribute("aria-label", "Width");
+    const hInput = make("input", "field") as HTMLInputElement;
+    hInput.type = "number";
+    hInput.min = "4";
+    hInput.max = "30000";
+    hInput.step = "1";
+    hInput.placeholder = "H";
+    hInput.setAttribute("aria-label", "Height");
+    customBox.appendChild(wInput);
+    customBox.appendChild(make("span", "sep", "×"));
+    customBox.appendChild(hInput);
+    controls.push(wInput, hInput);
+
+    const createBtn = make("button", "pill save create-btn", "Create comp") as HTMLButtonElement;
+    createBtn.type = "button";
+    createBtn.disabled = true;
+
+    const syncCreate = (): void => {
+      const customOk =
+        chosenSize !== "custom" ||
+        (validCustomDim(wInput.value) !== null && validCustomDim(hInput.value) !== null);
+      createBtn.disabled =
+        cardDisabled ||
+        chosenSize === null ||
+        chosenFps === null ||
+        chosenLength === null ||
+        !customOk;
+    };
+
+    wInput.addEventListener("input", syncCreate);
+    hInput.addEventListener("input", syncCreate);
+
+    const addRow = (
+      title: string,
+      entries: { label: string; value: string }[],
+      onPick: (value: string) => void
+    ): Item => {
+      const row = make("div", "comp-row");
+      row.appendChild(make("span", "comp-row-label", title));
+      const group = make("div", "comp-pills");
+      group.setAttribute("role", "group");
+      group.setAttribute("aria-label", title);
+      const buttons: HTMLButtonElement[] = [];
+      for (const entry of entries) {
+        const btn = make("button", "pill comp-pill", entry.label) as HTMLButtonElement;
+        btn.type = "button";
+        btn.setAttribute("aria-pressed", "false");
+        btn.addEventListener("click", () => {
+          if (btn.disabled) return;
+          for (const other of buttons) {
+            const on = other === btn;
+            if (on) other.classList.add("on");
+            else other.classList.remove("on");
+            other.setAttribute("aria-pressed", String(on));
+          }
+          onPick(entry.value);
+          syncCreate();
+        });
+        buttons.push(btn);
+        controls.push(btn);
+        group.appendChild(btn);
+      }
+      row.appendChild(group);
+      card.appendChild(row);
+      return row;
+    };
+
+    const sizeRow = addRow("Size", COMP_SIZES, (value) => {
+      chosenSize = value;
+      customBox.hidden = value !== "custom";
+    });
+    sizeRow.appendChild(customBox);
+
+    addRow(
+      "Frame rate",
+      COMP_FPS.map((v) => ({ label: v, value: v })),
+      (value) => {
+        chosenFps = value;
+      }
+    );
+    addRow(
+      "Length",
+      COMP_LENGTHS.map((v) => ({ label: v, value: v })),
+      (value) => {
+        chosenLength = value;
+      }
+    );
+
+    const foot = make("div", "comp-foot");
+    foot.appendChild(make("span", "hint", "Or type your own below"));
+    foot.appendChild(make("span", "spacer"));
+    createBtn.addEventListener("click", () => {
+      if (createBtn.disabled) return;
+      const sizeText =
+        chosenSize === "custom"
+          ? validCustomDim(wInput.value) + "×" + validCustomDim(hInput.value)
+          : chosenSize!;
+      sendText("New comp: " + sizeText + ", " + chosenFps + ", " + chosenLength, false);
+    });
+    foot.appendChild(createBtn);
+    card.appendChild(foot);
+
+    const setDisabled = (disabled: boolean): void => {
+      cardDisabled = disabled;
+      for (const control of controls) control.disabled = disabled;
+      syncCreate();
+    };
+    setDisabled(cardDisabled);
+
+    t.body.appendChild(card);
+    activeCompCard = { node: card, setDisabled };
+    scroll();
+  }
   // Footers waiting for layer names, filled in when AE is idle.
   let footers: Footer[] = [];
   let contextTokens = 0;
@@ -1135,7 +1405,7 @@ export function startChat(
     const groups = new Map<string, number>();
     const add = (key: string, n = 1) => groups.set(key, (groups.get(key) ?? 0) + n);
     for (const step of steps) {
-      if (step.state === "failed") continue;
+      if (step.state === "failed" || step.state === "retried") continue;
       if (INSPECT_TOOLS.has(step.name)) add("inspect");
       else if (step.name === "ae_apply_plan") add("plan");
       else if (step.name === "ae_build_scene") add("scene");
@@ -1156,9 +1426,12 @@ export function startChat(
   }
   function stepNode(step: Step): Item {
     const node = make("div", "step " + step.state);
-    const head = withIcon(make("div", "s"), step.state === "failed" ? "warning" : "check");
+    const iconName: IconName =
+      step.state === "failed" ? "warning" : step.state === "retried" ? "retry" : "check";
+    const head = withIcon(make("div", "s"), iconName);
     head.appendChild(make("span", "text", step.label));
     node.appendChild(head);
+    if (step.reason) node.appendChild(make("p", "r", step.reason));
     if (step.note) node.appendChild(make("p", "n", step.note));
     for (const warning of step.warnings) node.appendChild(make("p", "w", warning));
     for (const data of step.images) {
@@ -1179,11 +1452,14 @@ export function startChat(
       return;
     }
     const failed = t.steps.find((step) => step.state === "failed");
+    const retriedCount = t.steps.filter((step) => step.state === "retried").length;
     const text = failed ? failed.label : summary(t.steps);
     const toggle = make("button", "toggle") as HTMLButtonElement;
     toggle.type = "button";
     withIcon(toggle, failed ? "warning" : "check");
     toggle.appendChild(make("span", "text", text));
+    if (!failed && retriedCount > 0)
+      toggle.appendChild(make("span", "fixed", " · " + retriedCount + " fixed"));
     toggle.insertAdjacentHTML("beforeend", icon("caret"));
     const list = make("div", "steps");
     for (const step of t.steps) list.appendChild(stepNode(step));
@@ -1206,6 +1482,7 @@ export function startChat(
     live = null;
     if (!t) return;
     finishActivity(t);
+    keepCompCardLast(t);
     if (t.changes.length === 0 && t.undo === 0) return;
     const footer = { node: make("p", "foot"), changes: t.changes, undo: t.undo };
     t.body.appendChild(footer.node);
@@ -1310,13 +1587,19 @@ export function startChat(
       if (!live) {
         live = line("reply", "");
         currentTurn().said.push(live);
+        keepCompCardLast(currentTurn());
       }
       live.textContent += event.text;
       scroll();
     } else if (event.type === "assistant-text") {
       if (live) live.textContent = plain(event.text);
-      else currentTurn().said.push(line("reply", plain(event.text)));
+      else {
+        currentTurn().said.push(line("reply", plain(event.text)));
+        keepCompCardLast(currentTurn());
+      }
       live = null;
+    } else if (event.type === "comp-choices") {
+      showCompChoices(event.matchComp);
     } else if (event.type === "tool-start") {
       live = null;
       // Text right before a tool call is progress, not the answer: keep it
@@ -1337,6 +1620,7 @@ export function startChat(
             ? "Applying · " + intent
             : (TOOL_LABELS[event.name] ?? event.name),
         state: "running",
+        reason: "",
         warnings: [],
         images: [],
         note
@@ -1353,6 +1637,7 @@ export function startChat(
           intent: "plan",
           label: TOOL_LABELS[event.name] ?? event.name,
           state: "running",
+          reason: "",
           warnings: [],
           images: [],
           note: ""
@@ -1371,6 +1656,26 @@ export function startChat(
             : outcome === "partial"
               ? "Partly applied · "
               : "Applied · ") + step.intent;
+        if (failed) {
+          step.reason = formatFailureReason(
+            event.errorCode,
+            event.errorMessage,
+            event.partialChanges
+          );
+        } else {
+          // A later successful apply in the same turn turns earlier failed
+          // apply steps into retried steps.
+          for (const earlier of t.steps) {
+            if (
+              earlier !== step &&
+              earlier.name === "ae_apply_plan" &&
+              earlier.state === "failed"
+            ) {
+              earlier.state = "retried";
+              earlier.label = "Not applied · " + earlier.intent;
+            }
+          }
+        }
         step.warnings = event.warnings
           .filter((warning) => warning.startsWith("Check:"))
           .map((warning) => warning.replace(/^Check: /, ""));
@@ -1598,7 +1903,10 @@ export function startChat(
       },
       undefined,
       undefined,
-      options.isMcpHttpReady ? { isMcpHttpReady: options.isMcpHttpReady } : undefined
+      {
+        ...(options.isMcpHttpReady ? { isMcpHttpReady: options.isMcpHttpReady } : {}),
+        resolveComp
+      }
     );
     if (!api || modelList !== null) reconcileEffort();
     showModel();
@@ -1663,12 +1971,14 @@ export function startChat(
     el.send.hidden = busy;
     el.stop.hidden = !busy;
     input.disabled = busy || needsFirstKey();
+    activeCompCard?.setDisabled(busy || needsFirstKey());
     if (!busy && !input.disabled) input.focus();
   }
   function resetThread(): void {
     nameGeneration++;
     pending.clear();
     stopStatus();
+    retireCompCard();
     footers = [];
     contextTokens = 0;
     showSize();
@@ -1688,28 +1998,33 @@ export function startChat(
     createAgent();
     resetThread();
   }
-  function submit(): void {
-    const text = input.value.trim();
+  function sendText(rawText: string, fromComposer = false): void {
+    const text = rawText.trim();
     if (!text || !agent || agent.busy || needsFirstKey()) return;
     closeMenu();
-    const comp = target();
+    retireCompCard();
     const context: string[] = [];
-    if (targetId !== null && comp)
-      context.push('Target comp: "' + comp.name + '" (id ' + comp.id + ").");
-    for (const attachment of attachments) context.push(attachment.context);
+    if (fromComposer) {
+      const comp = target();
+      if (targetId !== null && comp)
+        context.push('Target comp: "' + comp.name + '" (id ' + comp.id + ").");
+      for (const attachment of attachments) context.push(attachment.context);
+    }
     showThread();
     endTurn();
     const bubble = make("li", "me", text);
-    if (attachments.length > 0) {
+    if (fromComposer && attachments.length > 0) {
       const chips = make("div", "chips");
       for (const attachment of attachments) chips.appendChild(chip("", attachment.label));
       bubble.appendChild(chips);
     }
     el.thread.appendChild(bubble);
     scroll();
-    input.value = "";
-    attachments = [];
-    showAttachments();
+    if (fromComposer) {
+      input.value = "";
+      attachments = [];
+      showAttachments();
+    }
     setBusy(true);
     showStatus("Starting");
     try {
@@ -1719,6 +2034,9 @@ export function startChat(
       endTurn();
       setBusy(false);
     }
+  }
+  function submit(): void {
+    sendText(input.value, true);
   }
   // ---- Slash commands.
   interface SlashCmd {

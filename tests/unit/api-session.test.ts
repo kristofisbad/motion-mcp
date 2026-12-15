@@ -561,3 +561,32 @@ test("createAnthropicApi sends output_config.effort only for Anthropic thinking 
   assert.equal("output_config" in seen[1], false);
   assert.equal("output_config" in seen[2], false);
 });
+
+test("system prompt uses ask_comp_settings instruction only when the tool is present", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "api-session-comp-"));
+  const { api, seen } = fakeApi([text("ok")]);
+  const host: ToolHost = {
+    tools: [
+      { name: "ae_status", description: "Status", inputSchema: { type: "object" } },
+      { name: "ask_comp_settings", description: "Comp choices", inputSchema: { type: "object" } }
+    ],
+    instructions: "HOST",
+    async call() {
+      return { content: [{ type: "text", text: "ok" }], isError: false };
+    }
+  };
+  const session = createApiSession({
+    api,
+    host,
+    sessionsDir: dir,
+    model: null,
+    effort: null,
+    resume: null,
+    emit: () => undefined
+  });
+  await session.send("make a comp");
+  const sysText: string = seen[0].system[0].text;
+  assert.match(sysText, /call ask_comp_settings \(with matchCompId when the user is in a comp\)/);
+  assert.match(sysText, /never pick them yourself/);
+  assert.ok(!PANEL_PROMPT.includes("ask_comp_settings"), "Claude Code prompt stays unchanged");
+});

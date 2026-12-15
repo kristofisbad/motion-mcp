@@ -7,7 +7,11 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { createAuditLog } from "@motion-mcp/core";
 import { createAeMcpServer } from "../../apps/mcp-server/src/server";
-import { InPanelChild } from "../../apps/ae-panel/src/agent/api-host";
+import {
+  ASK_COMP_SETTINGS_REPLY,
+  ASK_COMP_SETTINGS_TOOL,
+  InPanelChild
+} from "../../apps/ae-panel/src/agent/api-host";
 import { createAnthropicApi, type MessagesApi } from "../../apps/ae-panel/src/agent/api-anthropic";
 import { createAgent, type AgentEvent } from "../../apps/ae-panel/src/agent/runner";
 import { serializeKeyFile } from "../../scripts/api-providers.mjs";
@@ -684,6 +688,189 @@ test("InPanelChild Stop while real in-memory MCP callTool is in flight closes wi
     assert.deepEqual(unhandled, [], "no unhandled rejections when closing MCP mid-callTool");
   } finally {
     process.off("unhandledRejection", onUnhandled);
+    env.cleanup();
+  }
+});
+
+test("InPanelChild exposes ask_comp_settings locally without calling MCP and emits comp-choices", async () => {
+  const env = makeTempEnv();
+  try {
+    const mcpCalls: string[] = [];
+    let seenTools: string[] = [];
+    const turn1 = sse([
+      {
+        choices: [
+          {
+            delta: {
+              tool_calls: [
+                {
+                  index: 0,
+                  id: "call_comp",
+                  type: "function",
+                  function: {
+                    name: ASK_COMP_SETTINGS_TOOL,
+                    arguments: JSON.stringify({ matchCompId: 12 })
+                  }
+                }
+              ]
+            },
+            finish_reason: "tool_calls"
+          }
+        ]
+      },
+      "data: [DONE]"
+    ]);
+    const turn2 = sse([
+      { choices: [{ delta: { content: "Pick your settings below." }, finish_reason: "stop" }] },
+      "data: [DONE]"
+    ]);
+    const responses = [turn1, turn2];
+    const seenToolResults: unknown[] = [];
+    const fakeFetch = (async (_url: unknown, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body ?? "{}")) as {
+        tools?: { function?: { name?: string } }[];
+        messages?: { role?: string; content?: unknown }[];
+      };
+      if (seenTools.length === 0 && Array.isArray(body.tools)) {
+        seenTools = body.tools.map((t) => t.function?.name ?? "");
+      }
+      const toolMsg = body.messages?.find((m) => m.role === "tool");
+      if (toolMsg) seenToolResults.push(toolMsg.content);
+      return sseResponse(responses.shift()!);
+    }) as typeof globalThis.fetch;
+
+    const events: AgentEvent[] = [];
+    const agent = createAgent(
+      { schemaVersion: 1, model: null, backend: "api" },
+      (ev) => events.push(ev),
+      (() => {
+        throw new Error("should not spawn");
+      }) as never,
+      (opts) =>
+        new InPanelChild({
+          keyFile: env.keyFile,
+          tokenSupplier: () => "unused",
+          sessionsDir: env.sessionsDir,
+          auditDir: env.auditDir,
+          model: opts.model,
+          effort: opts.effort,
+          resume: opts.resume,
+          resolveComp: opts.resolveComp,
+          fetch: fakeFetch,
+          createHost: async () => ({
+            host: {
+              tools: [
+                { name: "ae_status", description: "Status", inputSchema: { type: "object" } }
+              ],
+              instructions: "",
+              async call(name) {
+                mcpCalls.push(name);
+                return { content: [{ type: "text", text: "ok" }], isError: false };
+              }
+            },
+            async close() {}
+          })
+        }) as never,
+      {
+        resolveComp: (id) =>
+          id === 12
+            ? {
+                id: 12,
+                name: "Main Comp",
+                width: 1920,
+                height: 1080,
+                frameRate: 30,
+                durationSeconds: 10
+              }
+            : null
+      }
+    );
+
+    const waitTurnEnd = () =>
+      new Promise<void>((resolve) => {
+        const check = () => {
+          if (events.some((e) => e.type === "turn-end")) resolve();
+          else setTimeout(check, 5);
+        };
+        check();
+      });
+
+    agent.send("Make a new comp");
+    await waitTurnEnd();
+
+    assert.ok(seenTools.includes(ASK_COMP_SETTINGS_TOOL), "local tool listed for API agent");
+    assert.deepEqual(mcpCalls, [], "ask_comp_settings is never passed to MCP server");
+    assert.deepEqual(seenToolResults, [ASK_COMP_SETTINGS_REPLY]);
+    assert.deepEqual(
+      events.find((e) => e.type === "comp-choices"),
+      {
+        type: "comp-choices",
+        matchComp: {
+          id: 12,
+          name: "Main Comp",
+          width: 1920,
+          height: 1080,
+          frameRate: 30,
+          durationSeconds: 10
+        }
+      }
+    );
+
+    // Restoring the saved session does not re-emit comp-choices.
+    const savedSessionId = agent.sessionId!;
+    agent.dispose();
+
+    const resumedEvents: AgentEvent[] = [];
+    const resumedAgent = createAgent(
+      { schemaVersion: 1, model: null, backend: "api" },
+      (ev) => resumedEvents.push(ev),
+      (() => {
+        throw new Error("should not spawn");
+      }) as never,
+      (opts) =>
+        new InPanelChild({
+          keyFile: env.keyFile,
+          tokenSupplier: () => "unused",
+          sessionsDir: env.sessionsDir,
+          auditDir: env.auditDir,
+          model: opts.model,
+          effort: opts.effort,
+          resume: savedSessionId,
+          fetch: (async () =>
+            sseResponse(
+              sse([
+                { choices: [{ delta: { content: "Back again." }, finish_reason: "stop" }] },
+                "data: [DONE]"
+              ])
+            )) as typeof globalThis.fetch,
+          createHost: async () => ({
+            host: {
+              tools: [],
+              instructions: "",
+              async call() {
+                return { content: [], isError: false };
+              }
+            },
+            async close() {}
+          })
+        }) as never
+    );
+
+    resumedAgent.send("Continue");
+    await new Promise<void>((resolve) => {
+      const check = () => {
+        if (resumedEvents.some((e) => e.type === "turn-end")) resolve();
+        else setTimeout(check, 5);
+      };
+      check();
+    });
+    assert.equal(
+      resumedEvents.some((e) => e.type === "comp-choices"),
+      false,
+      "restored session emits no live comp-choices card"
+    );
+    resumedAgent.dispose();
+  } finally {
     env.cleanup();
   }
 });

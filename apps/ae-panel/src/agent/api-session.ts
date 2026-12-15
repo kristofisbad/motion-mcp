@@ -24,7 +24,7 @@ import {
   type KeyConfig
 } from "../../../../scripts/api-providers.mjs";
 import { formatUserInstructions } from "./instructions";
-import { PANEL_MODELS, PANEL_PROMPT } from "./runner";
+import { PANEL_MODELS, panelPrompt } from "./runner";
 import { ALL_THINKING_LEVELS, type ThinkingLevel } from "./thinking";
 
 export type MessageParam = Anthropic.Beta.Messages.BetaMessageParam;
@@ -202,9 +202,10 @@ export function createApiSession(options: ApiSessionOptions): ApiSession {
     description: tool.description ?? "",
     inputSchema: tool.inputSchema
   }));
+  const hasCompChoices = tools.some((tool) => tool.name === "ask_comp_settings");
   const userInst = formatUserInstructions(options.userInstructions);
   const system =
-    PANEL_PROMPT +
+    panelPrompt(hasCompChoices) +
     (options.host.instructions ? "\n\n" + options.host.instructions : "") +
     (userInst ? "\n\n" + userInst : "");
   const finish = (error: string | null) =>
@@ -352,7 +353,7 @@ export function createApiSession(options: ApiSessionOptions): ApiSession {
                 type: "tool_result",
                 tool_use_id: call.id,
                 is_error: true,
-                content: error instanceof Error ? error.message : "The tool failed."
+                content: error instanceof Error ? error.message.slice(0, 300) : "The tool failed."
               };
             }
             results.push(result);

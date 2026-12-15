@@ -20,7 +20,12 @@ import {
   type ProviderId
 } from "../../../../scripts/api-providers.mjs";
 import { readPairing } from "../bridge/embedded";
-import { inPanelSpawn, type InPanelSpawnOptions } from "./api-host";
+import {
+  inPanelSpawn,
+  type CompChoiceMatch,
+  type InPanelSpawnOptions,
+  type ResolveComp
+} from "./api-host";
 import { listModelsForKeyFile } from "./api-session";
 import {
   buildNativeMcpConfig,
@@ -51,9 +56,11 @@ export {
   normalizeBaseUrl,
   prepareNativeClaudeFiles,
   validKey,
+  type CompChoiceMatch,
   type DetectOptions,
   type NativePrepFs,
-  type ProviderId
+  type ProviderId,
+  type ResolveComp
 };
 
 export interface AgentConfig {
@@ -114,7 +121,12 @@ export type AgentEvent =
       createdLayerIds: number[];
       changedLayerIds: number[];
       undoSteps: number;
+      // Bounded error details from result.error (or plain text on error).
+      errorCode?: string | null;
+      errorMessage?: string | null;
+      partialChanges?: boolean | null;
     }
+  | { type: "comp-choices"; matchComp: CompChoiceMatch | null }
   | { type: "turn-end"; ok: boolean; error: string | null }
   | { type: "exit"; code: number | null; detail: string };
 export type Spawn = (
@@ -129,6 +141,7 @@ export interface NativeClaudeOptions {
   readToken?: (extensionPath: string) => string;
   userDataDir?: string;
   fs?: NativePrepFs;
+  resolveComp?: ResolveComp | undefined;
 }
 
 export const TOOL_PREFIX = "mcp__motion-mcp__";
@@ -152,23 +165,31 @@ export function ownerActionsLine(): string {
     )
     .join("; ");
 }
+const COMP_ASK_TEXT =
+  "Before creating a new comp, ask the user for its resolution, frame rate and duration in one short question unless the request already states them or says to match an existing comp; never pick them yourself. ";
+const COMP_ASK_TOOL =
+  "Before creating a new comp, call ask_comp_settings (with matchCompId when the user is in a comp) and end your turn unless the request already states its resolution, frame rate and duration or says to match an existing comp; never pick them yourself. ";
 // The whole system prompt (Stage 10): it replaces Claude Code's coding-agent
 // prompt, which the panel never needs. The MCP server's instructions and tool
 // descriptions still reach the model.
-export const PANEL_PROMPT =
-  "You are Motion MCP's assistant inside an Adobe After Effects panel. You change the user's open project only through the motion-mcp tools; you cannot run scripts, read files or browse, and never claim to. " +
-  "Replies appear in a narrow panel as plain text: short sentences, no Markdown (no bold, bullets, tables or headings). Answer in the user's language. " +
-  "Do not narrate tool calls: the panel shows each step. " +
-  "Inspect before changing anything. Prefer one plan per request; for a follow-up plan in the same comp use the revision the last result returned, or data.createdCompRevisions[compId] after createComp. " +
-  "If a tool fails, read its hint and fix the cause; never repeat the same failing call. " +
-  "Apply plans directly: ae_apply_plan validates before it changes anything, so do not dry-run first. " +
-  "Before creating a new comp, ask the user for its resolution, frame rate and duration in one short question unless the request already states them or says to match an existing comp; never pick them yourself. " +
-  "When layers should follow a leader's animation (cascade), react to a moving layer, such as growing, fading or turning when another layer passes near (proxrig), or move as a carousel, use that owner action in one ownerAction operation; never key it by hand. Covered owner actions: " +
-  ownerActionsLine() +
-  ". Cascade picks the animated leader itself; in proxrig the first driverCount targets drive and the rest react; autoOrient 1 keeps cards flat to the viewer (3D: 2 Camera, 3 Path, 4 Center, 5 Outward). Choose every setting in params: later plans cannot edit a rig's controls. " +
-  "After visual changes follow the self-check guide: read Check warnings, render only the frames you need, fix at most twice, then stop. After an owner action with no Check warnings, skip the render unless the user asks to see it. " +
-  "Common effect recipes: ADBE Glo2, ADBE Drop Shadow, ADBE Ramp, ADBE 4ColorGradient, ADBE Displacement Map, APC Colorama, ADBE Motion Blur, CC Light Sweep, ADBE Linear Wipe (use ae_describe_effect for params). " +
-  "The panel shows which layers changed and how to undo, so never mention Ctrl+Z or undo steps, even where tool instructions say to tell the user.";
+export function panelPrompt(hasCompChoices = false): string {
+  return (
+    "You are Motion MCP's assistant inside an Adobe After Effects panel. You change the user's open project only through the motion-mcp tools; you cannot run scripts, read files or browse, and never claim to. " +
+    "Replies appear in a narrow panel as plain text: short sentences, no Markdown (no bold, bullets, tables or headings). Answer in the user's language. " +
+    "Do not narrate tool calls: the panel shows each step. " +
+    "Inspect before changing anything. Prefer one plan per request; for a follow-up plan in the same comp use the revision the last result returned, or data.createdCompRevisions[compId] after createComp. " +
+    "If a tool fails, read its hint and fix the cause; never repeat the same failing call. " +
+    "Apply plans directly: ae_apply_plan validates before it changes anything, so do not dry-run first. " +
+    (hasCompChoices ? COMP_ASK_TOOL : COMP_ASK_TEXT) +
+    "When layers should follow a leader's animation (cascade), react to a moving layer, such as growing, fading or turning when another layer passes near (proxrig), or move as a carousel, use that owner action in one ownerAction operation; never key it by hand. Covered owner actions: " +
+    ownerActionsLine() +
+    ". Cascade picks the animated leader itself; in proxrig the first driverCount targets drive and the rest react; autoOrient 1 keeps cards flat to the viewer (3D: 2 Camera, 3 Path, 4 Center, 5 Outward). Choose every setting in params: later plans cannot edit a rig's controls. " +
+    "After visual changes follow the self-check guide: read Check warnings, render only the frames you need, fix at most twice, then stop. After an owner action with no Check warnings, skip the render unless the user asks to see it. " +
+    "Common effect recipes: ADBE Glo2, ADBE Drop Shadow, ADBE Ramp, ADBE 4ColorGradient, ADBE Displacement Map, APC Colorama, ADBE Motion Blur, CC Light Sweep, ADBE Linear Wipe (use ae_describe_effect for params). " +
+    "The panel shows which layers changed and how to undo, so never mention Ctrl+Z or undo steps, even where tool instructions say to tell the user."
+  );
+}
+export const PANEL_PROMPT = panelPrompt(false);
 
 export function readAgentConfig(extensionPath: string): AgentConfig {
   const raw = JSON.parse(readFileSync(join(extensionPath, "agent.json"), "utf8")) as Record<
@@ -482,7 +503,10 @@ function toolResult(block: ToolResultBlock, name: string): AgentEvent {
     compId: number | null = null,
     created: number[] = [],
     changed: number[] = [],
-    undoSteps = 0;
+    undoSteps = 0,
+    errorCode: string | null | undefined,
+    errorMessage: string | null | undefined,
+    partialChanges: boolean | null | undefined;
   const ids = (value: unknown) =>
     Array.isArray(value) ? value.filter((id): id is number => Number.isSafeInteger(id)) : [];
   const images: string[] = [];
@@ -502,10 +526,18 @@ function toolResult(block: ToolResultBlock, name: string): AgentEvent {
         if (Number.isSafeInteger(comp)) compId = comp as number;
         created = ids(body.createdLayerIds);
         changed = ids(body.changedLayerIds);
+        const err =
+          body.error && typeof body.error === "object"
+            ? (body.error as { code?: unknown; message?: unknown; partialChanges?: unknown })
+            : null;
+        if (err) {
+          errorCode = typeof err.code === "string" ? err.code.slice(0, 64) : null;
+          errorMessage = typeof err.message === "string" ? err.message.slice(0, 300) : null;
+          partialChanges = typeof err.partialChanges === "boolean" ? err.partialChanges : null;
+        }
         // An applied (or partial) plan is one undo step; a scene reports its plans.
         if (Number.isSafeInteger(body.plansApplied)) undoSteps = body.plansApplied as number;
         else if (name === "ae_apply_plan" && (status === "ok" || status === "partial")) {
-          const err = body.error as { partialChanges?: unknown } | null | undefined;
           const counts = status === "ok" || err?.partialChanges === true;
           undoSteps = !counts || (data && (data as { dryRun?: unknown }).dryRun === true) ? 0 : 1;
         }
@@ -513,6 +545,14 @@ function toolResult(block: ToolResultBlock, name: string): AgentEvent {
           created = ids(Object.values(body.layers as Record<string, unknown>));
       } catch {
         // Plain text result.
+        if (block.is_error === true && errorMessage === undefined) {
+          const plainText = part.text.trim();
+          if (plainText) {
+            errorCode = null;
+            errorMessage = plainText.slice(0, 300);
+            partialChanges = null;
+          }
+        }
       }
     }
   }
@@ -527,7 +567,10 @@ function toolResult(block: ToolResultBlock, name: string): AgentEvent {
     compId,
     createdLayerIds: created,
     changedLayerIds: changed,
-    undoSteps
+    undoSteps,
+    ...(errorCode !== undefined ? { errorCode } : {}),
+    ...(errorMessage !== undefined ? { errorMessage } : {}),
+    ...(partialChanges !== undefined ? { partialChanges } : {})
   };
 }
 export interface Agent {
@@ -603,6 +646,40 @@ export function createAgent(
         model: typeof event.model === "string" ? event.model.slice(0, 64) : null,
         provider: typeof event.provider === "string" ? event.provider.slice(0, 32) : null
       });
+      return;
+    }
+    if (event.type === "comp_choices") {
+      const raw = event.matchComp as Record<string, unknown> | null | undefined;
+      let matchComp: CompChoiceMatch | null = null;
+      if (
+        raw &&
+        typeof raw === "object" &&
+        typeof raw.id === "number" &&
+        Number.isSafeInteger(raw.id) &&
+        typeof raw.name === "string" &&
+        typeof raw.width === "number" &&
+        Number.isFinite(raw.width) &&
+        raw.width > 0 &&
+        typeof raw.height === "number" &&
+        Number.isFinite(raw.height) &&
+        raw.height > 0 &&
+        typeof raw.frameRate === "number" &&
+        Number.isFinite(raw.frameRate) &&
+        raw.frameRate > 0 &&
+        typeof raw.durationSeconds === "number" &&
+        Number.isFinite(raw.durationSeconds) &&
+        raw.durationSeconds > 0
+      ) {
+        matchComp = {
+          id: raw.id,
+          name: raw.name.slice(0, 120),
+          width: raw.width,
+          height: raw.height,
+          frameRate: raw.frameRate,
+          durationSeconds: raw.durationSeconds
+        };
+      }
+      onEvent({ type: "comp-choices", matchComp });
       return;
     }
     if (event.type === "stream_event") {
@@ -692,7 +769,8 @@ export function createAgent(
         model: config.apiModel ?? null,
         effort: config.effort ?? null,
         resume: sessionId,
-        ...(userInstructions ? { userInstructions } : {})
+        ...(userInstructions ? { userInstructions } : {}),
+        ...(nativeOptions?.resolveComp ? { resolveComp: nativeOptions.resolveComp } : {})
       });
     } else if (subscriptionMode(config) === "native") {
       if (!nativeOptions?.isMcpHttpReady?.()) {
