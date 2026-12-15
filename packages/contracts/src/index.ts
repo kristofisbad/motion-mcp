@@ -36,7 +36,7 @@ export const LIMITS = {
   fontPage: 500,
   compPage: 500,
   itemPage: 200,
-  // ae_render_frame: frames per call and the PNG wait budget (PLAN.md §4.2 render timeout).
+  // ae_render_frame: frames per call and the PNG wait budget (render timeout).
   renderFrames: 6,
   renderTimeoutMs: 120_000,
   // ae_render_frame total budget (default/max), comps per call, preview overrides,

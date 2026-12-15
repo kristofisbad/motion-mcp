@@ -141,7 +141,7 @@ items, keyable).
   of theirs is refused. Beats: with BPM `b`, the first downbeat at `t0`
   seconds and comp frame rate `f`, beat `n` (0-based) sits at frame
   `round((t0+n*60/b)*f)`. Name markers `bar.beat` (for example "3.1"), give
-  downbeats label 1 (red) as the owner's beat tool does, and use
+  downbeats label 1 (red) so they stand out, and use
   `replaceOwned: true` to redo a grid.
 - Recolor a shape or animate its colour: `setFill`/`setStroke` with the `vector`
   path from the layer's inspected `vectors` (`fill.color` for static, or
@@ -393,13 +393,13 @@ Use a project plan (`target: {project: true, expectRevision}` from
 ```
 
 Keys, eases, tangents and roving are copied exactly; expressions only with
-`"expressions": true` when the owner enabled them (see below). Inside one comp
+`"expressions": true` when the user enabled them (see below). Inside one comp
 the same ops work in a comp plan with `{id}` layers.
 
 ### Expressions and presets
 
 Prefer keys, `copyAnimation`, owner actions or an `applyPreset`: they are
-reviewable and animate predictably. `setExpression` exists only when the owner
+reviewable and animate predictably. `setExpression` exists only when the user
 enabled expressions (the tool description lists it; otherwise the plan is
 refused with the settings command). Use it for rigs that follow a value, such as
 an orbit or pivot, driven by Expression Controls that typed operations create

@@ -1,4 +1,4 @@
-// Copied from figma-to-ae packages/visual-diff (commit 78961c3, owner's own code, PLAN.md §1.1).
+// Copied from figma-to-ae packages/visual-diff (commit 78961c3, same author).
 // Strict PNG decode with CRC/size limits, RGBA encode and alpha-aware comparison.
 import { deflateSync, inflateSync } from "node:zlib";
 

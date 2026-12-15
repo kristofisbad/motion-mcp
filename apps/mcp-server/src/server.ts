@@ -1694,7 +1694,7 @@ export function createAeMcpServer(host: PlanHost, options: ServerOptions = {}): 
     {
       uri: OWNER_TOOLS_GUIDE_URI,
       name: "owner-tools",
-      title: "Owner tools",
+      title: "Rig tools",
       description:
         "When to use autocarousel.create, cascade.create, and proxrig.create instead of stagger or hand-keying.",
       mimeType: "text/markdown",

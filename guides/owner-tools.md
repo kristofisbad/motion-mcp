@@ -1,8 +1,8 @@
-# Owner tools
+# Rig tools
 
 Owner actions are single `ownerAction` operations in an `EditPlan` that build
-the owner's own After Effects rigs in one undo step. Never hand-key what an
-owner action builds.
+ready-made After Effects rigs (AutoCarousel, Cascade, ProxRig) in one undo
+step. Never hand-key what an owner action builds.
 
 Call `ae_capabilities` to see the covered `ownerActions`, their descriptions,
 `minTargets`/`maxTargets`, and parameter types, defaults, and bounds.

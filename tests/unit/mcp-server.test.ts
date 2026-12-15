@@ -515,7 +515,7 @@ test("the usage and self-check guides are served as resources and prompts", asyn
   const ownerTools = (
     (await client.readResource({ uri: OWNER_TOOLS_GUIDE_URI })).contents[0] as { text: string }
   ).text;
-  assert.match(ownerTools, /^# Owner tools/);
+  assert.match(ownerTools, /^# Rig tools/);
   for (const action of listCoveredOwnerActions()) assert.ok(ownerTools.includes(action.id));
   const ownerToolsPrompt = await client.getPrompt({ name: "owner-tools" });
   assert.equal((ownerToolsPrompt.messages[0]!.content as { text: string }).text, ownerTools);
