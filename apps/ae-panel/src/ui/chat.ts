@@ -31,6 +31,8 @@ export interface PanelContext {
     selectedLayers: { id: number; name: string }[];
     selectedCount: number;
   } | null;
+  // "javascript-1.0" or "extendscript"; null or absent when AE does not report it.
+  expressionEngine?: string | null;
 }
 export interface ChatHost {
   // Read-only host calls; null while a bridge request is in flight or AE is unavailable.
@@ -577,6 +579,9 @@ export function startChat(
   function saveInstructionsSafe(text: string): string {
     return runner?.saveInstructions ? runner.saveInstructions(text) : "";
   }
+  function readExpressionsSafe(): boolean {
+    return runner?.readExpressions ? runner.readExpressions() : false;
+  }
   function readModelCapsSafe(): ModelCaps {
     return runner?.getModelCaps ? runner.getModelCaps() : {};
   }
@@ -895,10 +900,16 @@ export function startChat(
       event.stopPropagation();
       openSubmenu(panel, openInstructionsPage);
     });
+    const exprRow = drillRow("Expressions", readExpressionsSafe() ? "On" : "Off");
+    exprRow.addEventListener("click", (event) => {
+      event.stopPropagation();
+      openSubmenu(panel, openExpressionsPage);
+    });
     panel.appendChild(backendRow);
     panel.appendChild(modelRow);
     panel.appendChild(thinkingRow);
     panel.appendChild(instrRow);
+    panel.appendChild(exprRow);
   }
   function openBackendPage(panel: Item): void {
     panel.replaceChildren();
@@ -1055,6 +1066,42 @@ export function startChat(
     actions.appendChild(make("span", "spacer"));
     actions.appendChild(saveBtn);
     panel.appendChild(actions);
+  }
+  // D15/D40: AI-written expressions, off by default; the legacy ExtendScript
+  // engine refuses them whatever this says, so the page names that case.
+  function openExpressionsPage(panel: Item): void {
+    panel.replaceChildren();
+    panel.classList.add("compact");
+    const pageToken = menuToken;
+    const current = readExpressionsSafe();
+    panel.appendChild(backRow("Expressions", () => openSubmenu(panel, openSettingsRoot)));
+    for (const [label, on] of [
+      ["Off", false],
+      ["On", true]
+    ] as const) {
+      const node = item(null, label) as HTMLButtonElement;
+      node.setAttribute("role", "menuitemradio");
+      node.setAttribute("aria-checked", String(current === on));
+      if (current === on) node.classList.add("on");
+      node.disabled = !runner?.saveExpressions;
+      node.addEventListener("click", (event) => {
+        event.stopPropagation();
+        if (on !== current) runner?.saveExpressions?.(on);
+        openSubmenu(panel, openExpressionsPage);
+      });
+      panel.appendChild(node);
+    }
+    panel.appendChild(make("p", "menu-note", "Applies from your next message."));
+    void host.panelContext(null).then((context) => {
+      if (pageToken !== menuToken || context?.expressionEngine !== "extendscript") return;
+      panel.appendChild(
+        make(
+          "p",
+          "menu-note warn",
+          "This project uses the legacy expression engine, so expressions are refused here."
+        )
+      );
+    });
   }
   el["settings-button"].addEventListener("click", () =>
     openMenu(el["settings-button"], el.popup, openSettingsRoot, false)
@@ -2219,6 +2266,11 @@ export function startChat(
       cmd: "/instructions",
       hint: () => (readInstructionsSafe() ? "On" : "Off"),
       run: () => openMenu(el["settings-button"], el.popup, openInstructionsPage, false)
+    },
+    {
+      cmd: "/expressions",
+      hint: () => (readExpressionsSafe() ? "On" : "Off"),
+      run: () => openMenu(el["settings-button"], el.popup, openExpressionsPage, false)
     },
     {
       cmd: "/comp",

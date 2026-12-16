@@ -504,14 +504,14 @@ test("the settings pill shows Model · Level and its menu switches model and lev
   const popup = elements.popup!;
   assert.equal(popup.hidden, false);
   assert.equal(elements["settings-button"]!.getAttribute("aria-expanded"), "true");
-  // Four drill-in rows: Backend, Model, Thinking, Instructions.
+  // Five drill-in rows: Backend, Model, Thinking, Instructions, Expressions.
   assert.deepEqual(
     popup.children.map((item) => item.className),
-    ["item drill", "item drill", "item drill", "item drill"]
+    ["item drill", "item drill", "item drill", "item drill", "item drill"]
   );
   assert.deepEqual(
     popup.children.map((item) => item.children[0]!.textContent),
-    ["Backend", "Model", "Thinking", "Instructions"]
+    ["Backend", "Model", "Thinking", "Instructions", "Expressions"]
   );
   // Open Model page -> back row + four Claude models.
   popup.children[1]!.click();
@@ -1345,10 +1345,10 @@ test("slash commands filter, navigate with keyboard, open pages/levels, and send
     return prevented;
   };
 
-  // "/" shows all 9 commands, first highlighted.
+  // "/" shows all 10 commands, first highlighted.
   fireInput("/");
   assert.equal(popup.hidden, false);
-  assert.equal(popup.children.length, 9);
+  assert.equal(popup.children.length, 10);
   assert.equal(popup.children[0]!.className, "item cmd on");
 
   // "/th" filters to /thinking; Enter opens Thinking page.
@@ -1531,6 +1531,49 @@ test("instructions row shows On/Off and page saves or clears instructions", asyn
   elements.popup!.children[2]!.children[0]!.click();
   assert.equal(savedInstr, "");
   assert.match(elements.popup!.children[3]!.textContent, /Off/);
+});
+
+test("expressions row shows Off/On, the page saves the choice and names the legacy engine", async () => {
+  let saved = false;
+  const { module } = fakeRunner(true, ANTHROPIC_LIST);
+  const exprRunner = {
+    ...module,
+    readExpressions: () => saved,
+    saveExpressions: (on: boolean) => {
+      saved = on;
+      return saved;
+    }
+  };
+  const { elements } = setup();
+  const { startChat } = await import("../../apps/ae-panel/src/ui/chat");
+  startChat(() => exprRunner, "C:/ext", {
+    host: fakeHost({ comp: null, expressionEngine: "extendscript" }).host
+  });
+
+  elements["settings-button"]!.click();
+  const popup = elements.popup!;
+  assert.match(popup.children[4]!.textContent, /Expressions/);
+  assert.match(popup.children[4]!.textContent, /Off/);
+  popup.children[4]!.click();
+  // Back row, Off (checked), On, then the timing note.
+  assert.deepEqual(
+    popup.children.slice(1, 3).map((item) => item.textContent),
+    ["Off", "On"]
+  );
+  assert.equal(popup.children[1]!.getAttribute("aria-checked"), "true");
+  assert.equal(popup.children[3]!.textContent, "Applies from your next message.");
+  // The legacy-engine warning arrives with the panel context.
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(popup.children[4]!.className, "menu-note warn");
+  assert.match(popup.children[4]!.textContent, /legacy expression engine/);
+  // Choosing On saves it and keeps the page open with On checked.
+  popup.children[2]!.click();
+  assert.equal(saved, true);
+  assert.equal(popup.hidden, false);
+  assert.equal(popup.children[2]!.getAttribute("aria-checked"), "true");
+  // Back on the settings root the row reads On.
+  popup.children[0]!.children[0]!.click();
+  assert.match(popup.children[4]!.textContent, /On/);
 });
 
 test("failed key check rolls back to previous key file bytes when one existed", async () => {

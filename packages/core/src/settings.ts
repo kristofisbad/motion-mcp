@@ -3,7 +3,8 @@
 // on, and an optional `claudePath` overrides native Claude Code detection. The
 // in-panel agent, HTTP endpoint and stdio MCP server all read the same
 // settings.json; `AE_MOTION_EXPRESSIONS` and `--expressions` flags still override.
-import { readFileSync } from "node:fs";
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
 import { userPaths } from "./user-paths";
 
 export const SETTINGS_ENV = "AE_MOTION_EXPRESSIONS";
@@ -49,4 +50,26 @@ export function expressionsEnabled(
   } catch {
     return false;
   }
+}
+/**
+ * The panel's Expressions page (D15): writes {"expressions": on} into the
+ * settings file, keeping every other key; an unreadable file starts empty.
+ * Returns the effective state afterwards (the env and launcher flags still win).
+ */
+export function writeExpressionsSetting(on: boolean, file: string = settingsFile()): boolean {
+  let settings: Record<string, unknown> = {};
+  try {
+    const parsed = JSON.parse(readFileSync(file, "utf8")) as unknown;
+    if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed))
+      settings = parsed as Record<string, unknown>;
+  } catch {
+    settings = {};
+  }
+  mkdirSync(dirname(file), { recursive: true });
+  const tmp = file + ".tmp";
+  writeFileSync(tmp, JSON.stringify({ ...settings, expressions: on }, null, 2) + "\n", {
+    mode: 0o600
+  });
+  renameSync(tmp, file);
+  return expressionsEnabled(process.env, file);
 }

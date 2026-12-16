@@ -342,6 +342,14 @@ textarea:disabled {
   font-size: 11px;
   overflow-wrap: anywhere;
 }
+.menu-note {
+  margin: 6px 8px 2px;
+  color: var(--dim);
+  font-size: 11px;
+}
+.menu-note.warn {
+  color: var(--warn);
+}
 .confirm-text {
   color: var(--dim);
   font-size: 12px;

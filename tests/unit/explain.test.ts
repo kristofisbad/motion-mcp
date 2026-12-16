@@ -295,12 +295,16 @@ test("ES3 panelContext reads the current frame and selected layers without a rev
       currentFrame: 45,
       selectedLayers: selected,
       selectedCount: selected.length
-    }
+    },
+    expressionEngine: null
   });
   assert.deepEqual(run({ compId: 12 }).data, result.data);
   assert.equal(run({ compId: 99 }).error?.code, "COMP_NOT_FOUND");
+  // The Expressions settings page names the legacy engine (D40).
+  runInContext('app.project.expressionEngine = "extendscript";', context);
+  assert.equal((run({}).data as { expressionEngine: string }).expressionEngine, "extendscript");
   runInContext("app.project.activeItem = null;", context);
-  assert.deepEqual(run({}).data, { comp: null });
+  assert.deepEqual(run({}).data, { comp: null, expressionEngine: "extendscript" });
 });
 
 test("ES3 listComps pages comps in project order with folder and use counts", () => {

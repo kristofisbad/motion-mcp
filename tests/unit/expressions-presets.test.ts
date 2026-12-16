@@ -32,6 +32,7 @@ import {
   readColoramaCycle,
   setExpressionsOverride,
   validatePlan,
+  writeExpressionsSetting,
   writeGeneratedPresets,
   type PresetIo
 } from "@motion-mcp/core";
@@ -312,6 +313,27 @@ test("settings: override, AE_MOTION_EXPRESSIONS and the settings file decide in 
     assert.equal(expressionsEnabled({}, file), false);
     setExpressionsOverride(true);
     assert.equal(expressionsEnabled({ AE_MOTION_EXPRESSIONS: "0" }, file), true);
+  } finally {
+    setExpressionsOverride(false);
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("writeExpressionsSetting keeps other settings, replaces unreadable files and reports the effect", () => {
+  const dir = mkdtempSync(join(tmpdir(), "ae-settings-"));
+  try {
+    setExpressionsOverride(undefined);
+    const file = join(dir, "nested", "settings.json");
+    assert.equal(writeExpressionsSetting(true, file), true);
+    writeFileSync(file, '{"claudePath": "C:/claude.exe", "expressions": true}');
+    assert.equal(writeExpressionsSetting(false, file), false);
+    assert.deepEqual(JSON.parse(readFileSync(file, "utf8")), {
+      claudePath: "C:/claude.exe",
+      expressions: false
+    });
+    writeFileSync(file, "not json");
+    assert.equal(writeExpressionsSetting(true, file), true);
+    assert.deepEqual(JSON.parse(readFileSync(file, "utf8")), { expressions: true });
   } finally {
     setExpressionsOverride(false);
     rmSync(dir, { recursive: true, force: true });

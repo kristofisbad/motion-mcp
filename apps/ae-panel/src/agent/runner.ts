@@ -6,7 +6,7 @@ import { spawn as nodeSpawn, type ChildProcessWithoutNullStreams } from "node:ch
 import { readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { listCoveredOwnerActions } from "@motion-mcp/contracts";
-import { userPaths } from "@motion-mcp/core";
+import { expressionsEnabled, userPaths, writeExpressionsSetting } from "@motion-mcp/core";
 import { writeKeyFileAtomically } from "../../../../scripts/api-key-path.mjs";
 // Pure data plus function bodies at load (no Node 17+ API runs at import), so
 // the CEP node16 bundle can share the model-id rule with the agent process.
@@ -339,7 +339,7 @@ export function readKeyStatus(keyFile: string = userPaths().keyFile): KeyStatus 
     return { hasKey: false, provider: null, label: null, baseUrl: null, model: null };
   }
 }
-type ConfigChangeKind = "key" | "instructions";
+type ConfigChangeKind = "key" | "instructions" | "expressions";
 const configChangeListeners = new Set<(kind: ConfigChangeKind) => void>();
 function notifyConfigChange(kind: ConfigChangeKind): void {
   for (const listener of configChangeListeners) listener(kind);
@@ -420,6 +420,15 @@ export function saveInstructions(
   const saved = writeUserInstructions(text, filePath);
   notifyConfigChange("instructions");
   return saved;
+}
+// The Expressions settings page (D15): the effective state and the owner's switch.
+export function readExpressions(file: string = userPaths().settingsFile): boolean {
+  return expressionsEnabled(process.env, file);
+}
+export function saveExpressions(on: boolean, file: string = userPaths().settingsFile): boolean {
+  const effective = writeExpressionsSetting(on, file);
+  notifyConfigChange("expressions");
+  return effective;
 }
 export function getModelCaps(filePath: string = userPaths().modelCapsFile): ModelCaps {
   return readModelCaps(filePath);

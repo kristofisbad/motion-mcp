@@ -1457,6 +1457,7 @@
       unsavedChanges: p ? !!p.dirty : false,
       projectFilePresent: p ? !!p.file : false,
       projectRevision: p && integer(p.revision, 0) ? p.revision : null,
+      expressionEngine: expressionEngineName(p),
       installPath: installPath,
       activeComp: p && p.activeItem instanceof CompItem ? compSummary(p.activeItem) : null,
       hostMethods: methods
@@ -2230,6 +2231,14 @@
   }
   // Read-only context for the chat panel: the comp's current frame and its
   // selected layers in click order (names are bounded display hints).
+  // "javascript-1.0" or "extendscript"; null when this AE does not report it.
+  function expressionEngineName(p) {
+    try {
+      return p && typeof p.expressionEngine === "string" ? p.expressionEngine : null;
+    } catch (engineError) {
+      return null;
+    }
+  }
   function panelContext(params) {
     var p = project(),
       comp,
@@ -2237,7 +2246,8 @@
       layers = [],
       i;
     if (typeof params.compId === "undefined") {
-      if (!(p.activeItem instanceof CompItem)) return { comp: null };
+      if (!(p.activeItem instanceof CompItem))
+        return { comp: null, expressionEngine: expressionEngineName(p) };
       comp = p.activeItem;
     } else comp = getComp(params.compId);
     selected = comp.selectedLayers;
@@ -2250,7 +2260,8 @@
         currentFrame: Math.round(comp.time / comp.frameDuration),
         selectedLayers: layers,
         selectedCount: selected.length
-      }
+      },
+      expressionEngine: expressionEngineName(p)
     };
   }
   // The chat's "Changed:" links: show the comp and select exactly the live

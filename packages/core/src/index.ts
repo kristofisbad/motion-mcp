@@ -12,7 +12,8 @@ export {
   expressionsEnabled,
   readClaudePathSetting,
   setExpressionsOverride,
-  settingsFile
+  settingsFile,
+  writeExpressionsSetting
 } from "./settings";
 export {
   CYCLE_PARAM,
