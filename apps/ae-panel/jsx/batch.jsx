@@ -5957,6 +5957,7 @@ function preflightBatch(batch) {
     simContains = {},
     // Stage 17 item 15 (D35): layer identity -> resolved whitelisted command.
     convertCommands = {},
+    keptPrecomps = {},
     layerCount = comp.numLayers,
     i,
     j,
@@ -6311,6 +6312,8 @@ function preflightBatch(batch) {
           // The ref names the same native layer as the kept target: later
           // operations on it share the target's batch state.
           batchRefAliases["$ref:" + op.ref] = targetIdentity(op.layers[0]);
+          // From here on the kept layer is a precomp layer, whatever it was.
+          keptPrecomps[targetIdentity(op.layers[0])] = true;
           continue;
         }
         for (key in moved) if (own(moved, key)) deleted[key] = true;
@@ -6615,7 +6618,12 @@ function preflightBatch(batch) {
       if (op.op === "convertToShapes") {
         // D35: resolve the one whitelisted command now; 0 (not found, e.g. a
         // localized AE) refuses UNSUPPORTED before any mutation.
-        preflightConvertToShapes(layer, op, comp, identity, createdTypes, convertCommands);
+        if (own(keptPrecomps, identity))
+          fail(
+            "UNSUPPORTED",
+            "convertToShapes cannot convert a layer an earlier precompose (moveAttributes: false) turned into a precomp layer."
+          );
+        preflightConvertToShapes(layer, op, comp, identity, i, createdTypes, convertCommands);
         layerCount += 1;
         if (layerCount > contract.limits.inspectLayers)
           fail("LIMIT_EXCEEDED", "Created layers would exceed the comp state-fencing limit.");
@@ -9075,7 +9083,7 @@ function convertShapesKind(layer) {
   }
   return null;
 }
-function preflightConvertToShapes(layer, op, comp, identity, createdTypes, commandMap) {
+function preflightConvertToShapes(layer, op, comp, identity, index, createdTypes, commandMap) {
   var kind = layer ? convertShapesKind(layer) : null,
     name,
     id;
@@ -9106,11 +9114,12 @@ function preflightConvertToShapes(layer, op, comp, identity, createdTypes, comma
         name +
         '" (localized build?); convertToShapes refuses instead of guessing an id.'
     );
-  commandMap[identity] = { kind: kind, name: name, id: id };
+  // Keyed by operation index: a precompose ref aliases its identity only
+  // during preflight, so execution's identity for the same target differs.
+  commandMap["$op:" + index] = { kind: kind, name: name, id: id };
 }
 function applyConvertToShapes(comp, layer, op, index, batch, context, result, refs, converted) {
-  var identity = targetIdentity(op.layer),
-    spec = context.convertCommands[identity],
+  var spec = context.convertCommands["$op:" + index],
     before = {},
     savedIds = [],
     newLayers = [],

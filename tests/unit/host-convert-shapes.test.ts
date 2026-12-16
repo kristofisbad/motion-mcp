@@ -308,3 +308,30 @@ test("ES3 host models a convertToShapes ref as the new shape layer", () => {
   assert.equal(f.revision(), before);
   assert.ok(!f.events().includes("command:3781"), JSON.stringify(f.events()));
 });
+
+test("ES3 host refuses convertToShapes on a layer an earlier precompose kept", () => {
+  // precompose moveAttributes: false turns the kept vector layer into a
+  // precomp layer, by its ref or its old id; refuse before any change instead
+  // of failing mid-batch (review finding on batchRefAliases).
+  const f = native();
+  const aiId = f.addFileFootage("/stub/artwork.ai");
+  for (const target of [{ ref: "kept" }, { id: aiId }]) {
+    const before = f.revision();
+    const result = f.apply([
+      {
+        op: "precompose",
+        layers: [{ id: aiId }],
+        ref: "kept",
+        name: "Kept",
+        moveAttributes: false
+      },
+      convert(target, "shapes")
+    ]);
+    assert.equal(result.status, "error", JSON.stringify(target));
+    assert.equal(result.error!.code, "UNSUPPORTED");
+    assert.equal(result.error!.operationIndex, 1);
+    assert.equal(result.error!.partialChanges, false);
+    assert.equal(f.revision(), before);
+    assert.equal(f.menuLookups().length, 0);
+  }
+});
