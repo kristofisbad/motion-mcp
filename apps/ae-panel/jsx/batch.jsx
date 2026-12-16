@@ -10360,14 +10360,19 @@ function applyTextRangeStyle(layer, op) {
   source.setValue(doc);
 }
 // ---- D15 expressions and D16 presets ----
-function requireExpressionEngine() {
+// Only the JavaScript engine: the legacy ExtendScript engine exposes
+// system.callSystem, which a key built at run time can reach past the scanner.
+function expressionEngineAllowed() {
   var engine = null;
   try {
     engine = project().expressionEngine;
   } catch (engineError) {
     engine = null;
   }
-  if (engine !== contract.batch.expressions.engine)
+  return engine === contract.batch.expressions.engine;
+}
+function requireExpressionEngine() {
+  if (!expressionEngineAllowed())
     fail(
       "UNSUPPORTED",
       "Expressions need the JavaScript expression engine (Project Settings > Expressions); the legacy ExtendScript engine is refused."
@@ -10665,6 +10670,7 @@ function applyPresetOperation(op, layer, tokens, comp, context) {
   var beforeNames = effectMatchNames(layer),
     beforeExpr = {},
     scan,
+    keepPresetExpressions,
     file,
     afterNames,
     start,
@@ -10761,10 +10767,12 @@ function applyPresetOperation(op, layer, tokens, comp, context) {
   }
   report.removed = removed;
   // Expressions the preset brought (new properties; its effects counted as new).
+  // On the legacy engine they are removed even with expressions on (D15).
   scan = scanLayerExpressions(layer, { start: start, count: count });
+  keepPresetExpressions = op.expressions && expressionEngineAllowed();
   for (i = 0; i < scan.length; i += 1)
     if (presetExpression(scan[i])) {
-      if (op.expressions) report.expressionsKept += 1;
+      if (keepPresetExpressions) report.expressionsKept += 1;
       else {
         dropPresetExpression(scan[i]);
         report.expressionsRemoved += 1;

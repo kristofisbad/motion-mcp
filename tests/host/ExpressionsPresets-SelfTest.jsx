@@ -24,6 +24,8 @@
     originalIds,
     originalQueue,
     originalEngine = null,
+    sandbox,
+    sandboxValue,
     engineChanged = false,
     passed = 0,
     failed = 0,
@@ -579,6 +581,21 @@
     probe.name = "Probe";
     probe.property("ADBE Effect Parade").addProperty("ADBE Slider Control");
     resetSelection();
+    // D15 engine gate: the scanner reads text only, so a key built at run time
+    // can reach the Function constructor. On the JavaScript engine that must
+    // still find no system object (system.callSystem runs OS commands).
+    sandbox = probe.property("ADBE Effect Parade").property(1).property("ADBE Slider Control-0001");
+    sandbox.expression =
+      'var F = (function () {}).constructor; (typeof system === "undefined" ? 1 : 0) + (F("return typeof system")() === "undefined" ? 2 : 0)';
+    sandboxValue = sandbox.valueAtTime(0, false);
+    check(
+      !sandbox.expressionError && sandboxValue === 3,
+      "JavaScript engine expressions see no system object, also through Function (got " +
+        sandboxValue +
+        (sandbox.expressionError ? ", " + sandbox.expressionError : "") +
+        ")"
+    );
+    sandbox.expression = "";
     revBefore = sample(grad, 8);
     check(
       rgbIs(revBefore, 0),

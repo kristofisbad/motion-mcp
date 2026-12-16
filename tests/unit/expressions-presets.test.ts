@@ -1395,6 +1395,70 @@ test("ES3 host restores an expression a preset replaced when expressions are off
   assert.equal(report.expressionsRemoved, 1);
 });
 
+test("ES3 host keeps preset expressions only on the JavaScript engine when expressions are on", () => {
+  // D15: the legacy ExtendScript engine exposes system.callSystem, which a key
+  // built at run time can reach past the text scanner; a preset's expressions
+  // are removed there even with expressions on.
+  for (const [engine, kept] of [
+    ["extendscript", false],
+    ["javascript-1.0", true]
+  ] as const) {
+    const f = es3();
+    f.evaluate(EXPRESSION_SETUP);
+    f.evaluate(`
+      stored = "time * 2"; rot.expressionEnabled = true;
+      var presetPath = "/Applications/Adobe After Effects 2026/Presets/Synthetics/CD Back.ffx";
+      $.os = "Macintosh OS 14.0";
+      $.getenv = function () { return ""; };
+      Folder.appPackage = {
+        fsName: "/Applications/Adobe After Effects 2026/Adobe After Effects 2026.app",
+        parent: { fsName: "/Applications/Adobe After Effects 2026" }
+      };
+      Folder.myDocuments = { fsName: "/Users/test/Documents" };
+      Folder.userData = { fsName: "/Users/test/Library/Application Support" };
+      File = function (p) {
+        var known = stubFiles[p];
+        this.fsName = p;
+        this.exists = !!known;
+        this.length = known ? known.length : -1;
+        this.alias = false;
+        this.encoding = "";
+        this.open = function () { return !!known; };
+        this.read = function () { return known.head; };
+        this.close = function () {};
+      };
+      stubFiles[presetPath] = { length: 2000, head: "RIFX\\u0000\\u0000\\u0000\\u0000FaFX" };
+      app.effects.push({ matchName: "APC Colorama", displayName: "Colorama" });
+      // The preset adds one effect and replaces the user's Rotation expression.
+      layerA.applyPreset = function () {
+        write("preset");
+        layerA.effects.nodes.push({ matchName: "APC Colorama", name: "Colorama", enabled: true, params: [] });
+        stored = "wiggle(2, 5)";
+      };
+    `);
+    f.evaluate("app.project.expressionEngine = " + JSON.stringify(engine));
+    const result = f.apply([
+      {
+        op: "applyPreset",
+        layer: { id: f.evaluate("layerId") as number },
+        file: f.evaluate("presetPath") as string,
+        keep: null,
+        expressions: true,
+        effectRef: null,
+        name: null,
+        params: []
+      }
+    ]);
+    assert.equal(result.status, "ok", JSON.stringify(result.error));
+    const report = (
+      result.data as { presets: { expressionsKept: number; expressionsRemoved: number }[] }
+    ).presets[0]!;
+    assert.equal(report.expressionsKept, kept ? 1 : 0, engine);
+    assert.equal(report.expressionsRemoved, kept ? 0 : 1, engine);
+    assert.equal(f.evaluate("rot.expression"), kept ? "wiggle(2, 5)" : "time * 2", engine);
+  }
+});
+
 test("ES3 host keeps a preset-sealed effect stack sealed on a same-batch duplicate", () => {
   const f = es3();
   f.evaluate(`
