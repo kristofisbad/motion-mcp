@@ -19,8 +19,8 @@ parameter names and ranges with `ae_describe_effect` when in doubt.
   `setLayerEnabled` (`enabled: false`).
 - **Colorama colour cycle** (`APC Colorama`) — remap a whole comp's luminance
   or cycle colours across everything underneath via an adjustment layer
-  (`createAdjustment`). `Output Cycle` is a `custom` parameter (`UNSUPPORTED`),
-  so pick a built-in `Use Preset Palette` and key `Phase Shift`.
+  (`createAdjustment`). Pick a built-in `Use Preset Palette`, or set your own
+  colours with `addEffect` `outputCycle`, and key `Phase Shift`.
 - **Motion blur look** (`ADBE Motion Blur`) — deterministic directional speed
   streak during fast slides (or `CC Force Motion Blur` / `ADBE OFMotionBlur`
   when motion is already keyed).
