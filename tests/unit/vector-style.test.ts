@@ -1798,9 +1798,10 @@ test("ES3 native miter limit models AE 26.5 visibility/reset and refuses stale n
     { op: "setStroke", layer: user, vector: [1, 2], stroke: { lineCap: "round" } },
     { op: "setStroke", layer: user, vector: [1, 2], stroke: { miterLimit: 8 } }
   ]);
-  assert.equal(staleAtOne.status, "partial");
+  assert.equal(staleAtOne.status, "error");
   assert.equal(staleAtOne.error?.code, "INVALID_VALUE");
   assert.equal(staleAtOne.error?.operationIndex, 1);
+  assert.equal(staleAtOne.error?.partialChanges, false);
   assert.equal(prop("ADBE Vector Stroke Miter Limit"), 4);
   assert.equal(f.evaluate<number>("groupDepth"), 0);
 });

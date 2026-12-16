@@ -3507,10 +3507,14 @@ function updateKeyStates(states, op, comp, times) {
         automatic: false,
         spatialAuto: false
       };
-      // Value/temporal writes do not disable spatial automatic controls.
-      for (j = 0; j < replaced.length; j += 1)
-        if (Math.abs(replaced[j].time - state.time) < 0.0000001 && replaced[j].spatialAuto)
-          state.spatialAuto = true;
+      if (own(key, "spatial")) {
+        state.spatialAuto = key.spatial === "auto" || key.spatial === "continuous";
+      } else if (op.replace !== true) {
+        // Value/temporal writes do not disable spatial automatic controls on existing keys.
+        for (j = 0; j < replaced.length; j += 1)
+          if (Math.abs(replaced[j].time - state.time) < 0.0000001 && replaced[j].spatialAuto)
+            state.spatialAuto = true;
+      }
       if (key.interpolation === "bezier" || state.spatialAuto) states[states.length] = state;
     }
   // D27: setKeyEase rewrites the temporal ease of the targeted existing keys.
@@ -3781,7 +3785,7 @@ function copyBatchKeyStates(states) {
 }
 // Each paint field gets its own flags record: preflight marks fields keyed
 // one by one.
-function paintVectorNode(matchName) {
+function paintVectorNode(matchName, style) {
   function flags() {
     return { keyed: false, expressionEnabled: false };
   }
@@ -3793,6 +3797,10 @@ function paintVectorNode(matchName) {
     node.paint.miterLimit = flags();
     // A fresh stroke has an empty dashes group: settable, never keyed.
     node.paint.dashes = flags();
+    node.lineJoinValue =
+      style && own(style, "lineJoin")
+        ? contract.batch.strokeLineJoins[style.lineJoin]
+        : contract.batch.strokeLineJoins.miter;
   }
   return node;
 }
@@ -3927,7 +3935,8 @@ function nativeVectorNodes(layer) {
           color: flags(item, shapes.fillColor),
           opacity: flags(item, shapes.fillOpacity)
         };
-      if (item.matchName === shapes.stroke)
+      if (item.matchName === shapes.stroke) {
+        var strokeJoinProp = item.property(shapes.strokeLineJoin);
         node.paint = {
           color: flags(item, shapes.strokeColor),
           opacity: flags(item, shapes.strokeOpacity),
@@ -3937,6 +3946,9 @@ function nativeVectorNodes(layer) {
           miterLimit: flags(item, shapes.strokeMiterLimit),
           dashes: dashesFlags(item)
         };
+        node.lineJoinValue =
+          strokeJoinProp && typeof strokeJoinProp.value === "number" ? strokeJoinProp.value : null;
+      }
       if (item.matchName === shapes.gradientFill || item.matchName === shapes.gradientStroke) {
         var isGStroke = item.matchName === shapes.gradientStroke,
           joinProp,
@@ -4206,6 +4218,7 @@ function preflightShapeModifier(nodes, op, comp) {
     flags && typeof flags.value === "number" ? flags.value : null
   );
   if (problem) fail("INVALID_VALUE", problem);
+  if (flags && own(params, "lineJoin")) flags.value = spec.params.lineJoin.values[params.lineJoin];
 }
 function preflightPaint(nodes, op, comp) {
   var shapes = contract.batch.shapes,
@@ -4217,6 +4230,7 @@ function preflightPaint(nodes, op, comp) {
     key,
     paintKey,
     keyed,
+    miterErr,
     i;
   if (op.op === "setStroke" || op.op === "addStroke") {
     kind = "stroke";
@@ -4227,10 +4241,14 @@ function preflightPaint(nodes, op, comp) {
     group = vectorGroupNodes(nodes, op.group);
     if (op.index > group.length + 1)
       fail("INVALID_VALUE", "The added item's index exceeds the group's item count.");
+    if (kind === "stroke") {
+      miterErr = modifierMiterProblem(style, contract.batch.strokeLineJoins.miter);
+      if (miterErr) fail("INVALID_VALUE", miterErr);
+    }
     // A fresh stroke's dash slots accept keys too: bound their frames (D20).
     keyed = kind === "stroke" ? dashSetKeys(style.dashes) : [];
     for (i = 0; i < keyed.length; i += 1) frameTime(comp, keyed[i].frame);
-    group.splice(op.index - 1, 0, paintVectorNode(shapes[kind]));
+    group.splice(op.index - 1, 0, paintVectorNode(shapes[kind], style));
     return;
   }
   group = vectorGroupNodes(nodes, op.vector.slice(0, op.vector.length - 1));
@@ -4240,6 +4258,10 @@ function preflightPaint(nodes, op, comp) {
     fail("UNSUPPORTED", "Gradient paint is not writable with " + op.op + "; use setGradient.");
   if (node.matchName !== shapes[kind])
     fail("INVALID_VALUE", "The addressed vector item is not a solid " + kind + ".");
+  if (kind === "stroke" && own(style, "miterLimit")) {
+    miterErr = modifierMiterProblem(style, own(node, "lineJoinValue") ? node.lineJoinValue : null);
+    if (miterErr) fail("INVALID_VALUE", miterErr);
+  }
   for (key in style)
     if (own(style, key)) {
       paintKey = key === "colorKeys" ? "color" : key;
@@ -4258,6 +4280,8 @@ function preflightPaint(nodes, op, comp) {
       } else if (node.paint[paintKey].keyed)
         fail("INVALID_VALUE", "Static paint edits refuse keyed paint properties.");
     }
+  if (kind === "stroke" && own(style, "lineJoin"))
+    node.lineJoinValue = contract.batch.strokeLineJoins[style.lineJoin];
 }
 function preflightRoundness(nodes, op) {
   var shapes = contract.batch.shapes,
@@ -4542,13 +4566,17 @@ function resolveCopySource(from, defaultComp, targetsMap, originsMap, deletedMap
   if (!srcComp) fail("COMP_NOT_FOUND", "Source composition is unavailable.");
   captureCompSelection(srcComp, compSelections);
   if (own(from, "ref")) {
+    var fromOrigin = false;
     ident = "$ref:" + from.ref;
     if (own(deletedMap, ident))
       fail("LAYER_NOT_FOUND", "Source layer was deleted or precomposed earlier in this batch.");
     if (!own(targetsMap, ident)) fail("LAYER_NOT_FOUND", "Unknown source layer reference.");
     layer = targetsMap[ident];
-    if (!layer && originsMap && own(originsMap, ident)) layer = originsMap[ident];
-    return { comp: srcComp, layer: layer, refIdentity: ident };
+    if (!layer && originsMap && own(originsMap, ident)) {
+      layer = originsMap[ident];
+      fromOrigin = true;
+    }
+    return { comp: srcComp, layer: layer, refIdentity: ident, fromOrigin: fromOrigin };
   }
   if (defaultComp && srcComp.id === defaultComp.id && own(deletedMap, "$id:" + from.id))
     fail("LAYER_NOT_FOUND", "Source layer was deleted or precomposed earlier in this batch.");
@@ -4557,7 +4585,7 @@ function resolveCopySource(from, defaultComp, targetsMap, originsMap, deletedMap
     fail("LAYER_NOT_FOUND", "Source layer is missing from comp " + srcComp.id + ".");
   if (layer.threeDLayer || layer instanceof CameraLayer || layer instanceof LightLayer)
     fail("UNSUPPORTED", "Copy operations support 2D layers only.");
-  return { comp: srcComp, layer: layer, refIdentity: null };
+  return { comp: srcComp, layer: layer, refIdentity: null, fromOrigin: false };
 }
 function resolveCopyTargets(
   to,
@@ -4569,7 +4597,7 @@ function resolveCopyTargets(
   lockedMap
 ) {
   var resolved = [],
-    srcId = srcInfo.layer ? srcInfo.layer.id : 0,
+    srcId = srcInfo.layer && !srcInfo.fromOrigin ? srcInfo.layer.id : 0,
     hasWildcard,
     i,
     j,
@@ -4595,6 +4623,11 @@ function resolveCopyTargets(
         if (lockedMap && own(lockedMap, ident) && lockedMap[ident])
           fail("LAYER_LOCKED", "The target layer is locked.");
         dstLayer = targetsMap[ident];
+        if (
+          (srcInfo.refIdentity && srcInfo.refIdentity === ident) ||
+          (srcId && dstLayer && dstLayer.id === srcId)
+        )
+          fail("INVALID_VALUE", "Target layer cannot be the source layer itself.");
         resolved[resolved.length] = { comp: dstComp, layer: dstLayer, refIdentity: ident };
       } else {
         ident = "$id:" + item.id;
@@ -5202,10 +5235,64 @@ function runCopyAnimation(
     exprItems,
     dstKey,
     copiedLayerKey;
-  if (!srcInfo.layer) return [];
-  srcStart = srcInfo.layer.startTime;
-  if (srcInfo.refIdentity && timingModels && own(timingModels, srcInfo.refIdentity))
-    srcStart = timingModels[srcInfo.refIdentity].startTime;
+  var srcTimingKey, srcTimingSource;
+  if (!srcInfo.layer) {
+    for (i = 0; i < dstList.length; i += 1) {
+      dst = dstList[i];
+      if (defaultComp && dst.comp.id === defaultComp.id) {
+        copiedLayerKey = dst.refIdentity ? dst.refIdentity : "$id:" + dst.layer.id;
+      } else {
+        copiedLayerKey =
+          "$comp:" + dst.comp.id + ":id:" + (dst.layer ? dst.layer.id : dst.refIdentity);
+      }
+      if (op.timing) {
+        if (dst.layer && dst.layer.inPoint >= dst.layer.outPoint)
+          fail(
+            "UNSUPPORTED",
+            "Copying timing onto a layer with reversed or empty timing is unsupported."
+          );
+        if (
+          srcInfo.refIdentity &&
+          timingModels &&
+          own(timingModels, srcInfo.refIdentity) &&
+          defaultComp &&
+          dst.comp.id === defaultComp.id
+        ) {
+          dstTiming = computeTargetTiming(timingModels[srcInfo.refIdentity], dst.comp);
+          dstKey = dst.refIdentity ? dst.refIdentity : "$id:" + dst.layer.id;
+          timingModels[dstKey] = {
+            startTime: dstTiming.startTime,
+            inPoint: dstTiming.inPoint,
+            outPoint: dstTiming.outPoint,
+            shift: dst.layer ? dstTiming.startTime - dst.layer.startTime : 0
+          };
+        }
+      }
+      if (!mutate && copiedProps) {
+        for (p = 0; p < op.properties.length; p += 1) {
+          if (hasCopiedProp(copiedProps, copiedLayerKey, op.properties[p]))
+            fail(
+              "VALIDATION_FAILED",
+              "Cannot write to a property copied earlier in this plan; split into a later plan."
+            );
+          copiedProps[copiedLayerKey + "/" + op.properties[p]] = true;
+        }
+      }
+    }
+    return [];
+  }
+  srcTimingKey = srcInfo.refIdentity ? srcInfo.refIdentity : "$id:" + srcInfo.layer.id;
+  srcTimingSource = srcInfo.layer;
+  if (
+    !mutate &&
+    defaultComp &&
+    srcInfo.comp &&
+    srcInfo.comp.id === defaultComp.id &&
+    timingModels &&
+    own(timingModels, srcTimingKey)
+  )
+    srcTimingSource = timingModels[srcTimingKey];
+  srcStart = srcTimingSource.startTime;
   for (i = 0; i < dstList.length; i += 1) {
     dst = dstList[i];
     if (defaultComp && dst.comp.id === defaultComp.id) {
@@ -5216,7 +5303,7 @@ function runCopyAnimation(
     }
     if (!dst.layer) {
       if (op.timing && dst.refIdentity && timingModels) {
-        dstTiming = computeTargetTiming(srcInfo.layer, dst.comp);
+        dstTiming = computeTargetTiming(srcTimingSource, dst.comp);
         timingModels[dst.refIdentity] = {
           startTime: dstTiming.startTime,
           inPoint: dstTiming.inPoint,
@@ -5243,7 +5330,7 @@ function runCopyAnimation(
           "UNSUPPORTED",
           "Copying timing onto a layer with reversed or empty timing is unsupported."
         );
-      dstTiming = computeTargetTiming(srcInfo.layer, dst.comp);
+      dstTiming = computeTargetTiming(srcTimingSource, dst.comp);
       dstStart = dstTiming.startTime;
       if (defaultComp && dst.comp.id === defaultComp.id && timingModels) {
         dstKey = dst.refIdentity ? dst.refIdentity : "$id:" + dst.layer.id;
@@ -5543,6 +5630,7 @@ function runCopyEffects(
     srcIdent,
     srcEffectKey,
     dstEffectKey,
+    dstCount,
     i,
     j,
     p,
@@ -5591,15 +5679,94 @@ function runCopyEffects(
         "Cannot copy effects from a layer written by copyEffects in the same plan; split into a later plan."
       );
   }
-  if (!srcInfo.layer) return [];
+  if (!srcInfo.layer) {
+    if (
+      !mutate &&
+      defaultComp &&
+      srcInfo.comp &&
+      srcInfo.comp.id === defaultComp.id &&
+      srcInfo.refIdentity &&
+      effectModels &&
+      own(effectModels, srcInfo.refIdentity)
+    ) {
+      if (typeof effectModels[srcInfo.refIdentity] === "string")
+        fail(
+          "UNSUPPORTED",
+          "The effects of this layer are not modelled; inspect it after the plan."
+        );
+      if (op.effects === null && effectModels[srcInfo.refIdentity].length === 0)
+        fail("INVALID_VALUE", "Source layer has no effects to copy.");
+    }
+    for (i = 0; i < dstList.length; i += 1) {
+      dst = dstList[i];
+      dstIdent = dst.refIdentity ? dst.refIdentity : "$id:" + dst.layer.id;
+      if (
+        !mutate &&
+        defaultComp &&
+        dst.comp.id === defaultComp.id &&
+        effectModels &&
+        own(effectModels, dstIdent)
+      ) {
+        if (effectModels[dstIdent].sealed) fail("UNSUPPORTED", sealedEffectsMessage());
+        if (typeof effectModels[dstIdent] === "string")
+          fail(
+            "UNSUPPORTED",
+            "The effects of this layer are not modelled; inspect it after the plan."
+          );
+      }
+      // The source's effects exist only in the model: bound the copy by all of
+      // them plus the target's current effects (replace may free some), so the
+      // 16-effect cap refuses here instead of midway.
+      if (
+        !mutate &&
+        effectModels &&
+        srcInfo.refIdentity &&
+        own(effectModels, srcInfo.refIdentity) &&
+        effectModels[srcInfo.refIdentity] instanceof Array
+      ) {
+        if (own(effectModels, dstIdent) && effectModels[dstIdent] instanceof Array)
+          dstCount = effectModels[dstIdent].length;
+        else dstCount = dst.layer ? effectParade(dst.layer).numProperties : 0;
+        if (
+          dstCount + effectModels[srcInfo.refIdentity].length >
+          contract.batch.limits.effectsPerLayer
+        )
+          fail(
+            "LIMIT_EXCEEDED",
+            "A layer holds at most 16 effects after copyEffects; copying from a layer created in this plan counts all its effects, so split it into a later plan."
+          );
+      }
+      if (!mutate && copiedEffects) {
+        if (defaultComp && dst.comp.id === defaultComp.id) dstEffectKey = dstIdent;
+        else
+          dstEffectKey =
+            "$comp:" + dst.comp.id + ":id:" + (dst.layer ? dst.layer.id : dst.refIdentity);
+        if (own(copiedEffects, dstEffectKey))
+          fail(
+            "VALIDATION_FAILED",
+            "Cannot edit effects on a layer written by copyEffects in the same plan; split into a later plan."
+          );
+        copiedEffects[dstEffectKey] = true;
+      }
+    }
+    return [];
+  }
   fxSnapshots = snapshotSourceEffects(srcInfo.layer, srcInfo.comp, op, installed);
   effectOpsState.count += dstList.length * fxSnapshots.length;
   if (effectOpsState.count > contract.batch.limits.effectOperations)
     fail("LIMIT_EXCEEDED", "Too many effect operations in one batch.");
   for (i = 0; i < fxSnapshots.length; i += 1) replaceNames["$" + fxSnapshots[i].matchName] = true;
+  srcIdent = srcInfo.refIdentity ? srcInfo.refIdentity : "$id:" + srcInfo.layer.id;
   srcStart = srcInfo.layer.startTime;
-  if (srcInfo.refIdentity && timingModels && own(timingModels, srcInfo.refIdentity))
-    srcStart = timingModels[srcInfo.refIdentity].startTime;
+  if (
+    !mutate &&
+    defaultComp &&
+    srcInfo.comp &&
+    srcInfo.comp.id === defaultComp.id &&
+    timingModels &&
+    own(timingModels, srcIdent)
+  )
+    srcStart = timingModels[srcIdent].startTime;
   for (i = 0; i < dstList.length; i += 1) {
     dst = dstList[i];
     dstIdent = dst.refIdentity ? dst.refIdentity : "$id:" + dst.layer.id;
@@ -5927,6 +6094,7 @@ function preflightBatch(batch) {
     placedTimed = {},
     placedItems = {},
     replaceSourceItems = {},
+    replacedSources = {},
     createdTypes = {},
     textLengths = {},
     models = {},
@@ -6124,13 +6292,7 @@ function preflightBatch(batch) {
           }
           // A later setTimeRemap/freezeFrame needs a source with duration: a
           // comp or moving footage (stills and solids are single frames).
-          placedTimed["$ref:" + op.ref] =
-            sourceItem instanceof CompItem ||
-            (sourceItem instanceof FootageItem &&
-              sourceItem.hasVideo === true &&
-              !!sourceItem.mainSource &&
-              sourceItem.mainSource.isStill === false &&
-              sourceItem.duration > 0);
+          placedTimed["$ref:" + op.ref] = sourceItemHasDuration(sourceItem);
           if (op.startFrame * comp.frameDuration >= comp.duration - 0.0000001)
             fail("INVALID_VALUE", "placeItem startFrame must be inside the comp duration.");
           if (op.above !== null) {
@@ -6200,20 +6362,26 @@ function preflightBatch(batch) {
         effectModels["$ref:" + op.ref] = [];
         maskModels["$ref:" + op.ref] = [];
         animatorModels["$ref:" + op.ref] = op.op === "createText" ? [] : null;
-        timingModels["$ref:" + op.ref] =
-          op.op === "placeComp"
-            ? {
-                startTime: op.startFrame * comp.frameDuration,
-                inPoint: op.startFrame * comp.frameDuration,
-                outPoint: op.startFrame * comp.frameDuration + sourceItem.duration,
-                shift: 0
-              }
-            : {
-                startTime: 0,
-                inPoint: 0,
-                outPoint: comp.duration,
-                shift: 0
-              };
+        if (op.op === "placeComp" || op.op === "placeItem") {
+          var placedStart = op.startFrame * comp.frameDuration,
+            placedDuration =
+              sourceItem && typeof sourceItem.duration === "number" && sourceItem.duration > 0
+                ? sourceItem.duration
+                : comp.duration;
+          timingModels["$ref:" + op.ref] = {
+            startTime: placedStart,
+            inPoint: placedStart,
+            outPoint: placedStart + placedDuration,
+            shift: 0
+          };
+        } else {
+          timingModels["$ref:" + op.ref] = {
+            startTime: 0,
+            inPoint: 0,
+            outPoint: comp.duration,
+            shift: 0
+          };
+        }
         if (op.op === "createText") {
           fonts["$" + op.ref] = installedFont(op.style.font);
           if (own(op.style, "justify")) justifyEnum(op.style.justify);
@@ -6371,7 +6539,10 @@ function preflightBatch(batch) {
         )
           fail("UNSUPPORTED", "This After Effects build lacks the requested layer quality.");
         if (own(op.switches, "collapseTransformation")) {
-          if (layer) {
+          if (own(replacedSources, identity)) {
+            if (!sourceItemCanCollapse(replacedSources[identity]))
+              fail("UNSUPPORTED", "This layer does not support collapseTransformation.");
+          } else if (layer) {
             if (typeof layer.canSetCollapseTransformation === "boolean") {
               if (!layer.canSetCollapseTransformation)
                 fail("UNSUPPORTED", "This layer does not support collapseTransformation.");
@@ -6392,6 +6563,12 @@ function preflightBatch(batch) {
             // AE 26.5: text/shape layers always collapse (canSet false); images
             // and nulls cannot; created solids and adjustment layers can.
             fail("UNSUPPORTED", "This layer does not support collapseTransformation.");
+          } else if (createdTypes[identity] === "placeItem") {
+            var placedSrc = own(placedItems, "$" + identity.substr(5))
+              ? placedItems["$" + identity.substr(5)]
+              : null;
+            if (!sourceItemCanCollapse(placedSrc))
+              fail("UNSUPPORTED", "This layer does not support collapseTransformation.");
           }
         }
         if (own(op.switches, "locked")) {
@@ -6416,8 +6593,12 @@ function preflightBatch(batch) {
           comp,
           createdTypes[identity]
         );
-        if (replaceSourceItems["$" + i] instanceof CompItem)
+        replacedSources[identity] = replaceSourceItems["$" + i];
+        placedTimed[identity] = sourceItemHasDuration(replaceSourceItems["$" + i]);
+        if (replaceSourceItems["$" + i] instanceof CompItem) {
           addSimContains("$id:" + comp.id, "$id:" + replaceSourceItems["$" + i].id);
+          if (compHoldsUserLayers(replaceSourceItems["$" + i])) userContent[identity] = true;
+        }
         continue;
       }
       if (op.op === "addMarkers" || op.op === "removeOwnedMarkers") {
@@ -6552,7 +6733,14 @@ function preflightBatch(batch) {
         continue;
       }
       if (op.op === "setTimeRemap" || op.op === "freezeFrame") {
-        preflightTimeRemap(layer, op, comp, createdTypes[identity], placedTimed[identity] === true);
+        preflightTimeRemap(
+          layer,
+          op,
+          comp,
+          createdTypes[identity],
+          placedTimed[identity] === true,
+          own(replacedSources, identity)
+        );
         // A later stretch in the same batch must know AE derives a remapped
         // layer's duration from its keys.
         remapOn[identity] = op.op === "freezeFrame" || op.enabled === true;
@@ -6623,7 +6811,17 @@ function preflightBatch(batch) {
             "UNSUPPORTED",
             "convertToShapes cannot convert a layer an earlier precompose (moveAttributes: false) turned into a precomp layer."
           );
-        preflightConvertToShapes(layer, op, comp, identity, i, createdTypes, convertCommands);
+        preflightConvertToShapes(
+          layer,
+          op,
+          comp,
+          identity,
+          i,
+          createdTypes,
+          convertCommands,
+          replacedSources,
+          placedItems
+        );
         layerCount += 1;
         if (layerCount > contract.limits.inspectLayers)
           fail("LIMIT_EXCEEDED", "Created layers would exceed the comp state-fencing limit.");
@@ -6725,7 +6923,9 @@ function preflightBatch(batch) {
           comp,
           { targets: targets },
           deleted,
-          installed
+          installed,
+          expressionModels,
+          identity
         );
         continue;
       }
@@ -6767,6 +6967,15 @@ function preflightBatch(batch) {
         if (own(textLengths, identity)) textLengths[cloneIdentity] = textLengths[identity];
         if (own(textKeyed, identity)) textKeyed[cloneIdentity] = true;
         if (own(separatedInPlan, identity)) separatedInPlan[cloneIdentity] = true;
+        if (own(remapOn, identity)) remapOn[cloneIdentity] = remapOn[identity];
+        if (own(placedTimed, identity)) placedTimed[cloneIdentity] = placedTimed[identity];
+        if (own(replacedSources, identity))
+          replacedSources[cloneIdentity] = replacedSources[identity];
+        if (own(keptPrecomps, identity)) keptPrecomps[cloneIdentity] = true;
+        if (own(copiedEffects, identity)) copiedEffects[cloneIdentity] = true;
+        for (key in copiedProps)
+          if (own(copiedProps, key) && key.indexOf(identity + "/") === 0)
+            copiedProps[cloneIdentity + key.substr(identity.length)] = true;
         // Without an ordered model, the clone reads its unchanged native origin.
         for (key in expressionModels)
           if (own(expressionModels, key) && key.indexOf(identity + "/") === 0)
@@ -6815,6 +7024,9 @@ function preflightBatch(batch) {
           outPoint: timing.outPoint,
           shift: timing.shift
         };
+        if (typeof timing.stretch === "number")
+          timingModels[cloneIdentity].stretch = timing.stretch;
+        if (timing.stretched === true) timingModels[cloneIdentity].stretched = true;
         for (propertyIdentity in models)
           if (own(models, propertyIdentity) && propertyIdentity.indexOf(identity + "/") === 0) {
             key = cloneIdentity + propertyIdentity.substr(identity.length);
@@ -9062,37 +9274,82 @@ function applyLayerStyle(comp, layer, op) {
 // marker and ref; the source layer STAYS in the comp (AE turns its video
 // switch off) and is never deleted. Keyed/expression Source Text converts as
 // it stands on the current frame.
-function convertShapesKind(layer) {
-  var source, file, path, dot, ext, k;
-  if (typeof TextLayer === "function" && layer instanceof TextLayer) return "text";
+function sourceItemIsVector(source) {
+  var file, path, dot, ext, k;
   if (
-    typeof FootageItem === "function" &&
-    typeof SolidSource === "function" &&
-    layer.source instanceof FootageItem
-  ) {
-    source = layer.source;
-    if (source.mainSource instanceof SolidSource) return null;
-    file = source.file;
-    path = file && file.fsName ? file.fsName : source.name;
-    if (!path) return null;
-    dot = path.lastIndexOf(".");
-    if (dot < 0) return null;
-    ext = path.substr(dot + 1).toLowerCase();
-    for (k = 0; k < contract.batch.convertToShapes.vectorExtensions.length; k += 1)
-      if (contract.batch.convertToShapes.vectorExtensions[k] === ext) return "vector";
-  }
+    !source ||
+    typeof FootageItem !== "function" ||
+    typeof SolidSource !== "function" ||
+    !(source instanceof FootageItem)
+  )
+    return false;
+  if (source.mainSource instanceof SolidSource) return false;
+  file = source.file;
+  path = file && file.fsName ? file.fsName : source.name;
+  if (!path) return false;
+  dot = path.lastIndexOf(".");
+  if (dot < 0) return false;
+  ext = path.substr(dot + 1).toLowerCase();
+  for (k = 0; k < contract.batch.convertToShapes.vectorExtensions.length; k += 1)
+    if (contract.batch.convertToShapes.vectorExtensions[k] === ext) return true;
+  return false;
+}
+function sourceItemHasDuration(sourceItem) {
+  return (
+    sourceItem instanceof CompItem ||
+    (sourceItem instanceof FootageItem &&
+      sourceItem.hasVideo === true &&
+      !!sourceItem.mainSource &&
+      sourceItem.mainSource.isStill === false &&
+      sourceItem.duration > 0)
+  );
+}
+function sourceItemCanCollapse(source) {
+  if (!source) return false;
+  if (source instanceof CompItem) return true;
+  if (!(source instanceof FootageItem)) return false;
+  if (!source.hasVideo) return false;
+  if (typeof SolidSource !== "undefined" && source.mainSource instanceof SolidSource) return true;
+  return sourceItemIsVector(source);
+}
+function convertShapesKind(layer) {
+  if (typeof TextLayer === "function" && layer instanceof TextLayer) return "text";
+  if (sourceItemIsVector(layer.source)) return "vector";
   return null;
 }
-function preflightConvertToShapes(layer, op, comp, identity, index, createdTypes, commandMap) {
+function preflightConvertToShapes(
+  layer,
+  op,
+  comp,
+  identity,
+  index,
+  createdTypes,
+  commandMap,
+  replacedSources,
+  placedItems
+) {
   var kind = layer ? convertShapesKind(layer) : null,
     name,
     id;
-  // A same-batch {ref} resolves to no native layer yet (only duplicates carry
-  // an origin), so its kind comes from the created-type record: createText is
-  // a text layer; every other created kind refuses (a same-plan createImage is
-  // raster, never vector).
-  if (!kind && !layer && own(createdTypes, identity) && createdTypes[identity] === "createText")
+  if (replacedSources && own(replacedSources, identity)) {
+    kind = sourceItemIsVector(replacedSources[identity]) ? "vector" : null;
+  } else if (
+    !kind &&
+    !layer &&
+    own(createdTypes, identity) &&
+    createdTypes[identity] === "createText"
+  ) {
     kind = "text";
+  } else if (
+    !kind &&
+    !layer &&
+    own(createdTypes, identity) &&
+    createdTypes[identity] === "placeItem" &&
+    placedItems &&
+    own(placedItems, "$" + identity.substr(5))
+  ) {
+    kind = sourceItemIsVector(placedItems["$" + identity.substr(5)]) ? "vector" : null;
+  }
   if (!kind)
     fail(
       "UNSUPPORTED",
@@ -9300,10 +9557,10 @@ function effectSlotIndex(slots, op) {
   fail("PROPERTY_NOT_FOUND", "The effect does not exist or was removed earlier in this batch.");
 }
 // Native authority over parameter type and range for a self-describing value.
-function checkEffectValue(property, value, keyed) {
+function checkEffectValue(property, value, keyed, exprCleared) {
   var type = property.propertyValueType,
     wanted = null;
-  if (property.expressionEnabled)
+  if (!exprCleared && property.expressionEnabled)
     fail("UNSUPPORTED", "Expression-driven effect parameters are not writable.");
   if (typeof property.setValue !== "function")
     fail("PROPERTY_NOT_FOUND", "The effect parameter is not writable.");
@@ -9368,8 +9625,18 @@ function preflightEffectLink(value, comp, context, deleted) {
     fail("LAYER_NOT_FOUND", "A layer parameter names a layer outside the comp.");
   context.targets[identity] = layer;
 }
-function preflightEffect(op, slots, layer, comp, context, deleted, installed) {
-  var i, index, slot, values, property, effect, keyed;
+function preflightEffect(
+  op,
+  slots,
+  layer,
+  comp,
+  context,
+  deleted,
+  installed,
+  expressionModels,
+  identity
+) {
+  var i, index, slot, values, property, effect, keyed, exprKey, exprCleared;
   if (typeof slots === "string")
     fail("UNSUPPORTED", "The effects of this layer are not modelled; inspect it after the plan.");
   if (op.op === "applyPreset") {
@@ -9415,13 +9682,22 @@ function preflightEffect(op, slots, layer, comp, context, deleted, installed) {
     } else values = op.params;
     for (i = 0; i < values.length; i += 1) {
       preflightEffectLink(values[i].value, comp, context, deleted);
+      exprCleared = false;
+      if (expressionModels && identity) {
+        exprKey = identity + "/effect:" + slot.token + "/" + values[i].param;
+        if (own(expressionModels, exprKey)) {
+          if (expressionModels[exprKey] === true)
+            fail("UNSUPPORTED", "Expression-driven effect parameters are not writable.");
+          exprCleared = true;
+        }
+      }
       // Native checks need the unchanged native effect; added effects are
       // checked by the core against the catalog captured in real AE.
       if (slot.nativeIndex > 0 && layer) {
         effect = effectParade(layer).property(slot.nativeIndex);
         property = findEffectParam(effect, values[i].param);
         if (!property) fail("PROPERTY_NOT_FOUND", "The effect has no such parameter.");
-        checkEffectValue(property, values[i].value, keyed);
+        checkEffectValue(property, values[i].value, keyed, exprCleared);
       }
     }
   }
@@ -11489,7 +11765,14 @@ function runRecolor(
               own(deletedMap, "$id:" + otherLayer.id)
             )
               continue;
-            if (otherLayer.locked) hasLocked = true;
+            var otherLocked =
+              lockedMap &&
+              defaultComp &&
+              uComp.id === defaultComp.id &&
+              own(lockedMap, "$id:" + otherLayer.id)
+                ? lockedMap["$id:" + otherLayer.id]
+                : otherLayer.locked;
+            if (otherLocked) hasLocked = true;
             if (
               explicitLayerSet !== null &&
               !own(explicitLayerSet, "$" + uComp.id + ":" + otherLayer.id)
@@ -12223,9 +12506,11 @@ function createdKindHasSource(kind) {
     kind === "placeItem"
   );
 }
-function preflightTimeRemap(layer, op, comp, createdKind, timed) {
-  var i,
-    available = layer ? !!timeRemapProperty(layer) : createdKindHasDuration(createdKind, timed);
+function preflightTimeRemap(layer, op, comp, createdKind, timed, hasReplacedSource) {
+  var i, available;
+  if (hasReplacedSource) available = timed;
+  else if (layer) available = !!timeRemapProperty(layer);
+  else available = createdKindHasDuration(createdKind, timed);
   if (!available)
     fail(
       "UNSUPPORTED",
@@ -12513,18 +12798,30 @@ function executeImportFile(
     item.parentFolder = folder;
   markCreated(item, taskId);
   if (op.as !== "footage") {
+    var newItems = [],
+      isTopLevelFolder;
     for (i = 1; i <= p.numItems; i += 1) {
       candidate = p.item(i);
       if (own(beforeImport, "$" + candidate.id)) continue;
       if (own(context.originalItems, "$" + candidate.id)) continue;
       if (folder && candidate.id === folder.id) continue;
+      newItems[newItems.length] = candidate;
+    }
+    for (i = 0; i < newItems.length; i += 1) {
+      candidate = newItems[i];
       context.originalItems["$" + candidate.id] = true;
       uniqueId(itemIds, candidate.id);
       if (candidate instanceof FolderItem) {
         uniqueId(folderIds, candidate.id);
-        if (layersFolderId === null) layersFolderId = candidate.id;
-        if (folder && (!candidate.parentFolder || candidate.parentFolder.id !== folder.id))
-          candidate.parentFolder = folder;
+        isTopLevelFolder =
+          !candidate.parentFolder ||
+          candidate.parentFolder.id === p.rootFolder.id ||
+          own(beforeImport, "$" + candidate.parentFolder.id);
+        if (isTopLevelFolder) {
+          if (layersFolderId === null) layersFolderId = candidate.id;
+          if (folder && (!candidate.parentFolder || candidate.parentFolder.id !== folder.id))
+            candidate.parentFolder = folder;
+        }
       }
       markCreated(candidate, taskId);
     }

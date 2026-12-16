@@ -882,6 +882,18 @@ function makeLayer(type) {
       write("replaceSource");
       layer.source = newSource;
       layer.fixtureType = newSource instanceof CompItem ? "precomp" : "footage";
+      layer.canSetTimeRemapEnabled =
+        newSource instanceof CompItem ||
+        (newSource instanceof FootageItem &&
+          newSource.hasVideo === true &&
+          !!newSource.mainSource &&
+          newSource.mainSource.isStill === false &&
+          newSource.duration > 0);
+      layer.canSetCollapseTransformation =
+        newSource instanceof CompItem ||
+        (newSource instanceof FootageItem &&
+          newSource.hasVideo === true &&
+          newSource.mainSource instanceof SolidSource);
     };
   }
   // Fixture-only type tag: the stub cannot ask AE's classes for a source kind.
@@ -1128,8 +1140,33 @@ app.project.importFile = function (options) {
     auxFolder.id = nextItemId++;
     auxFolder.name = impComp.name + " Layers";
     auxFolder.comment = "";
-    auxFolder.parentFolder = rootFolder;
+    var auxFolderParent = rootFolder;
+    Object.defineProperty(auxFolder, "parentFolder", {
+      get: function () {
+        return auxFolderParent;
+      },
+      set: function (value) {
+        auxFolderParent = value;
+        if (known.reorderOnReparent) {
+          var idx = nativeItems.indexOf(auxFolder);
+          if (idx >= 0) {
+            nativeItems.splice(idx, 1);
+            nativeItems.push(auxFolder);
+          }
+        }
+      }
+    });
     nativeItems.push(auxFolder);
+    var itemParent = auxFolder;
+    if (known.nestedFolder) {
+      var subFolder = new FolderItem();
+      subFolder.id = nextItemId++;
+      subFolder.name = known.nestedFolder;
+      subFolder.comment = "";
+      subFolder.parentFolder = auxFolder;
+      nativeItems.push(subFolder);
+      itemParent = subFolder;
+    }
     var auxItem = new FootageItem();
     auxItem.id = nextItemId++;
     auxItem.name = "Layer 1";
@@ -1141,7 +1178,7 @@ app.project.importFile = function (options) {
     auxItem.frameDuration = 0;
     auxItem.duration = 0;
     auxItem.comment = "";
-    auxItem.parentFolder = auxFolder;
+    auxItem.parentFolder = itemParent;
     auxItem.mainSource = new FileSource();
     auxItem.mainSource.file = options.file;
     auxItem.mainSource.isStill = true;
