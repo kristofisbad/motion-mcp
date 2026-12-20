@@ -45,7 +45,7 @@ export const OWNER_ACTION_BUNDLES: readonly OwnerActionBundle[] = [
   {
     id: "autocarousel",
     repo: "autocarousel",
-    commit: "59236f7a2eaf042eacc4e68a14ab3e51082dfbaa",
+    commit: "1306e9d8c42edb022c0cd7f7cb0ce8f91e95d99c",
     files: [
       "AutoCarousel-CEP/js/carouselMath.js",
       "AutoCarousel-CEP/js/carouselSchema.js",
@@ -67,13 +67,13 @@ export const OWNER_ACTION_BUNDLES: readonly OwnerActionBundle[] = [
   {
     id: "cascade",
     repo: "cascade",
-    commit: "afaef47f6696c31c2a078ee84653ccfc498c129e",
+    commit: "010de35bb6c6b5c650f80da009cb0341b5e6a7ad",
     files: ["Cascade.jsx"]
   },
   {
     id: "proxrig",
     repo: "proxrig",
-    commit: "a87383731f7f697d063b7f0fa4b72c4cee2385fe",
+    commit: "fa4ca2d8678031f7ff478a2b8a23bd8626546a3e",
     files: ["ProxRig.jsx"]
   }
 ];
@@ -84,7 +84,7 @@ export const OWNER_ACTIONS: readonly OwnerAction[] = [
     version: 1,
     source: {
       repo: "autocarousel",
-      commit: "59236f7a2eaf042eacc4e68a14ab3e51082dfbaa",
+      commit: "1306e9d8c42edb022c0cd7f7cb0ce8f91e95d99c",
       files: [
         "AutoCarousel-CEP/js/carouselMath.js",
         "AutoCarousel-CEP/js/carouselSchema.js",
@@ -227,7 +227,7 @@ export const OWNER_ACTIONS: readonly OwnerAction[] = [
     version: 1,
     source: {
       repo: "cascade",
-      commit: "afaef47f6696c31c2a078ee84653ccfc498c129e",
+      commit: "010de35bb6c6b5c650f80da009cb0341b5e6a7ad",
       files: ["Cascade.jsx"]
     },
     description:
@@ -266,7 +266,7 @@ export const OWNER_ACTIONS: readonly OwnerAction[] = [
     version: 1,
     source: {
       repo: "proxrig",
-      commit: "a87383731f7f697d063b7f0fa4b72c4cee2385fe",
+      commit: "fa4ca2d8678031f7ff478a2b8a23bd8626546a3e",
       files: ["ProxRig.jsx"]
     },
     description:

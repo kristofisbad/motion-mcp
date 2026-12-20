@@ -80,12 +80,19 @@
         return error;
     }
 
+    // AE rejects a nested beginUndoGroup ("Undo group mismatch"). One depth
+    // counter on $.global is shared by every script in this engine, so only the
+    // outermost begin/end pair reaches AE, even when another tool (or a Motion
+    // MCP batch) already holds a group. Idea from meszmate/rebound (MIT).
     function withUndoGroup(name, callback) {
-        app.beginUndoGroup(name);
+        var depth = $.global.__aeUndoDepth || 0;
+        if (depth === 0) app.beginUndoGroup(name);
+        $.global.__aeUndoDepth = depth + 1;
         try {
             return callback();
         } finally {
-            app.endUndoGroup();
+            $.global.__aeUndoDepth = depth;
+            if (depth === 0) app.endUndoGroup();
         }
     }
 

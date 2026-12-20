@@ -53,6 +53,8 @@ import {
   AE_NOT_CONNECTED_HINT,
   MISMATCH_HINT,
   MotionAgentError,
+  scanAeDialogs,
+  type AeDialog,
   expressionsEnabled,
   resolvedPlanProblem,
   applyPlan,
@@ -786,6 +788,28 @@ export interface ServerOptions {
   readFile?: (path: string) => Uint8Array;
   /** Shared serialization gate across multiple servers (e.g. HTTP sessions). */
   toolGate?: ToolGate;
+  /** Lists modal dialogs AE is showing (tests replace it). */
+  scanDialogs?: () => Promise<AeDialog[]>;
+}
+// No host call runs while AE shows a modal dialog, so a timeout or a busy AE
+// may be a dialog the owner has to answer. Name it instead of guessing.
+async function explainDialog(
+  error: AgentError,
+  scan: () => Promise<AeDialog[]>
+): Promise<AgentError> {
+  if (error.code !== "TIMEOUT" && error.code !== "AE_BUSY") return error;
+  const dialogs = await scan();
+  if (dialogs.length === 0) return error;
+  const said = dialogs.map((dialog) => JSON.stringify(dialog.text)).join("; ");
+  return {
+    ...error,
+    aeDetail: ("AE dialog open: " + said).slice(0, 1024),
+    hint:
+      "After Effects is showing a dialog (" +
+      said +
+      "). No host call can run until the owner closes it in AE; ask them to, then inspect before retrying. " +
+      error.hint
+  };
 }
 // ae_status answers a lost connection with what to do, not just an error code.
 const RECOVERY: Partial<Record<AgentError["code"], string[]>> = {
@@ -2122,7 +2146,8 @@ export function createAeMcpServer(host: PlanHost, options: ServerOptions = {}): 
       throw new McpError(ErrorCode.InvalidParams, "Unknown tool: " + name);
     } catch (error) {
       if (error instanceof McpError) throw error;
-      if (error instanceof MotionAgentError) return refusal(error.detail);
+      if (error instanceof MotionAgentError)
+        return refusal(await explainDialog(error.detail, options.scanDialogs ?? scanAeDialogs));
       return refusal(
         agentError("HOST_EXCEPTION", "Unexpected server failure; inspect AE before retrying.")
       );

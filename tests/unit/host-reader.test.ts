@@ -157,6 +157,25 @@ for (const [setup, method, params, expected] of [
     runInContext(setup, context);
     assert.equal(call(method, params).error?.code, expected);
   });
+test("a refusal names the host functions that refused it; a native error names its line and file", () => {
+  const { call, context } = fixture();
+  runInContext(
+    '$.stack = \'[host.jsx]\\nexecute("{}")\\ninspectComp([object Object])\\nfail("X", "Y")\\n\';',
+    context
+  );
+  runInContext("app.fonts = null", context);
+  runInContext("comp.numLayers = 1001", context);
+  const refused = call("inspectComp", {});
+  assert.equal(refused.error?.code, "LIMIT_EXCEEDED");
+  assert.equal(refused.error?.aeDetail, "Refused in execute > inspectComp");
+  runInContext(
+    'app.project.item = function () { var e = new Error("Native failure"); e.line = 41; e.fileName = "C:\\\\AE\\\\host.jsx"; throw e; }',
+    context
+  );
+  const native = call("inspectComp", { compId: 12 });
+  assert.equal(native.error?.code, "HOST_EXCEPTION");
+  assert.equal(native.error?.aeDetail, "Host line 41 in host.jsx");
+});
 test("AE exceptions are read through description, never unsafe string coercion", () => {
   const { call, context } = fixture();
   runInContext(

@@ -8,6 +8,39 @@ here or its licence is not MIT, ISC, BSD-2-Clause, BSD-3-Clause, Apache-2.0, 0BS
 Licence texts are copied verbatim from each package's `LICENSE*` file in
 `node_modules`.
 
+Source code adapted from other projects (kept above the package list, which
+the notices test parses from its first `## ` heading):
+
+### kumoproductions/mcp-aftereffects (MIT)
+
+`packages/core/src/ae-dialogs.ts` adapts the Windows modal-dialog scan from
+`src/transport/dialogs.ts` at commit b7a8afc9483e54384ba9cf10c2c6f32f64968ab3
+(https://github.com/kumoproductions/mcp-aftereffects).
+
+```text
+MIT License
+
+Copyright (c) 2026 kumo.productions, Inc.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
 ## @anthropic-ai/sdk 1.18.0 (Apache-2.0)
 
                                  Apache License

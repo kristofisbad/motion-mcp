@@ -11,6 +11,22 @@ var AC_INSTANCE_COUNTER = 0;
 var AC_MIN_CARDS = 4;
 var AC_BAKE_POSITION_TOLERANCE = 0.5;
 var AC_BAKE_VALUE_TOLERANCE = 0.1;
+// AE rejects a nested beginUndoGroup ("Undo group mismatch"). One depth
+// counter on $.global is shared by every script in this engine, so only the
+// outermost begin/end pair reaches AE, even when a Motion MCP batch already
+// holds a group. Idea from meszmate/rebound (MIT).
+function acUndoBegin(name) {
+    var depth = $.global.__aeUndoDepth || 0;
+    if (depth === 0) app.beginUndoGroup(name);
+    $.global.__aeUndoDepth = depth + 1;
+}
+
+function acUndoEnd() {
+    var depth = ($.global.__aeUndoDepth || 1) - 1;
+    $.global.__aeUndoDepth = depth;
+    if (depth === 0) app.endUndoGroup();
+}
+
 function acTrim(value) {
     return String(value === undefined || value === null ? "" : value).replace(/^\s+|\s+$/g, "");
 }
@@ -811,7 +827,7 @@ function acCreateCarousel(options) {
     var cards = acSelectedCards(comp, mode);
     var selection = acCaptureSelection(comp);
     var result;
-    app.beginUndoGroup("AutoCarousel Create");
+    acUndoBegin("AutoCarousel Create");
     try {
         result = acCreateCarouselCore(comp, cards, opts);
         acSelectOnly(comp, result.controller);
@@ -821,7 +837,7 @@ function acCreateCarousel(options) {
         if (!acSameSelection(acCaptureSelection(comp), selection)) acRestoreSelection(comp, selection);
         throw error;
     } finally {
-        app.endUndoGroup();
+        acUndoEnd();
     }
     return {id: result.id, name: result.name, mode: result.mode, shape: result.shape, cards: result.cards};
 }
@@ -845,11 +861,11 @@ function acReorderCards(instanceId, layerIds) {
         if (!card) throw new Error("The card list changed. Choose the carousel again.");
         ordered.push(card);
     }
-    app.beginUndoGroup("AutoCarousel Reorder Cards");
+    acUndoBegin("AutoCarousel Reorder Cards");
     try {
         acRewriteCards(info, ordered);
     } finally {
-        app.endUndoGroup();
+        acUndoEnd();
     }
     return {cards: ordered.length};
 }
@@ -862,13 +878,13 @@ function acReleaseCard(instanceId, layerId) {
     if (info.cards.length - 1 < AC_MIN_CARDS) throw new Error("A carousel needs at least four cards.");
     var rest = [];
     for (var i = 0; i < info.cards.length; i++) if (info.cards[i] !== card) rest.push(info.cards[i]);
-    app.beginUndoGroup("AutoCarousel Release Card");
+    acUndoBegin("AutoCarousel Release Card");
     try {
         acClearOwnedExpressions(card, info.mode, instanceId);
         acRestoreCardMetadata(card, instanceId, info.mode === "3D");
         acRewriteCards(info, rest);
     } finally {
-        app.endUndoGroup();
+        acUndoEnd();
     }
     return {name: card.name, cards: rest.length};
 }
@@ -883,7 +899,7 @@ function acAddSelectedCards(instanceId) {
     acValidateCardsForExpressions(fresh, info.mode);
     var all = info.cards.concat(fresh);
     var selection = acCaptureSelection(comp);
-    app.beginUndoGroup("AutoCarousel Add Cards");
+    acUndoBegin("AutoCarousel Add Cards");
     try {
         for (var j = 0; j < fresh.length; j++) {
             acStoreCardMetadata(fresh[j], instanceId, info.mode, info.shape, info.cards.length + j, acNewCardSeed(), fresh[j].threeDLayer);
@@ -900,7 +916,7 @@ function acAddSelectedCards(instanceId) {
         throw error;
     } finally {
         acRestoreSelection(comp, selection);
-        app.endUndoGroup();
+        acUndoEnd();
     }
     return {added: fresh.length, cards: all.length};
 }
@@ -1062,7 +1078,7 @@ function acBakeCarouselInstance(instanceId, kind) {
         }
     }
     if (times.length * plans.length > AC_BAKE_MAX_SAMPLES) throw new Error("Baking would sample " + (times.length * plans.length) + " values (" + times.length + " frames x " + plans.length + " properties across " + info.cards.length + " cards); the limit is " + AC_BAKE_MAX_SAMPLES + ". Shorten the work area or bake in parts.");
-    app.beginUndoGroup(kind === "frame" ? "AutoCarousel Bake Frame" : "AutoCarousel Bake Work Area");
+    acUndoBegin(kind === "frame" ? "AutoCarousel Bake Frame" : "AutoCarousel Bake Work Area");
     // Plans before "written" hold their baked keys and only the remaining
     // (ProxRig) blocks; a failure restores the failed plan and every later
     // one (keys snapshotted before they are touched), so no property gets
@@ -1120,7 +1136,7 @@ function acBakeCarouselInstance(instanceId, kind) {
         }
         throw error;
     } finally {
-        app.endUndoGroup();
+        acUndoEnd();
     }
     return {cards: info.cards.length, properties: plans.length, kind: kind};
 }
@@ -1179,7 +1195,7 @@ function acRemoveCarouselInstance(instanceId) {
         for (var p = 0; p < props.length; p++) if (acIsOwnedExpression(props[p].expression, id)) { strays.push(tagged[t]); break; }
     }
     if (!controllers.length && !cards.length && !strays.length) throw new Error("The carousel no longer exists in this composition.");
-    app.beginUndoGroup("AutoCarousel Remove");
+    acUndoBegin("AutoCarousel Remove");
     try {
         for (var c = 0; c < cards.length; c++) {
             var mode = acReadMetadata(cards[c].comment).data.mode;
@@ -1189,7 +1205,7 @@ function acRemoveCarouselInstance(instanceId) {
         for (var s = 0; s < strays.length; s++) acClearOwnedExpressions(strays[s], strays[s].threeDLayer ? "3D" : "2D", id);
         for (var k = 0; k < controllers.length; k++) acRemoveOrDetachController(controllers[k], id);
     } finally {
-        app.endUndoGroup();
+        acUndoEnd();
     }
     return {cards: cards.length};
 }

@@ -118,12 +118,19 @@
         return String(error);
     }
 
+    // AE rejects a nested beginUndoGroup ("Undo group mismatch"). One depth
+    // counter on $.global is shared by every script in this engine, so only the
+    // outermost begin/end pair reaches AE, even when another tool (or a Motion
+    // MCP batch) already holds a group. Idea from meszmate/rebound (MIT).
     function withUndoGroup(name, callback) {
-        app.beginUndoGroup(name);
+        var depth = $.global.__aeUndoDepth || 0;
+        if (depth === 0) app.beginUndoGroup(name);
+        $.global.__aeUndoDepth = depth + 1;
         try {
             return callback();
         } finally {
-            app.endUndoGroup();
+            $.global.__aeUndoDepth = depth;
+            if (depth === 0) app.endUndoGroup();
         }
     }
 
@@ -538,10 +545,12 @@
         return candidate;
     }
 
-    function selectionRigIds(layers) {
+    // `lookup` defaults to layerRigId; the panel passes a cached reader.
+    function selectionRigIds(layers, lookup) {
+        var read = lookup || layerRigId;
         var ids = [];
         for (var i = 0; i < layers.length; i++) {
-            var id = layerRigId(layers[i]);
+            var id = read(layers[i]);
             if (id && arrayIndexOf(ids, id) === -1) ids.push(id);
         }
         return ids;
@@ -591,8 +600,8 @@
     }
 
     // mode: "rig" (one v10 reaction), "old", "mixed", or "new".
-    function selectionContext(comp, layers) {
-        var ids = selectionRigIds(layers);
+    function selectionContext(comp, layers, lookup) {
+        var ids = selectionRigIds(layers, lookup);
         var old = false;
         for (var i = 0; i < layers.length; i++) {
             if (layerHasOldReaction(layers[i])) old = true;
@@ -2555,6 +2564,9 @@
         var posePending = false;
         var storedCompId = "";
         var contextSignature = "";
+        // Rig ids for the current selection; see rigIdSignature().
+        var rigIdCache = {};
+        var rigIdCacheSignature = "";
 
         var labelAtMousedown = null;
 
@@ -2638,13 +2650,45 @@
             return result;
         }
 
+        // layerRigId walks every property of a layer whose comment carries no
+        // rig metadata, and the capture-phase mousedown refresh asked for it
+        // twice per selected layer on every click. Keep the answers per
+        // layer.id. The cache resets when the selection signature (comp id
+        // plus each selected layer's id and comment) changes, or when an
+        // action forces a refresh, so no rig id outlives a ProxRig mutation.
+        function rigIdSignature(comp, layers) {
+            var key = String(comp.id) + ":";
+            for (var i = 0; i < layers.length; i++) {
+                key += layers[i].id + "|" + String(layers[i].comment || "") + ";";
+            }
+            return key;
+        }
+
+        // `force` drops the cache even when the signature matches.
+        function primeRigIdCache(comp, layers, force) {
+            var key = rigIdSignature(comp, layers);
+            if (force || key !== rigIdCacheSignature) {
+                rigIdCache = {};
+                rigIdCacheSignature = key;
+            }
+        }
+
+        function cachedLayerRigId(layer) {
+            var key = "";
+            try { key = String(layer.id); } catch (error) {}
+            if (key !== "" && rigIdCache.hasOwnProperty(key)) return rigIdCache[key];
+            var id = layerRigId(layer);
+            if (key !== "") rigIdCache[key] = id;
+            return id;
+        }
+
         // Cheap signature of what the panel shows, so a refresh that changes
         // nothing does not re-sync the checkboxes over the user's click.
         function contextKey(comp, layers) {
             var pose = validStoredPose(comp);
             var key = String(comp.id) + ":p=" + (pose ? pose.index + "," + pose.name : "0") + ":";
-            for (var i = 0; i < layers.length; i++) key += layers[i].index + "," + layerRigId(layers[i]) + ";";
-            var ids = selectionRigIds(layers);
+            for (var i = 0; i < layers.length; i++) key += layers[i].index + "," + cachedLayerRigId(layers[i]) + ";";
+            var ids = selectionRigIds(layers, cachedLayerRigId);
             if (ids.length === 1) {
                 var controller = findController(comp, ids[0]);
                 key += controller ? "guide:" + controller.index + ":" + effectParade(controller).numProperties : "guide:none";
@@ -2673,7 +2717,7 @@
         function rigAdditions(layers, drivers) {
             var result = [];
             for (var i = 0; i < layers.length; i++) {
-                if (!layerRigId(layers[i]) && !layerInArray(drivers, layers[i])) result.push(layers[i]);
+                if (!cachedLayerRigId(layers[i]) && !layerInArray(drivers, layers[i])) result.push(layers[i]);
             }
             return result;
         }
@@ -2762,10 +2806,11 @@
                 storedCompId = compId;
             }
             var layers = selectedLayersCopy(comp);
+            primeRigIdCache(comp, layers, force);
             var signature = contextKey(comp, layers);
             if (!force && signature === contextSignature) return;
             contextSignature = signature;
-            var context = selectionContext(comp, layers);
+            var context = selectionContext(comp, layers, cachedLayerRigId);
             if (context.mode === "rig") {
                 showRig(comp, context.id, layers);
             } else if (context.mode === "old") {
@@ -2782,12 +2827,16 @@
         }
 
         // Runs a button action: refresh first, report the result, and never
-        // let an error escape into ScriptUI.
+        // let an error escape into ScriptUI. It classifies the selection from
+        // fresh reads (forced cache reset) and ends in refreshContext(true),
+        // so a mutation never leaves a stale rig id behind.
         function runAction(action) {
             try {
                 var comp = activeComp();
                 if (!comp) throw refuse("Open a comp.");
-                var outcome = action(comp, selectionContext(comp, selectedLayersCopy(comp)));
+                var layers = selectedLayersCopy(comp);
+                primeRigIdCache(comp, layers, true);
+                var outcome = action(comp, selectionContext(comp, layers, cachedLayerRigId));
                 refreshContext(true);
                 if (outcome) setStatus(outcome[0], outcome[1]);
             } catch (error) {

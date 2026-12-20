@@ -61,11 +61,11 @@ function acOrderCarousel(instanceId) {
     var info = acResolveInstance(comp, instanceId);
     if (info.mode !== "2D") throw new Error("Order is available only for 2D carousels.");
     var count;
-    app.beginUndoGroup("AutoCarousel Order");
+    acUndoBegin("AutoCarousel Order");
     try {
         count = acStackCards(info, comp.time);
     } finally {
-        app.endUndoGroup();
+        acUndoEnd();
     }
     return {cards: count};
 }

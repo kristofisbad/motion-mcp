@@ -9,8 +9,37 @@
   function own(object, key) {
     return Object.prototype.hasOwnProperty.call(object, key);
   }
+  // A refusal is a plain object, so it has no Error.line. hostStack names the
+  // host functions that led to it, which tells an agent where it was refused.
   function fail(code, message) {
-    throw { agentCode: code, description: message };
+    throw { agentCode: code, description: message, hostStack: hostStack() };
+  }
+  function hostStack() {
+    var lines,
+      names = [],
+      i,
+      name;
+    if (typeof $ === "undefined" || typeof $.stack !== "string") return "";
+    lines = $.stack.split("\n");
+    for (i = 0; i < lines.length; i += 1) {
+      name = lines[i].replace(/\(.*$/, "").replace(/^\s+|\s+$/g, "");
+      if (name && name !== "fail" && name !== "hostStack" && name.charAt(0) !== "[")
+        names[names.length] = name;
+    }
+    return names.join(" > ").substr(0, 512);
+  }
+  // AE rejects a nested beginUndoGroup ("Undo group mismatch"). The owner
+  // tools (Cascade, ProxRig, AutoCarousel) share this depth on $.global, so
+  // only the outermost begin/end pair reaches AE. Idea from meszmate/rebound (MIT).
+  function undoBegin(name) {
+    var depth = $.global.__aeUndoDepth || 0;
+    if (depth === 0) app.beginUndoGroup(name);
+    $.global.__aeUndoDepth = depth + 1;
+  }
+  function undoEnd() {
+    var depth = ($.global.__aeUndoDepth || 1) - 1;
+    $.global.__aeUndoDepth = depth;
+    if (depth === 0) app.endUndoGroup();
   }
   function byteLength(text) {
     var length = 0,
@@ -1995,7 +2024,7 @@
     for (i = 0; i < p.selection.length; i += 1) selected[selected.length] = p.selection[i].id;
     for (i = 1; i <= p.numItems; i += 1)
       if (isPreviewComp(p.item(i))) stale[stale.length] = p.item(i);
-    app.beginUndoGroup("Motion MCP: preview");
+    undoBegin("Motion MCP: preview");
     try {
       try {
         for (i = 0; i < stale.length; i += 1) stale[i].remove();
@@ -2025,7 +2054,7 @@
         throw error;
       }
     } finally {
-      app.endUndoGroup();
+      undoEnd();
     }
   }
   function removePreview(params) {
@@ -2033,12 +2062,12 @@
       p = project(),
       ids = previewSelection;
     if (!isPreviewComp(comp)) fail("INVALID_VALUE", "That comp is not a preview copy.");
-    app.beginUndoGroup("Motion MCP: remove preview");
+    undoBegin("Motion MCP: remove preview");
     try {
       comp.remove();
       restoreProjectSelection(p, ids);
     } finally {
-      app.endUndoGroup();
+      undoEnd();
     }
     previewSelection = [];
     return { removed: true };
@@ -2448,7 +2477,11 @@
       if (error && integer(error.operationIndex, 0))
         result.error.operationIndex = error.operationIndex;
       if (error && typeof error.line === "number")
-        result.error.aeDetail = "Host line " + error.line;
+        result.error.aeDetail =
+          "Host line " +
+          error.line +
+          (error.fileName ? " in " + String(error.fileName).replace(/^.*[\\\/]/, "") : "");
+      else if (error && error.hostStack) result.error.aeDetail = "Refused in " + error.hostStack;
     }
     result.durationMs = new Date().getTime() - start;
     encoded = stringify(result);

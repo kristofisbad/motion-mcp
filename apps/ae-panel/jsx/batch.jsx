@@ -13031,7 +13031,7 @@ function applyBatch(batch, result) {
   }
   comp = context.comp;
   try {
-    app.beginUndoGroup("Motion MCP: " + batch.summary.substr(0, 80));
+    undoBegin("Motion MCP: " + batch.summary.substr(0, 80));
     opened = true;
     revisionAtStart = project().revision;
     for (i = 0; i < batch.operations.length; i += 1) {
@@ -13513,7 +13513,7 @@ function applyBatch(batch, result) {
         if (!caught) caught = selectionError;
       } finally {
         try {
-          app.endUndoGroup();
+          undoEnd();
         } catch (undoError) {
           if (!caught) caught = undoError;
         }
