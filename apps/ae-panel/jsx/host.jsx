@@ -2106,7 +2106,10 @@
       source,
       doc,
       animated,
-      depth;
+      depth,
+      moving,
+      rectEvery,
+      rectAge;
     if (params.toFrame * comp.frameDuration >= comp.duration - 0.0000001)
       fail("INVALID_VALUE", "Motion sample frames must be inside the comp duration.");
     for (i = 0; i < params.layerIds.length; i += 1) {
@@ -2123,6 +2126,7 @@
       holdFrames = [];
       seen = {};
       expression = false;
+      moving = false;
       chain = layer;
       depth = 0;
       while (chain && depth <= contract.limits.inspectLayers) {
@@ -2132,8 +2136,9 @@
             name = MOTION_TRANSFORM_PROPS[j];
             property = group.property(name);
             if (!property) continue;
+            keys = property.numKeys;
+            if (keys > 0 && name !== "ADBE Opacity") moving = true;
             if (typeof KeyframeInterpolationType !== "undefined") {
-              keys = property.numKeys;
               for (k = 2; k <= keys; k += 1) {
                 try {
                   if (property.keyOutInterpolationType(k - 1) === KeyframeInterpolationType.HOLD) {
@@ -2186,6 +2191,19 @@
           } catch (textError) {}
         }
       }
+      // Measuring is slow, so only what can change is measured again. The box of
+      // a shape only decides whether it is on screen: every tenth sample will do.
+      rectEvery = 0;
+      if (layer instanceof ShapeLayer) rectEvery = 10;
+      else if (layer instanceof TextLayer) {
+        rectEvery = 1;
+        source = layer.property("ADBE Text Properties");
+        source = source ? source.property("ADBE Text Animators") : null;
+        if (text && !text.animated && source && source.numProperties === 0) rectEvery = 0;
+      }
+      matrix = null;
+      rect = null;
+      rectAge = 0;
       samples = [];
       inStart = Math.min(layer.inPoint, layer.outPoint);
       inEnd = Math.max(layer.inPoint, layer.outPoint);
@@ -2199,14 +2217,18 @@
         time = frame * comp.frameDuration;
         sample = null;
         if (time >= inStart && time < inEnd) {
-          matrix = layerMatrix(layer, time, 0);
+          if (!matrix || moving || expression) matrix = layerMatrix(layer, time, 0);
           if (matrix) {
             group = layer.property("ADBE Transform Group");
             anchor = group ? evaluated(group, "ADBE Anchor Point", time) : null;
             opacity = group ? evaluated(group, "ADBE Opacity", time) : null;
             if (anchor && anchor.length >= 2 && typeof opacity === "number") {
               det = matrix[0] * matrix[3] - matrix[1] * matrix[2];
-              rect = layerRect(layer, time);
+              if (!rect || (rectEvery > 0 && rectAge >= rectEvery)) {
+                rect = layerRect(layer, time);
+                rectAge = 0;
+              }
+              rectAge += 1;
               box = rect ? cornerBox(matrix, rect) : null;
               sample = [
                 round3(matrix[0] * anchor[0] + matrix[2] * anchor[1] + matrix[4]),
