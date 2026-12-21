@@ -17,8 +17,9 @@ import {
   userPaths
 } from "@motion-mcp/core";
 import type { KeyConfig } from "../../../../scripts/api-providers.mjs";
-import { createAeMcpServer } from "../../../mcp-server/src/server";
+import { createAeMcpServer, type ApproveProvider } from "../../../mcp-server/src/server";
 import { ownBridgeToken, readPairing } from "../bridge/embedded";
+import { panelApproval } from "./approval";
 import { createAnthropicApi } from "./api-anthropic";
 import { createOpenAiApi } from "./api-openai";
 import { readUserInstructions } from "./instructions";
@@ -46,6 +47,17 @@ export type ResolveComp = (
 ) => CompChoiceMatch | null | Promise<CompChoiceMatch | null>;
 
 export const ASK_COMP_SETTINGS_TOOL = "ask_comp_settings";
+/** How long a plan or scene call may wait for the owner's Apply (2 h). */
+export const APPROVAL_CALL_TIMEOUT_MS = 2 * 60 * 60 * 1000;
+/**
+ * The SDK client's default 60 s request timeout would fail a call that waits
+ * for the owner's Apply; the two applying tools may wait up to 2 h.
+ */
+export function callToolOptions(name: string): { timeout: number } | undefined {
+  return name === "ae_apply_plan" || name === "ae_build_scene"
+    ? { timeout: APPROVAL_CALL_TIMEOUT_MS }
+    : undefined;
+}
 export const ASK_COMP_SETTINGS_REPLY =
   "The panel is showing size, frame rate and length choices. End your turn now without asking again in text; the user's answer arrives as the next message.";
 export const ASK_COMP_SETTINGS_DEF = {
@@ -79,6 +91,8 @@ export interface ApiAgentOptions {
   expressions?: boolean;
   // Optional panel-side comp lookup for ask_comp_settings ("Same as ...").
   resolveComp?: ResolveComp | undefined;
+  // "Ask before applying" (option 2B): only the panel can show the question.
+  approve?: ApproveProvider;
   emit: (line: Record<string, unknown>) => void;
   onError?: (message: string) => void;
   // Test hooks (fakes only).
@@ -114,13 +128,15 @@ export function parseUserLine(line: string): string {
 async function createDefaultHost(
   tokenSupplier: () => string,
   auditDir: string,
-  auditId: string
+  auditId: string,
+  approve: ApproveProvider | undefined
 ): Promise<{ host: ToolHost; close: () => Promise<void> }> {
   const bridge = new AeBridgeClient({ token: tokenSupplier });
   const audit = createAuditLog(auditDir, auditId);
   const server = createAeMcpServer(bridge, {
     audit: audit.write,
-    panelBuild: () => bridge.panelBuild
+    panelBuild: () => bridge.panelBuild,
+    ...(approve === undefined ? {} : { approve })
   });
   const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
   await server.connect(serverSide);
@@ -135,7 +151,11 @@ async function createDefaultHost(
     })),
     instructions: mcp.getInstructions() ?? "",
     async call(name, input) {
-      const reply = await mcp.callTool({ name, arguments: input });
+      const reply = await mcp.callTool(
+        { name, arguments: input },
+        undefined,
+        callToolOptions(name)
+      );
       return {
         content: Array.isArray(reply.content) ? (reply.content as unknown[]) : [],
         isError: reply.isError === true
@@ -241,7 +261,12 @@ export function startApiAgent(options: ApiAgentOptions): ApiAgentHandle {
       const auditId = options.resume ?? randomUUID();
       const created = options.createHost
         ? await options.createHost(options.auditDir, auditId)
-        : await createDefaultHost(options.tokenSupplier, options.auditDir, auditId);
+        : await createDefaultHost(
+            options.tokenSupplier,
+            options.auditDir,
+            auditId,
+            options.approve
+          );
       closeHost = created.close;
 
       if (controller.signal.aborted) {
@@ -393,6 +418,7 @@ export function inPanelSpawn(options: InPanelSpawnOptions): ChildProcessWithoutN
     effort: options.effort,
     resume: options.resume,
     userInstructions: options.userInstructions ?? readUserInstructions(paths.instructionsFile),
-    resolveComp: options.resolveComp
+    resolveComp: options.resolveComp,
+    approve: panelApproval
   }) as unknown as ChildProcessWithoutNullStreams;
 }

@@ -8,6 +8,7 @@ import { homedir } from "node:os";
 import { posix, win32 } from "node:path";
 import { MCP_HTTP_PORT } from "@motion-mcp/contracts";
 import { userDataDir, userPaths } from "@motion-mcp/core";
+import { PANEL_CHAT_HEADER, PANEL_CHAT_HEADER_VALUE } from "./approval";
 
 export const CLAUDE_MD_EXCLUDES = [
   "**/CLAUDE.md",
@@ -163,7 +164,10 @@ export function buildNativeMcpConfig(token: string, port: number = MCP_HTTP_PORT
           type: "http",
           url: `http://127.0.0.1:${port}/mcp`,
           headers: {
-            Authorization: `Bearer ${token}`
+            Authorization: `Bearer ${token}`,
+            // Marks this as the panel's own chat, the only session that may
+            // ask the owner before applying (option 2B).
+            [PANEL_CHAT_HEADER]: PANEL_CHAT_HEADER_VALUE
           }
         }
       }

@@ -94,6 +94,10 @@ const IDS = [
   "headline",
   "thread",
   "composer",
+  "approval",
+  "approval-text",
+  "approval-skip",
+  "approval-apply",
   "popup",
   "chat-note",
   "attachments",
@@ -111,6 +115,7 @@ function setup() {
   elements.stop!.hidden = true;
   elements.thread!.hidden = true;
   elements.popup!.hidden = true;
+  elements.approval!.hidden = true;
   elements["settings-key"]!.hidden = true;
   const body = new Node("body");
   const unload: (() => void)[] = [];
@@ -151,7 +156,14 @@ function fakeRunner(subscription = true, models?: ModelList | (() => Promise<Mod
     cancelled: 0,
     disposed: 0,
     busy: false,
-    emit: (_event: AgentEvent) => {}
+    emit: (_event: AgentEvent) => {},
+    // "Ask before applying" (option 2B): the switch and the approval queue.
+    ask: {
+      on: false,
+      saved: [] as boolean[],
+      listener: null as ((pending: unknown) => void) | null,
+      answered: [] as [string, boolean][]
+    }
   };
   const module = {
     readAgentConfig: () => {
@@ -170,6 +182,20 @@ function fakeRunner(subscription = true, models?: ModelList | (() => Promise<Mod
       };
     },
     hasSubscriptionBackend: (cfg: { claude?: string }) => typeof cfg.claude === "string",
+    readAskBeforeApplying: () => state.ask.on,
+    saveAskBeforeApplying: (on: boolean) => {
+      state.ask.on = on;
+      state.ask.saved.push(on);
+      return on;
+    },
+    onApproval: (listener: (pending: unknown) => void) => {
+      state.ask.listener = listener;
+      listener(null);
+    },
+    answerApproval: (id: string, apply: boolean) => {
+      state.ask.answered.push([id, apply]);
+      state.ask.listener?.(null);
+    },
     listModels: () => {
       state.listModelsCalls++;
       return typeof models === "function" ? models() : Promise.resolve(models ?? DEFAULT_LIST);
@@ -504,14 +530,15 @@ test("the settings pill shows Model · Level and its menu switches model and lev
   const popup = elements.popup!;
   assert.equal(popup.hidden, false);
   assert.equal(elements["settings-button"]!.getAttribute("aria-expanded"), "true");
-  // Six drill-in rows: Backend, Model, Thinking, Instructions, Skills, Expressions.
+  // Six drill-in rows: Backend, Model, Thinking, Instructions, Skills,
+  // Expressions, then the Ask before applying switch row (option 2B).
   assert.deepEqual(
     popup.children.map((item) => item.className),
-    ["item drill", "item drill", "item drill", "item drill", "item drill", "item drill"]
+    ["item drill", "item drill", "item drill", "item drill", "item drill", "item drill", "item ask"]
   );
   assert.deepEqual(
     popup.children.map((item) => item.children[0]!.textContent),
-    ["Backend", "Model", "Thinking", "Instructions", "Skills", "Expressions"]
+    ["Backend", "Model", "Thinking", "Instructions", "Skills", "Expressions", "Ask before applying"]
   );
   // Open Model page -> back row + four Claude models.
   popup.children[1]!.click();
@@ -1345,10 +1372,10 @@ test("slash commands filter, navigate with keyboard, open pages/levels, and send
     return prevented;
   };
 
-  // "/" shows all 11 commands, first highlighted.
+  // "/" shows all 12 commands (with /ask, option 2B), first highlighted.
   fireInput("/");
   assert.equal(popup.hidden, false);
-  assert.equal(popup.children.length, 11);
+  assert.equal(popup.children.length, 12);
   assert.equal(popup.children[0]!.className, "item cmd on");
 
   // "/th" filters to /thinking; Enter opens Thinking page.
@@ -2595,4 +2622,180 @@ test("stop deduplicates lines, turn-end error is capped, async attachments drop 
   await tick();
   assert.equal(elements["chat-note"]!.hidden, false);
   assert.match(elements["chat-note"]!.textContent, /Could not read the image/);
+});
+
+test("the Ask before applying row switches in place, the menu stays open, and /ask toggles it", async () => {
+  // API-key backend: asking is available (WSL cannot ask, see the next test).
+  const { module, state } = fakeRunner(false);
+  const { elements } = setup();
+  const { startChat } = await import("../../apps/ae-panel/src/ui/chat");
+  startChat(() => module, "C:/ext", { host: fakeHost().host });
+  elements["settings-button"]!.click();
+  const popup = elements.popup!;
+  const row = popup.children[6]!;
+  assert.equal(row.className, "item ask");
+  assert.equal(row.getAttribute("role"), "menuitemcheckbox");
+  assert.equal(row.getAttribute("aria-checked"), "false");
+  assert.equal(row.children[0]!.textContent, "Ask before applying");
+  assert.equal(row.disabled, false);
+  // Toggled in place: the menu stays open and the switch follows.
+  row.click();
+  assert.deepEqual(state.ask.saved, [true]);
+  assert.equal(popup.hidden, false);
+  assert.equal(popup.children[6]!.getAttribute("aria-checked"), "true");
+  popup.children[6]!.click();
+  assert.deepEqual(state.ask.saved, [true, false]);
+  assert.equal(popup.children[6]!.getAttribute("aria-checked"), "false");
+  // /ask toggles it too.
+  const input = elements.prompt!;
+  input.value = "/ask";
+  input.listeners.get("input")?.({});
+  assert.equal(popup.children.length, 1);
+  assert.match(popup.children[0]!.textContent, /\/ask/);
+  popup.children[0]!.click();
+  assert.deepEqual(state.ask.saved, [true, false, true]);
+  assert.equal(state.ask.on, true);
+});
+
+test("with WSL Claude Code the Ask row is disabled and says Not with WSL", async () => {
+  // The default fake agent.json carries the WSL fields: the subscription
+  // backend runs outside the panel and cannot ask.
+  const { module, state } = fakeRunner();
+  const { elements } = setup();
+  const { startChat } = await import("../../apps/ae-panel/src/ui/chat");
+  startChat(() => module, "C:/ext", { host: fakeHost().host });
+  elements["settings-button"]!.click();
+  const row = elements.popup!.children[6]!;
+  assert.equal(row.className, "item ask");
+  assert.equal(row.disabled, true);
+  assert.equal(row.getAttribute("aria-checked"), "false");
+  assert.match(row.textContent, /Not with WSL/);
+  row.click();
+  assert.deepEqual(state.ask.saved, [], "a WSL row cannot be switched");
+});
+
+test("a pending approval shows the Apply bar, the intent line and Waiting for you; Skip settles it", async () => {
+  const { module, state } = fakeRunner(false);
+  const { elements } = setup();
+  const { startChat } = await import("../../apps/ae-panel/src/ui/chat");
+  startChat(() => module, "C:/ext", { host: fakeHost().host });
+  state.emit({ type: "tool-start", id: "t1", name: "ae_apply_plan", intent: "Slide the title" });
+  state.ask.listener!({
+    id: "ask-1",
+    request: { tool: "ae_apply_plan", intent: "Slide the title", changes: 3 }
+  });
+  const bar = elements.approval!;
+  assert.equal(bar.hidden, false);
+  assert.equal(elements["approval-text"]!.textContent, "Apply 3 changes?");
+  const body = () => elements.thread!.children.at(-1)!.children[0]!;
+  // The plan's intent shows as a normal text line in the turn.
+  assert.ok(body().children.some((node) => node.textContent === "Slide the title"));
+  // The activity line waits for the user.
+  assert.match(body().children[0]!.textContent, /Waiting for you/);
+  // Apply takes focus when nothing else in the panel has focus.
+  assert.ok(elements["approval-apply"]!.focused > 0);
+  // Skip is a real button that settles the request as skipped; the bar clears.
+  elements["approval-skip"]!.click();
+  assert.deepEqual(state.ask.answered, [["ask-1", false]]);
+  assert.equal(bar.hidden, true);
+  // Apply settles true instead.
+  state.ask.listener!({
+    id: "ask-2",
+    request: { tool: "ae_apply_plan", intent: "Dim the background", changes: 1 }
+  });
+  assert.equal(elements["approval-text"]!.textContent, "Apply 1 change?");
+  elements["approval-apply"]!.click();
+  assert.deepEqual(state.ask.answered, [
+    ["ask-1", false],
+    ["ask-2", true]
+  ]);
+  assert.equal(bar.hidden, true);
+});
+
+test("the bar asks Build N elements for scenes", async () => {
+  const { module, state } = fakeRunner(false);
+  const { elements } = setup();
+  const { startChat } = await import("../../apps/ae-panel/src/ui/chat");
+  startChat(() => module, "C:/ext", { host: fakeHost().host });
+  state.ask.listener!({
+    id: "ask-1",
+    request: { tool: "ae_build_scene", intent: "Build scene Intro", changes: 5 }
+  });
+  assert.equal(elements["approval-text"]!.textContent, "Build 5 elements?");
+  state.ask.listener!(null);
+  state.ask.listener!({
+    id: "ask-2",
+    request: { tool: "ae_build_scene", intent: "Build scene Intro", changes: 1 }
+  });
+  assert.equal(elements["approval-text"]!.textContent, "Build 1 element?");
+  state.ask.listener!(null);
+  assert.equal(elements.approval!.hidden, true);
+});
+
+test("a declined plan step reads Not applied, is not red and counts as not applied", async () => {
+  const { module, state } = fakeRunner(false);
+  const { elements } = setup();
+  const { startChat } = await import("../../apps/ae-panel/src/ui/chat");
+  startChat(() => module, "C:/ext", { host: fakeHost().host });
+  elements.prompt!.value = "slide the title";
+  elements.composer!.listeners.get("submit")!({ preventDefault() {} });
+  state.emit({ type: "tool-start", id: "t1", name: "ae_apply_plan", intent: "Slide the title" });
+  state.emit({
+    type: "tool-result",
+    compId: null,
+    createdLayerIds: [],
+    changedLayerIds: [],
+    undoSteps: 0,
+    id: "t1",
+    name: "ae_apply_plan",
+    isError: false,
+    status: "declined",
+    warnings: [],
+    images: []
+  });
+  state.busy = false;
+  state.emit({ type: "turn-end", ok: true, error: null });
+  const body = elements.thread!.children.at(-1)!.children[0]!;
+  const wrap = body.children[0]!;
+  const act = wrap.children[0]!;
+  // Not red: the activity row is a done row, and the summary says not applied.
+  assert.equal(act.className, "act done");
+  assert.match(act.textContent, /Not applied/);
+  assert.doesNotMatch(act.textContent, /applied 1 plan/);
+  // The step itself reads Not applied · <intent> with the close icon, not red.
+  const steps = wrap.children[1]!;
+  const step = steps.children[0]!;
+  assert.equal(step.className, "step declined");
+  assert.match(step.textContent, /Not applied · Slide the title/);
+  // No Ctrl+Z footer: a declined plan is not an undo step.
+  assert.doesNotMatch(body.textContent, /Ctrl\+Z/);
+});
+
+test("Stop and New chat while waiting settle the request as skipped and clear the bar", async () => {
+  const { module, state } = fakeRunner(false);
+  const { elements } = setup();
+  const { startChat } = await import("../../apps/ae-panel/src/ui/chat");
+  startChat(() => module, "C:/ext", { host: fakeHost().host });
+  state.emit({ type: "tool-start", id: "t1", name: "ae_apply_plan", intent: "Slide the title" });
+  state.ask.listener!({
+    id: "ask-1",
+    request: { tool: "ae_apply_plan", intent: "Slide the title", changes: 2 }
+  });
+  assert.equal(elements.approval!.hidden, false);
+  elements.stop!.click();
+  assert.deepEqual(state.ask.answered, [["ask-1", false]]);
+  assert.equal(elements.approval!.hidden, true);
+  // New chat settles a waiting request the same way.
+  state.emit({ type: "tool-start", id: "t2", name: "ae_apply_plan", intent: "Dim it" });
+  state.ask.listener!({
+    id: "ask-2",
+    request: { tool: "ae_apply_plan", intent: "Dim it", changes: 1 }
+  });
+  assert.equal(elements.approval!.hidden, false);
+  elements["new-chat"]!.click();
+  assert.deepEqual(state.ask.answered, [
+    ["ask-1", false],
+    ["ask-2", false]
+  ]);
+  assert.equal(elements.approval!.hidden, true);
 });

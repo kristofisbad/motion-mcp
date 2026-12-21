@@ -15,12 +15,14 @@ import {
   restoreKeyFileBytes,
   saveInstructions,
   saveKeyFile,
+  NATIVE_MCP_TOOL_TIMEOUT_MS,
   PANEL_PROMPT,
   TOOL_PREFIX,
   type AgentConfig,
   type AgentEvent,
   type ApiSpawn,
   type ModelList,
+  type NativePrepFs,
   type Spawn
 } from "../../apps/ae-panel/src/agent/runner";
 import { listCoveredOwnerActions } from "@motion-mcp/contracts";
@@ -1064,4 +1066,122 @@ test("retired child process does not emit an exit event", async () => {
   } finally {
     agent.dispose();
   }
+});
+
+test("a declined plan result is not an error, counts no undo step, and scenes carry their comp name", async () => {
+  const { agent, children, events } = harness();
+  agent.send("go");
+  children[0]!.emitLines([
+    {
+      type: "assistant",
+      message: {
+        content: [
+          {
+            type: "tool_use",
+            id: "d1",
+            name: TOOL_PREFIX + "ae_apply_plan",
+            input: { plan: { intent: "Slide the title" } }
+          },
+          {
+            type: "tool_use",
+            id: "s1",
+            name: TOOL_PREFIX + "ae_build_scene",
+            input: { scene: { comp: { name: "Intro" } } }
+          }
+        ]
+      }
+    },
+    {
+      type: "user",
+      message: {
+        content: [
+          {
+            type: "tool_result",
+            tool_use_id: "d1",
+            content: [
+              {
+                type: "text",
+                text: JSON.stringify({
+                  status: "declined",
+                  message: "The user chose Skip; nothing was changed."
+                })
+              }
+            ]
+          },
+          {
+            type: "tool_result",
+            tool_use_id: "s1",
+            content: [
+              {
+                type: "text",
+                text: JSON.stringify({
+                  status: "declined",
+                  message: "The user chose Skip; nothing was changed."
+                })
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ]);
+  await tick();
+  const starts = events.filter((event) => event.type === "tool-start");
+  assert.deepEqual(
+    starts.map((event) => (event.type === "tool-start" ? event.intent : null)),
+    ["Slide the title", "Build scene Intro"]
+  );
+  const results = events.filter((event) => event.type === "tool-result");
+  assert.deepEqual(
+    results.map((event) =>
+      event.type === "tool-result" ? [event.status, event.isError, event.undoSteps] : null
+    ),
+    [
+      ["declined", false, 0],
+      ["declined", false, 0]
+    ]
+  );
+});
+
+test("native Claude Code spawns with MCP_TOOL_TIMEOUT so waiting for Apply cannot time out", () => {
+  const calls: {
+    command: string;
+    options: { cwd?: string; env?: Record<string, string | undefined> };
+  }[] = [];
+  const spawn = ((
+    command: string,
+    _args: string[],
+    options: { cwd?: string; env?: Record<string, string | undefined> }
+  ) => {
+    calls.push({ command, options });
+    return new FakeChild() as never;
+  }) as Spawn;
+  const fakeFs: NativePrepFs = {
+    mkdirSync() {},
+    writeFileSync() {},
+    chmodSync() {},
+    renameSync() {}
+  };
+  const agent = createAgent(
+    {
+      schemaVersion: 1,
+      extensionPath: "C:/ext",
+      nativeClaude: "C:\\Users\\alice\\.local\\bin\\claude.exe",
+      model: null
+    },
+    () => undefined,
+    spawn,
+    undefined,
+    {
+      isMcpHttpReady: () => true,
+      readToken: () => "f".repeat(64),
+      userDataDir: "C:\\Users\\alice\\AppData\\Roaming\\ae-motion-agent",
+      fs: fakeFs
+    }
+  );
+  agent.send("animate the title");
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0]!.command, "C:\\Users\\alice\\.local\\bin\\claude.exe");
+  assert.equal(calls[0]!.options.env?.MCP_TOOL_TIMEOUT, String(NATIVE_MCP_TOOL_TIMEOUT_MS));
+  assert.equal(calls[0]!.options.env?.MCP_TOOL_TIMEOUT, "7200000");
 });

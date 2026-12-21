@@ -16,10 +16,12 @@ export { resolvedPlanProblem } from "./plan-effects";
 export {
   SETTINGS_ENV,
   applyExpressionsArg,
+  askBeforeApplying,
   expressionsEnabled,
   readClaudePathSetting,
   setExpressionsOverride,
   settingsFile,
+  writeAskSetting,
   writeExpressionsSetting
 } from "./settings";
 export {

@@ -22,6 +22,7 @@ import {
   type BridgeHandle
 } from "@motion-mcp/core";
 import { startMcpHttp, type McpHttpHandle } from "./mcp-http";
+import { panelApproval } from "../agent/approval";
 
 export interface Pairing {
   schemaVersion: 1;
@@ -191,7 +192,9 @@ export async function ensureMcpHttp(pairing: Pairing): Promise<McpHttpStartup> {
     token: pairing.token,
     host: client,
     audit: audit.write,
-    panelBuild: () => client.panelBuild
+    panelBuild: () => client.panelBuild,
+    // Only sessions carrying the panel chat header receive it (mcp-http.ts).
+    approve: panelApproval
   })
     .then((handle) => {
       ownedHttp = handle;

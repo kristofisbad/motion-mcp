@@ -304,6 +304,10 @@ export function startChat(
     "headline",
     "thread",
     "composer",
+    "approval",
+    "approval-text",
+    "approval-skip",
+    "approval-apply",
     "popup",
     "chat-note",
     "attachments",
@@ -584,6 +588,19 @@ export function startChat(
   }
   function readExpressionsSafe(): boolean {
     return runner?.readExpressions ? runner.readExpressions() : false;
+  }
+  function readAskSafe(): boolean {
+    return runner?.readAskBeforeApplying ? runner.readAskBeforeApplying() : false;
+  }
+  function saveAskSafe(on: boolean): void {
+    runner?.saveAskBeforeApplying?.(on);
+  }
+  // WSL Claude Code runs its MCP server outside the panel and cannot ask.
+  function wslSubscription(): boolean {
+    if ((agent?.backend ?? "subscription") !== "subscription") return false;
+    if (agentConfig === null) return false;
+    if (typeof agentConfig.nativeClaude === "string" && agentConfig.nativeClaude) return false;
+    return runner?.hasSubscriptionBackend?.(agentConfig) === true;
   }
   function readSkillsSafe(): ReturnType<(typeof RunnerModule)["readSkills"]> {
     return runner?.readSkills ? runner.readSkills() : [];
@@ -920,12 +937,32 @@ export function startChat(
       event.stopPropagation();
       openSubmenu(panel, openExpressionsPage);
     });
+    // "Ask before applying" (option 2B): a switch row, toggled in place like
+    // the Skills page switches; the menu stays open.
+    const wsl = wslSubscription();
+    const askRow = make("button", "item ask") as HTMLButtonElement;
+    askRow.type = "button";
+    askRow.setAttribute("role", "menuitemcheckbox");
+    askRow.setAttribute("aria-checked", String(!wsl && readAskSafe()));
+    askRow.appendChild(make("span", "label", "Ask before applying"));
+    if (wsl) {
+      askRow.disabled = true;
+      askRow.appendChild(make("span", "hint", "Not with WSL"));
+    }
+    askRow.appendChild(make("span", "switch"));
+    askRow.addEventListener("click", (event) => {
+      event.stopPropagation();
+      if (wsl) return;
+      saveAskSafe(!readAskSafe());
+      openSubmenu(panel, openSettingsRoot);
+    });
     panel.appendChild(backendRow);
     panel.appendChild(modelRow);
     panel.appendChild(thinkingRow);
     panel.appendChild(instrRow);
     panel.appendChild(skillsRow);
     panel.appendChild(exprRow);
+    panel.appendChild(askRow);
   }
   function openBackendPage(panel: Item): void {
     panel.replaceChildren();
@@ -1356,7 +1393,7 @@ export function startChat(
     name: string;
     label: string;
     intent: string;
-    state: "running" | "done" | "failed" | "retried";
+    state: "running" | "done" | "failed" | "retried" | "declined";
     reason: string;
     warnings: string[];
     images: string[];
@@ -1628,6 +1665,11 @@ export function startChat(
     const add = (key: string, n = 1) => groups.set(key, (groups.get(key) ?? 0) + n);
     for (const step of steps) {
       if (step.state === "failed" || step.state === "retried") continue;
+      // A declined plan is not an applied plan; it is named as not applied.
+      if (step.state === "declined") {
+        add("not applied");
+        continue;
+      }
       if (INSPECT_TOOLS.has(step.name)) add("inspect");
       else if (step.name === "ae_apply_plan") add("plan");
       else if (step.name === "ae_build_scene") add("scene");
@@ -1640,6 +1682,7 @@ export function startChat(
     groups.forEach((n, key) => {
       if (key === "inspect") parts.push("inspected");
       else if (key === "plan") parts.push("applied " + n + (n === 1 ? " plan" : " plans"));
+      else if (key === "not applied") parts.push(n === 1 ? "not applied" : n + " not applied");
       else if (key === "scene") parts.push(n === 1 ? "built a scene" : "built " + n + " scenes");
       else if (key === "frames") parts.push("checked " + n + (n === 1 ? " frame" : " frames"));
       else if (key.startsWith("used ")) parts.push(key);
@@ -1651,7 +1694,13 @@ export function startChat(
   function stepNode(step: Step): Item {
     const node = make("div", "step " + step.state);
     const iconName: IconName =
-      step.state === "failed" ? "warning" : step.state === "retried" ? "retry" : "check";
+      step.state === "failed"
+        ? "warning"
+        : step.state === "retried"
+          ? "retry"
+          : step.state === "declined"
+            ? "close"
+            : "check";
     const head = withIcon(make("div", "s"), iconName);
     head.appendChild(make("span", "text", step.label));
     node.appendChild(head);
@@ -1873,22 +1922,26 @@ export function startChat(
       pending.delete(event.id);
       if (event.name === "ae_apply_plan") {
         const outcome = event.status;
+        const declined = outcome === "declined";
         const failed =
-          event.isError || (outcome !== null && outcome !== "ok" && outcome !== "partial");
-        step.state = failed ? "failed" : "done";
+          !declined &&
+          (event.isError || (outcome !== null && outcome !== "ok" && outcome !== "partial"));
+        step.state = declined ? "declined" : failed ? "failed" : "done";
         step.label =
-          (failed
-            ? "Not applied (" + (outcome ?? "error") + ") · "
-            : outcome === "partial"
-              ? "Partly applied · "
-              : "Applied · ") + step.intent;
+          (declined
+            ? "Not applied · "
+            : failed
+              ? "Not applied (" + (outcome ?? "error") + ") · "
+              : outcome === "partial"
+                ? "Partly applied · "
+                : "Applied · ") + step.intent;
         if (failed) {
           step.reason = formatFailureReason(
             event.errorCode,
             event.errorMessage,
             event.partialChanges
           );
-        } else if (event.undoSteps > 0) {
+        } else if (!declined && event.undoSteps > 0) {
           // A later successful apply in the same turn turns earlier failed
           // apply steps into retried steps (dry runs have undoSteps === 0).
           for (const earlier of t.steps) {
@@ -1906,8 +1959,12 @@ export function startChat(
           .filter((warning) => warning.startsWith("Check:"))
           .map((warning) => warning.replace(/^Check: /, ""));
       } else {
-        step.state = event.isError ? "failed" : "done";
-        if (event.isError) {
+        const declined = event.status === "declined";
+        step.state = declined ? "declined" : event.isError ? "failed" : "done";
+        if (declined) {
+          // Skipped at the owner's Ask bar: not an error, nothing applied.
+          step.label = "Not applied · " + step.intent;
+        } else if (event.isError) {
           step.label = "Failed · " + step.label;
           step.reason = formatFailureReason(
             event.errorCode,
@@ -1952,6 +2009,47 @@ export function startChat(
     } else if (event.type === "exit" && event.code !== 0 && event.code !== null && event.detail)
       line("error", "The assistant exited: " + event.detail.slice(-300));
   }
+
+  // ---- Ask before applying (option 2B): the pending Apply/Skip bar on the
+  // composer card. The queue lives in the runner module (approval.ts).
+  let approvalId: string | null = null;
+  let approvalTool: string | null = null;
+  function approvalQuestion(request: RunnerModule.ApprovalRequest): string {
+    const n = request.changes;
+    if (request.tool === "ae_build_scene")
+      return n === 1 ? "Build 1 element?" : "Build " + n + " elements?";
+    return n === 1 ? "Apply 1 change?" : "Apply " + n + " changes?";
+  }
+  function showApproval(pending: RunnerModule.PendingApproval | null): void {
+    if (pending === null) {
+      approvalId = null;
+      approvalTool = null;
+      el.approval.hidden = true;
+      return;
+    }
+    if (approvalId !== pending.id) {
+      // A new request: the plan's intent as a normal text line in the turn.
+      approvalId = pending.id;
+      approvalTool = pending.request.tool;
+      line("reply", pending.request.intent);
+    }
+    el["approval-text"].textContent = approvalQuestion(pending.request);
+    el.approval.hidden = false;
+    showStatus("Waiting for you");
+    // Focus Apply only when nothing else in the panel has focus.
+    const active = document.activeElement as Node | null | undefined;
+    if (active === null || active === undefined || active === document.body)
+      (el["approval-apply"] as HTMLButtonElement).focus();
+    scroll();
+  }
+  function answerCurrent(apply: boolean): void {
+    const id = approvalId;
+    if (id === null) return;
+    if (apply && approvalTool !== null) showStatus(RUNNING_LABELS[approvalTool]?.[1] ?? "Working");
+    runner?.answerApproval?.(id, apply);
+  }
+  el["approval-skip"].addEventListener("click", () => answerCurrent(false));
+  el["approval-apply"].addEventListener("click", () => answerCurrent(true));
 
   // ---- Agent lifecycle.
   let runner: typeof RunnerModule | null = null;
@@ -2232,6 +2330,9 @@ export function startChat(
     if (!busy && !input.disabled && !inPopup) input.focus();
   }
   function resetThread(): void {
+    // A waiting Apply/Skip settles as skipped and the bar disappears.
+    if (runner?.answerApproval) answerCurrent(false);
+    else showApproval(null);
     nameGeneration++;
     pending.clear();
     stopStatus();
@@ -2344,6 +2445,13 @@ export function startChat(
       cmd: "/expressions",
       hint: () => (readExpressionsSafe() ? "On" : "Off"),
       run: () => openMenu(el["settings-button"], el.popup, openExpressionsPage, false)
+    },
+    {
+      cmd: "/ask",
+      hint: () => (wslSubscription() ? "Not with WSL" : readAskSafe() ? "On" : "Off"),
+      run: () => {
+        if (!wslSubscription()) saveAskSafe(!readAskSafe());
+      }
     },
     {
       cmd: "/comp",
@@ -2497,6 +2605,9 @@ export function startChat(
     const t = currentTurn();
     if (t.stopped) return;
     t.stopped = true;
+    // A waiting Apply/Skip settles as skipped and the bar disappears.
+    if (runner?.answerApproval) answerCurrent(false);
+    else showApproval(null);
     agent?.cancel();
     line("stopped", "Stopped. A plan already sent to After Effects still completes there.");
   });
@@ -2505,6 +2616,8 @@ export function startChat(
   showComp();
   try {
     runner = requireNode(extensionPath + "/agent/runner.cjs") as typeof RunnerModule;
+    // The shared approval queue (approval.ts): show the Apply/Skip bar.
+    runner.onApproval?.(showApproval);
     createAgent();
   } catch (error) {
     chatOff = true;

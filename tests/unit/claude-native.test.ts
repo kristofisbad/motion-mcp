@@ -330,7 +330,9 @@ test("prepareNativeClaudeFiles writes claudeMdExcludes and atomic 0600 mcp.json"
         type: "http",
         url: `http://127.0.0.1:${MCP_HTTP_PORT}/mcp`,
         headers: {
-          Authorization: `Bearer ${FAKE_TOKEN}`
+          Authorization: `Bearer ${FAKE_TOKEN}`,
+          // The panel's own chat marker (option 2B); the contract changed.
+          "X-Motion-MCP-Panel": "chat"
         }
       }
     }

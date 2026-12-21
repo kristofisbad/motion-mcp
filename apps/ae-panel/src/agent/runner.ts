@@ -7,12 +7,14 @@ import { readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { listCoveredOwnerActions } from "@motion-mcp/contracts";
 import {
+  askBeforeApplying,
   enabledSkills,
   ensureSkillsFolder,
   expressionsEnabled,
   listSkills,
   setSkillOn,
   userPaths,
+  writeAskSetting,
   writeExpressionsSetting,
   type SkillPaths,
   type UserSkill
@@ -72,6 +74,16 @@ export {
   type ProviderId,
   type ResolveComp
 };
+// The panel UI reaches the shared approval queue through this module (the UI
+// bundle and the Node bundles are separate files with separate module copies;
+// approval.ts keeps one state on globalThis for the whole panel process).
+export {
+  answerApproval,
+  onApproval,
+  type ApprovalListener,
+  type ApprovalRequest,
+  type PendingApproval
+} from "./approval";
 
 export interface AgentConfig {
   schemaVersion: 1;
@@ -142,7 +154,7 @@ export type AgentEvent =
 export type Spawn = (
   command: string,
   args: string[],
-  options: { windowsHide: boolean; cwd?: string }
+  options: { windowsHide: boolean; cwd?: string; env?: Record<string, string | undefined> }
 ) => ChildProcessWithoutNullStreams;
 export type ApiSpawn = (options: InPanelSpawnOptions) => ChildProcessWithoutNullStreams;
 export type SubscriptionMode = "native" | "wsl" | null;
@@ -157,6 +169,9 @@ export interface NativeClaudeOptions {
 }
 
 export const TOOL_PREFIX = "mcp__motion-mcp__";
+// Claude Code's own MCP tool timeout would fail a call that waits for the
+// owner's Apply (option 2B); native runs may wait up to 2 h.
+export const NATIVE_MCP_TOOL_TIMEOUT_MS = 2 * 60 * 60 * 1000;
 // Covered owner actions, generated from the contracts so the prompt cannot
 // drift: "id (targets min-max): param a|b=default, ...". The model needs no
 // ae_capabilities round trip for them (Checkpoint 12 token study).
@@ -441,6 +456,19 @@ export function saveExpressions(on: boolean, file: string = userPaths().settings
   const effective = writeExpressionsSetting(on, file);
   notifyConfigChange("expressions");
   return effective;
+}
+// "Ask before applying" (option 2B): read at each plan, so a flip counts at
+// once. Unlike expressions it never notifies a config change: the running
+// agent must not restart, and other MCP clients are never asked anyway.
+export function readAskBeforeApplying(file: string = userPaths().settingsFile): boolean {
+  return askBeforeApplying(file);
+}
+export function saveAskBeforeApplying(
+  on: boolean,
+  file: string = userPaths().settingsFile
+): boolean {
+  writeAskSetting(on, file);
+  return askBeforeApplying(file);
 }
 // The Skills page (Stage 21). Skills are read from disk each time: the user
 // edits them in a text editor while the panel is open.
@@ -775,9 +803,22 @@ export function createAgent(
         if (block.type === "tool_use" && typeof block.id === "string") {
           const name = String(block.name ?? "").replace(TOOL_PREFIX, "");
           tools.set(block.id, name);
-          const input = block.input as { plan?: { intent?: unknown }; name?: unknown } | undefined;
-          // ae_read_skill: the skill it reads, for the panel's step line.
-          const intent = name === "ae_read_skill" ? input?.name : input?.plan?.intent;
+          const input = block.input as
+            | {
+                plan?: { intent?: unknown };
+                name?: unknown;
+                scene?: { comp?: { name?: unknown } };
+              }
+            | undefined;
+          // ae_read_skill: the skill it reads; ae_build_scene: the comp it
+          // builds; ae_apply_plan: the plan's intent — for the panel's steps.
+          const intent =
+            name === "ae_read_skill"
+              ? input?.name
+              : (input?.plan?.intent ??
+                (name === "ae_build_scene" && typeof input?.scene?.comp?.name === "string"
+                  ? "Build scene " + input.scene.comp.name
+                  : undefined));
           onEvent({
             type: "tool-start",
             id: block.id,
@@ -858,7 +899,15 @@ export function createAgent(
       process = spawn(
         config.nativeClaude!,
         nativeClaudeArgs(config, mcpConfig, sessionId, userInstructions),
-        { cwd: workdir, windowsHide: true }
+        {
+          cwd: workdir,
+          windowsHide: true,
+          // globalThis.process: the local `process` is the child being spawned.
+          env: {
+            ...globalThis.process.env,
+            MCP_TOOL_TIMEOUT: String(NATIVE_MCP_TOOL_TIMEOUT_MS)
+          }
+        }
       );
     } else {
       process = spawn("wsl.exe", claudeArgs(config, sessionId, userInstructions), {

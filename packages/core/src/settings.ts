@@ -77,3 +77,24 @@ export function writeExpressionsSetting(on: boolean, file: string = settingsFile
   updateSettings({ expressions: on }, file);
   return expressionsEnabled(process.env, file);
 }
+/**
+ * "Ask before applying" (Stage 1, owner-approved option 2B): the panel's own
+ * chat waits for the owner before applying a plan or scene. Read at each plan,
+ * so flipping the switch counts at once; false when the file is unreadable.
+ */
+export function askBeforeApplying(file: string = settingsFile()): boolean {
+  try {
+    const parsed = JSON.parse(readFileSync(file, "utf8")) as unknown;
+    return (
+      typeof parsed === "object" &&
+      parsed !== null &&
+      (parsed as { askBeforeApplying?: unknown }).askBeforeApplying === true
+    );
+  } catch {
+    return false;
+  }
+}
+/** Writes {"askBeforeApplying": on}, keeping every other settings key. */
+export function writeAskSetting(on: boolean, file: string = settingsFile()): void {
+  updateSettings({ askBeforeApplying: on }, file);
+}

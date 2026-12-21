@@ -769,6 +769,46 @@ function withPlanHint(error: AgentError, plan: unknown): AgentError {
 function refusal(error: AgentError): CallToolResult {
   return text({ status: "error", error: withHint(error) }, true);
 }
+// "Ask before applying" (option 2B): a skipped, aborted or failed ask applies
+// nothing and answers with this non-error result, so the model ends its turn
+// instead of retrying the same plan.
+const DECLINED_MESSAGE =
+  "The user chose Skip; nothing was changed. Do not send this plan again. Ask in one short sentence what should be different, then end your turn.";
+function declinedResult(): CallToolResult {
+  return text({ status: "declined", message: DECLINED_MESSAGE });
+}
+// Only a well-formed call with dryRun not true is ever asked about; invalid
+// arguments fail the normal way, so an invalid plan is never put to the user.
+function wantsApproval(name: string, raw: unknown): raw is Record<string, unknown> {
+  if (name !== "ae_apply_plan" && name !== "ae_build_scene") return false;
+  return isRecord(raw) && raw.dryRun !== true;
+}
+function dryRunArguments(raw: Record<string, unknown>): Record<string, unknown> {
+  // proofFrame renders around a real run, so a dry run refuses it.
+  const { proofFrame: _proofFrame, ...rest } = raw;
+  return { ...rest, dryRun: true };
+}
+// Built only after the dry run passed, so the plan or scene is valid here.
+function approvalRequest(
+  name: ApprovalRequest["tool"],
+  raw: Record<string, unknown>
+): ApprovalRequest {
+  if (name === "ae_apply_plan") {
+    const plan = isRecord(raw.plan) ? raw.plan : {};
+    return {
+      tool: name,
+      intent: typeof plan.intent === "string" ? plan.intent : "Apply plan",
+      changes: Array.isArray(plan.operations) ? plan.operations.length : 0
+    };
+  }
+  const scene = isRecord(raw.scene) ? raw.scene : {};
+  const comp = isRecord(scene.comp) ? scene.comp : {};
+  return {
+    tool: name,
+    intent: "Build scene " + (typeof comp.name === "string" ? comp.name : ""),
+    changes: Array.isArray(scene.elements) ? scene.elements.length : 0
+  };
+}
 function auditStatus(result: CallToolResult): AuditEntry["status"] {
   if (result.isError !== true) return "ok";
   const body = JSON.parse((result.content[0] as { text: string }).text) as { status?: string };
@@ -897,6 +937,26 @@ export interface ServerOptions {
   dialogWatch?: DialogWatchOptions;
   /** The user's own skills (tests replace the per-user folder). */
   skills?: SkillPaths;
+  /**
+   * "Ask before applying" (Stage 1, owner-approved option 2B): when defined and
+   * enabled(), ae_apply_plan and ae_build_scene with dryRun not true first run
+   * as a dry run under the gate, then ask without holding it, and run for real
+   * only when ask() approves. Undefined for stdio and every client but the
+   * panel's own chat, whose behaviour stays byte-identical.
+   */
+  approve?: ApproveProvider;
+}
+/** What the owner is asked to approve: one plan's or scene's summary. */
+export interface ApprovalRequest {
+  tool: "ae_apply_plan" | "ae_build_scene";
+  intent: string;
+  /** Operations of a plan, elements of a scene. */
+  changes: number;
+}
+export interface ApproveProvider {
+  /** Read at each plan, so flipping the panel's switch counts at once. */
+  enabled(): boolean;
+  ask(request: ApprovalRequest, signal: AbortSignal): Promise<boolean>;
 }
 // User skills (Stage 21): offered as one extra tool, only while a skill is on,
 // so a user without skills pays no tokens for it.
@@ -2345,7 +2405,9 @@ export function createAeMcpServer(host: PlanHost, options: ServerOptions = {}): 
     if (name === "ae_status" && gate.holder() !== undefined) return statusWhileBusy();
     // Reading a skill never touches After Effects, so it never waits for it.
     if (name === READ_SKILL_TOOL) return handleTool(request, extra);
-    if (!(await gate.acquire(name, extra.signal))) {
+    // Takes the gate; null when acquired, otherwise the refusal to return.
+    const acquire = async (): Promise<CallToolResult | null> => {
+      if (await gate.acquire(name, extra.signal)) return null;
       if (extra.signal.aborted)
         return refusal(
           agentError("CANCELLED", "The call was cancelled while waiting for After Effects.", {
@@ -2353,7 +2415,42 @@ export function createAeMcpServer(host: PlanHost, options: ServerOptions = {}): 
           })
         );
       return refusal(busyRefusal().detail);
+    };
+    const approve = options.approve;
+    if (
+      approve !== undefined &&
+      wantsApproval(name, request.params.arguments) &&
+      approve.enabled()
+    ) {
+      // Dry run under the gate, through call() directly: it leaves no audit
+      // entry, lastPlan or ShownState trace a real run would misread. A refused
+      // dry run is returned as-is; an invalid plan is never asked about.
+      const refused = await acquire();
+      if (refused !== null) return refused;
+      let dry: CallToolResult;
+      try {
+        dry = await call(name, dryRunArguments(request.params.arguments), extra.signal);
+      } finally {
+        gate.release();
+      }
+      if (dry.isError === true) return dry;
+      // Ask without the gate, so ae_status and other sessions keep working for
+      // as long as the owner thinks.
+      let approved = false;
+      try {
+        approved = await approve.ask(
+          approvalRequest(name as ApprovalRequest["tool"], request.params.arguments),
+          extra.signal
+        );
+      } catch {
+        approved = false;
+      }
+      if (!approved) return declinedResult();
+      // Approved: the real call below takes the gate again and runs unchanged;
+      // its own STALE_STATE check covers edits made while the owner thought.
     }
+    const refused = await acquire();
+    if (refused !== null) return refused;
     try {
       return await handleTool(request, extra);
     } finally {

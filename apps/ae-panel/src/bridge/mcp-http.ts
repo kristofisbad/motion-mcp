@@ -15,7 +15,12 @@ import type { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import { BRIDGE_PORT, LIMITS, isRecord, isToken } from "@motion-mcp/contracts";
 import type { AuditSink, PlanHost } from "@motion-mcp/core";
-import { createAeMcpServer, createToolGate } from "../../../mcp-server/src/server";
+import {
+  createAeMcpServer,
+  createToolGate,
+  type ApproveProvider
+} from "../../../mcp-server/src/server";
+import { PANEL_CHAT_HEADER, PANEL_CHAT_HEADER_VALUE } from "../agent/approval";
 
 export const MCP_PATH = "/mcp";
 export const MAX_SESSIONS = 8;
@@ -40,6 +45,11 @@ export interface McpHttpOptions {
   panelBuild?: () => string | undefined;
   /** Override 30-minute idle timeout (tests). */
   sessionIdleMs?: number;
+  /**
+   * "Ask before applying" (option 2B): given only to sessions whose initialize
+   * request carries the panel chat header; every other client is never asked.
+   */
+  approve?: ApproveProvider;
 }
 export interface McpHttpHandle {
   port: number;
@@ -348,10 +358,14 @@ export async function startMcpHttp(options: McpHttpOptions): Promise<McpHttpHand
         pendingInits--;
       };
       let entry: SessionEntry | undefined;
+      // Only the panel's own chat (its mcp.json carries the header) may ask the
+      // owner before applying; external sessions keep their own prompts.
+      const panelChat = req.headers[PANEL_CHAT_HEADER.toLowerCase()] === PANEL_CHAT_HEADER_VALUE;
       const server = createAeMcpServer(options.host, {
         toolGate,
         ...(options.audit === undefined ? {} : { audit: options.audit }),
-        ...(options.panelBuild === undefined ? {} : { panelBuild: options.panelBuild })
+        ...(options.panelBuild === undefined ? {} : { panelBuild: options.panelBuild }),
+        ...(panelChat && options.approve !== undefined ? { approve: options.approve } : {})
       });
       const transport = new WebStandardStreamableHTTPServerTransport({
         sessionIdGenerator: () => randomUUID(),

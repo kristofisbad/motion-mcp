@@ -44,6 +44,12 @@
       <ol id="thread" class="thread" aria-live="polite" hidden></ol>
     </main>
     <form id="composer" class="composer" aria-label="Request">
+      <div id="approval" class="approval" role="group" aria-labelledby="approval-text" hidden>
+        <span id="approval-text" class="text"></span>
+        <span class="spacer"></span>
+        <button id="approval-skip" class="pill" type="button">Skip</button>
+        <button id="approval-apply" class="pill go" type="button">Apply</button>
+      </div>
       <div id="popup" class="menu" role="menu" hidden></div>
       <p id="chat-note" class="note" hidden></p>
       <div id="attachments" class="attachments" hidden></div>

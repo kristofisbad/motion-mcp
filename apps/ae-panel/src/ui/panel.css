@@ -802,6 +802,30 @@ main {
   margin-top: 10px;
 }
 
+/* Ask before applying (option 2B): the pending Apply/Skip bar on the composer. */
+.approval {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+.approval .text {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+/* Apply is the white button, like the round send button. */
+.pill.go,
+.pill.go:hover:not(:disabled) {
+  background: #fff;
+  color: #111;
+}
+/* A declined plan is not an error: dim, like a finished step. */
+.step.declined .s,
+.step.declined .s .icon {
+  color: var(--dim);
+}
+
 @keyframes spin {
   to {
     transform: rotate(360deg);
