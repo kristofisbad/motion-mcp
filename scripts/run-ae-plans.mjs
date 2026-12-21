@@ -51,7 +51,8 @@ const harnesses = [
   "CompiledConvertShapes-SelfTest.jsx",
   "CompiledShapeGeometry-SelfTest.jsx",
   "CompiledGradients-SelfTest.jsx",
-  "CompiledFieldReport2-SelfTest.jsx"
+  "CompiledFieldReport2-SelfTest.jsx",
+  "CompiledMotionChecks-SelfTest.jsx"
 ];
 if (!existsSync(runner) || !existsSync(resolve(root, "dist/ae-panel/jsx/host.jsx")))
   throw new Error("Build first and link the required ae-extendscript-wsl skill.");
