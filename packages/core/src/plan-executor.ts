@@ -284,7 +284,8 @@ export async function capturePlanContext(
                       "type",
                       "highlightLength",
                       "highlightAngle",
-                      "modifier"
+                      "modifier",
+                      "transformExpressions"
                     ]
                       .filter((key) => Object.prototype.hasOwnProperty.call(item, key))
                       .map((key) => {
@@ -346,7 +347,10 @@ export async function capturePlanContext(
                               pattern: raw.pattern,
                               offset: raw.offset,
                               keyed: raw.keyed,
-                              expressionEnabled: raw.expressionEnabled
+                              expressionEnabled: raw.expressionEnabled,
+                              ...(Array.isArray(raw.expressions)
+                                ? { expressions: raw.expressions }
+                                : {})
                             }
                           ];
                         return [key, raw];

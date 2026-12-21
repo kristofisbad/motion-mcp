@@ -249,7 +249,7 @@ const OP_NOTES: Record<string, string> = {
   setShapeModifier: SHAPE_MODIFIER_NOTES,
   removeShapeModifier: SHAPE_MODIFIER_NOTES,
   setExpression:
-    "property is a transform alias; with effect a parameter name; with vector (inspected path) a value of that shape item: path; trim start/end/offset; size, position, roundness, points, rotation, outerRadius...; fill/stroke color, opacity, width; gradient start/end/opacity; numeric modifier params. A path expression must return a path (createPath(...)). null removes it.",
+    "property is a transform alias; with effect a parameter name; with vector (inspected path) a value of that shape item: path; trim start/end/offset; size, position, roundness, points, rotation, outerRadius...; fill/stroke color, opacity, width; gradient start/end/opacity; numeric modifier params; on a group its transform (anchorPoint, position, scale, skew, skewAxis, rotation, opacity); on a solid stroke its dash slots (dash1, gap1..dash3, gap3, dashOffset; add them with setStroke first, dashOffset needs offset: 0). A path expression must return a path (createPath(...)). null removes it.",
   setTrimPaths:
     "Trim 0-100; with vector patches an inspected path, group+index adds one. PctKeys = {frame, value: 0..100, ease}[]; DegKeys = {frame, value: -360000..360000, ease}[].",
   setShapeGeometry:

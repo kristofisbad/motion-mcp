@@ -81,6 +81,40 @@ function importFilePathPattern(): string {
   );
 }
 
+// The seven dash slots as [setExpression field, native matchName], in native
+// order, derived from the pairs so the two tables cannot drift. Pair n
+// activates dash n and gap n; the offset only when a set names it.
+const STROKE_DASH_PAIRS = [
+  ["ADBE Vector Stroke Dash 1", "ADBE Vector Stroke Gap 1"],
+  ["ADBE Vector Stroke Dash 2", "ADBE Vector Stroke Gap 2"],
+  ["ADBE Vector Stroke Dash 3", "ADBE Vector Stroke Gap 3"]
+] as const;
+const STROKE_DASH_GROUP = "ADBE Vector Stroke Dashes";
+const STROKE_DASH_OFFSET = "ADBE Vector Stroke Offset";
+const STROKE_DASH_SLOTS: readonly (readonly [string, string])[] = [
+  ["dash1", STROKE_DASH_PAIRS[0][0]],
+  ["gap1", STROKE_DASH_PAIRS[0][1]],
+  ["dash2", STROKE_DASH_PAIRS[1][0]],
+  ["gap2", STROKE_DASH_PAIRS[1][1]],
+  ["dash3", STROKE_DASH_PAIRS[2][0]],
+  ["gap3", STROKE_DASH_PAIRS[2][1]],
+  ["dashOffset", STROKE_DASH_OFFSET]
+];
+// A shape group's transform values, under its Transform child (AE 2026 probe:
+// all seven take expressions).
+const SHAPE_GROUP_TRANSFORM = {
+  group: "ADBE Vector Transform Group",
+  fields: {
+    anchorPoint: "ADBE Vector Anchor",
+    position: "ADBE Vector Position",
+    scale: "ADBE Vector Scale",
+    skew: "ADBE Vector Skew",
+    skewAxis: "ADBE Vector Skew Axis",
+    rotation: "ADBE Vector Rotation",
+    opacity: "ADBE Vector Group Opacity"
+  }
+} as const;
+
 export const BATCH_CONTRACT = {
   textDocumentPath: TEXT_DOCUMENT_PATH,
   limits: {
@@ -1021,6 +1055,8 @@ export const BATCH_CONTRACT = {
   // Shape values setShapeExpression drives, by item matchName; shape modifiers
   // add their non-enum params. AE 2026 probe: enums (caps, joins, types) take no
   // expression, star-only and radial-only values only while AE shows them.
+  // An entry is a matchName string or a matchName path (group transforms and
+  // stroke dashes live under a child group).
   shapeExpressions: {
     "ADBE Vector Shape - Rect": {
       size: "ADBE Vector Rect Size",
@@ -1041,6 +1077,12 @@ export const BATCH_CONTRACT = {
       innerRoundness: "ADBE Vector Star Inner Roundess"
     },
     "ADBE Vector Shape - Group": { path: "ADBE Vector Shape" },
+    "ADBE Vector Group": Object.fromEntries(
+      Object.entries(SHAPE_GROUP_TRANSFORM.fields).map(([name, prop]) => [
+        name,
+        [SHAPE_GROUP_TRANSFORM.group, prop]
+      ])
+    ),
     "ADBE Vector Filter - Trim": {
       start: "ADBE Vector Trim Start",
       end: "ADBE Vector Trim End",
@@ -1053,7 +1095,12 @@ export const BATCH_CONTRACT = {
     "ADBE Vector Graphic - Stroke": {
       color: "ADBE Vector Stroke Color",
       opacity: "ADBE Vector Stroke Opacity",
-      width: "ADBE Vector Stroke Width"
+      width: "ADBE Vector Stroke Width",
+      // Dash slots take expressions only while active (AE 2026); an inactive
+      // slot refuses with a hint to add the dashes with setStroke first.
+      ...Object.fromEntries(
+        STROKE_DASH_SLOTS.map(([name, prop]) => [name, [STROKE_DASH_GROUP, prop]])
+      )
     },
     "ADBE Vector Graphic - G-Fill": {
       start: "ADBE Vector Grad Start Pt",
@@ -1104,15 +1151,17 @@ export const BATCH_CONTRACT = {
   // Dashes are a replaceable set: the group is emptied, then pairs are added in
   // order (Dash 1, Gap 1, Dash 2, ...) and Offset last when requested.
   strokeDashes: {
-    group: "ADBE Vector Stroke Dashes",
-    pairs: [
-      ["ADBE Vector Stroke Dash 1", "ADBE Vector Stroke Gap 1"],
-      ["ADBE Vector Stroke Dash 2", "ADBE Vector Stroke Gap 2"],
-      ["ADBE Vector Stroke Dash 3", "ADBE Vector Stroke Gap 3"]
-    ] as readonly (readonly [string, string])[],
-    offsetProperty: "ADBE Vector Stroke Offset",
-    offsetBound: 16000
+    group: STROKE_DASH_GROUP,
+    pairs: STROKE_DASH_PAIRS,
+    offsetProperty: STROKE_DASH_OFFSET,
+    offsetBound: 16000,
+    // The seven slots as [setExpression field, native matchName] in native
+    // order; a slot takes an expression only while active (canSetExpression).
+    slots: STROKE_DASH_SLOTS
   },
+  // A shape group's transform values under their child group (setExpression
+  // fields and native matchNames; all seven take expressions, AE 2026).
+  shapeGroupTransform: SHAPE_GROUP_TRANSFORM,
   // Native enum values: AE accepts only these; the plan and batch name them.
   strokeLineCaps: { butt: 1, round: 2, projecting: 3 },
   strokeLineJoins: { miter: 1, round: 2, bevel: 3 },
@@ -6072,10 +6121,11 @@ export function gradientPatchProblem(
 /** The values setExpression can drive on a shape item, as native matchName paths by field. */
 export function shapeExpressionFields(matchName: string): Record<string, readonly string[]> {
   const fields: Record<string, readonly string[]> = {};
-  const own = (BATCH_CONTRACT.shapeExpressions as Record<string, Record<string, string>>)[
-    matchName
-  ];
-  for (const [name, prop] of Object.entries(own ?? {})) fields[name] = [prop];
+  const own = (
+    BATCH_CONTRACT.shapeExpressions as Record<string, Record<string, string | readonly string[]>>
+  )[matchName];
+  for (const [name, prop] of Object.entries(own ?? {}))
+    fields[name] = typeof prop === "string" ? [prop] : prop;
   for (const type of Object.values(BATCH_CONTRACT.shapeModifiers.types))
     if (type.matchName === matchName)
       for (const [name, param] of Object.entries(

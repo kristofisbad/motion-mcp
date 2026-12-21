@@ -312,8 +312,28 @@ function vectorNode(name) {
     stubModifierNode(node, name);
     return node;
   }
-  if (name === "ADBE Vector Group") node.children = [];
-  else if (name === "ADBE Vector Graphic - Fill") {
+  if (name === "ADBE Vector Group") {
+    node.children = [];
+    // A group's seven transform values under their child group (AE 2026: all
+    // seven take expressions), reachable by matchName like AE's named groups.
+    // Kept off node.groups so modifier-group facts stay distinguishable.
+    var tgDefaults = {
+      "ADBE Vector Anchor": [0, 0],
+      "ADBE Vector Position": [0, 0],
+      "ADBE Vector Scale": [100, 100],
+      "ADBE Vector Skew": 0,
+      "ADBE Vector Skew Axis": 0,
+      "ADBE Vector Rotation": 0,
+      "ADBE Vector Group Opacity": 100
+    };
+    node.transformGroup = {};
+    for (var tgName in tgDefaults)
+      if (Object.prototype.hasOwnProperty.call(tgDefaults, tgName)) {
+        var tgProp = nativeProperty(tgDefaults[tgName], "groupTransform:" + tgName);
+        tgProp.matchName = tgName;
+        node.transformGroup[tgName] = tgProp;
+      }
+  } else if (name === "ADBE Vector Graphic - Fill") {
     node.properties["ADBE Vector Fill Color"] = nativeProperty([1,1,1,1], "fill");
     node.properties["ADBE Vector Fill Opacity"] = nativeProperty(100, "fill:opacity");
     node.properties["ADBE Vector Fill Rule"] = nativeProperty(1, "fill:rule");
@@ -419,7 +439,7 @@ function vectorItem(owner, list, node) {
         if (child.dashes) return dashesGroup(node);
         return child.prop;
       }
-      if (node.groups && node.groups[key]) return stubModifierGroup(key, node.groups[key]); if (node.children && key === "ADBE Vectors Group") return vectorList(node, node.children, true); if (node.dashes && key === "ADBE Vector Stroke Dashes") return dashesGroup(node); return node.properties[key] || null;
+      if (node.groups && node.groups[key]) return stubModifierGroup(key, node.groups[key]); if (node.transformGroup && key === "ADBE Vector Transform Group") return stubModifierGroup(key, node.transformGroup); if (node.children && key === "ADBE Vectors Group") return vectorList(node, node.children, true); if (node.dashes && key === "ADBE Vector Stroke Dashes") return dashesGroup(node); return node.properties[key] || null;
     },
     moveTo: function (index) { live(); if (index < 1 || index > list.length) throw {description: "Move outside group"}; write("shape:move"); owner.generation++; list.splice(list.indexOf(node), 1); list.splice(index - 1, 0, node); },
     remove: function () { live(); if (list.indexOf(node) < 0) throw {description: "Item already removed"}; write("shape:remove"); owner.generation++; list.splice(list.indexOf(node), 1); }
@@ -452,6 +472,12 @@ function copyVectorNodes(nodes) {
   return nodes.map(function (node) {
     var copy = {name: node.name, label: node.label, enabled: node.enabled, generation: 0, properties: {}, children: node.children ? copyVectorNodes(node.children) : null};
     if (node.dashes) copy.dashes = node.dashes.map(function (p) { return p.fixtureClone(copy); });
+    if (node.transformGroup) {
+      copy.transformGroup = {};
+      Object.keys(node.transformGroup).forEach(function (key) {
+        copy.transformGroup[key] = node.transformGroup[key].fixtureClone();
+      });
+    }
     if (node.groups) {
       copy.groups = {};
       Object.keys(node.groups).forEach(function (name) {

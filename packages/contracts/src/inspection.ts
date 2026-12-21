@@ -34,12 +34,15 @@ export interface VectorValueState<T> {
 export interface VectorPaintState extends VectorValueState<JsonValue> {}
 // The stroke's dashes group as one replaceable set (null when no slot is active;
 // an empty pattern when only Offset is); inactive dash, gap or Offset slots read
-// null, and keyed/expressionEnabled cover every active slot.
+// null, and keyed/expressionEnabled cover every active slot. `expressions` lists
+// the driven slots by setExpression field name, present only while at least one
+// slot is driven (older hosts omit it).
 export interface VectorDashesState {
   pattern: { dash: number | null; gap: number | null }[];
   offset: number | null;
   keyed: boolean;
   expressionEnabled: boolean;
+  expressions?: string[];
 }
 // Stage 17 item 7 (D29): one shape path modifier with the params inspection
 // could read. A param whose native property is missing or unreadable is
@@ -90,6 +93,9 @@ export interface VectorItemState {
   type?: VectorValueState<GradientType>;
   highlightLength?: VectorValueState<number>;
   highlightAngle?: VectorValueState<number>;
+  // A shape group's driven transform fields by setExpression field name,
+  // present only while at least one is driven (older hosts omit it).
+  transformExpressions?: string[];
 }
 // Pre-order, bounded inspection. Incomplete layers report no items and refuse
 // vector paint edits rather than guessing beyond the inspected bound.
@@ -518,11 +524,13 @@ function modifierState(matchName: unknown, value: unknown): boolean {
 }
 // The dashes group reports as one set: 1-3 pairs (each with at least one active
 // dash or gap; inactive members read null) plus the offset (0 when inactive),
-// with the flags of all its active children.
+// with the flags of all its active children. `expressions` (newer hosts) lists
+// the driven slots by field name and only appears while one is driven.
 function dashesState(value: unknown): boolean {
   if (!object(value)) return false;
+  const keys = Object.keys(value);
   if (
-    Object.keys(value).length !== 4 ||
+    (keys.length !== 4 && keys.length !== 5) ||
     typeof value.keyed !== "boolean" ||
     typeof value.expressionEnabled !== "boolean" ||
     !nullableFiniteValue(value.offset) ||
@@ -530,6 +538,18 @@ function dashesState(value: unknown): boolean {
     value.pattern.length > BATCH_CONTRACT.strokeDashes.pairs.length
   )
     return false;
+  if (keys.length === 5) {
+    const fields = BATCH_CONTRACT.strokeDashes.slots.map((slot) => slot[0]);
+    if (
+      !Array.isArray(value.expressions) ||
+      value.expressions.length < 1 ||
+      value.expressions.length > fields.length ||
+      new Set(value.expressions).size !== value.expressions.length ||
+      !value.expressions.every((name) => typeof name === "string" && fields.includes(name)) ||
+      value.expressionEnabled !== true
+    )
+      return false;
+  }
   // The pattern runs to the highest active pair: an earlier pair may be fully
   // inactive (AE activates slots in any order), the last one never is. An empty
   // pattern means only the Offset slot is active, so offset is then a number.
@@ -659,39 +679,41 @@ export function vectorsProblem(type: unknown, value: unknown): boolean {
     const optionalFields =
       item.matchName === shapes.fill
         ? ["fillRule"]
-        : item.matchName === shapes.rect
-          ? ["roundness", "size", "position"]
-          : item.matchName === shapes.ellipse
-            ? ["size", "position"]
-            : item.matchName === shapes.polygon
-              ? [
-                  "starType",
-                  "points",
-                  "position",
-                  "rotation",
-                  "outerRadius",
-                  "outerRoundness",
-                  "innerRadius",
-                  "innerRoundness"
-                ]
-              : item.matchName === shapes.pathGroup
-                ? ["shape"]
-                : item.matchName === shapes.gradientFill
-                  ? ["type", "start", "end", "highlightLength", "highlightAngle", "opacity"]
-                  : item.matchName === shapes.gradientStroke
-                    ? [
-                        "type",
-                        "start",
-                        "end",
-                        "highlightLength",
-                        "highlightAngle",
-                        "opacity",
-                        "width",
-                        "lineCap",
-                        "lineJoin",
-                        "miterLimit"
-                      ]
-                    : [];
+        : item.matchName === shapes.group
+          ? ["transformExpressions"]
+          : item.matchName === shapes.rect
+            ? ["roundness", "size", "position"]
+            : item.matchName === shapes.ellipse
+              ? ["size", "position"]
+              : item.matchName === shapes.polygon
+                ? [
+                    "starType",
+                    "points",
+                    "position",
+                    "rotation",
+                    "outerRadius",
+                    "outerRoundness",
+                    "innerRadius",
+                    "innerRoundness"
+                  ]
+                : item.matchName === shapes.pathGroup
+                  ? ["shape"]
+                  : item.matchName === shapes.gradientFill
+                    ? ["type", "start", "end", "highlightLength", "highlightAngle", "opacity"]
+                    : item.matchName === shapes.gradientStroke
+                      ? [
+                          "type",
+                          "start",
+                          "end",
+                          "highlightLength",
+                          "highlightAngle",
+                          "opacity",
+                          "width",
+                          "lineCap",
+                          "lineJoin",
+                          "miterLimit"
+                        ]
+                      : [];
     if (
       !Object.keys(item).every((key) =>
         ["path", "matchName", ...requiredFields, ...optionalFields].includes(key)
@@ -731,6 +753,20 @@ export function vectorsProblem(type: unknown, value: unknown): boolean {
       }
       if (field === "shape") {
         if (!vectorPathSummaryState(item.shape)) return true;
+        continue;
+      }
+      if (field === "transformExpressions") {
+        const names = Object.keys(BATCH_CONTRACT.shapeGroupTransform.fields);
+        if (
+          !Array.isArray(item.transformExpressions) ||
+          item.transformExpressions.length < 1 ||
+          item.transformExpressions.length > names.length ||
+          new Set(item.transformExpressions).size !== item.transformExpressions.length ||
+          !item.transformExpressions.every(
+            (name) => typeof name === "string" && names.includes(name)
+          )
+        )
+          return true;
         continue;
       }
       const isGradientItem =

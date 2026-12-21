@@ -509,8 +509,21 @@ an orbit or pivot, driven by Expression Controls that typed operations create
 With `vector` (the path from `ae_inspect_layers`) it drives one value of a shape
 layer: `path`, `size`, `position`, `roundness`, star values, fill and stroke
 `color`, `opacity` and `width`, trim `start`, `end` and `offset`, and the numeric
-modifier values. A wrong name is refused with the names that part has. A path
-expression must return a path:
+modifier values. On a shape group it drives the group transform (`anchorPoint`,
+`position`, `scale`, `skew`, `skewAxis`, `rotation`, `opacity`), and on a solid
+stroke its dash slots (`dash1`, `gap1` … `dash3`, `gap3`, `dashOffset`) — a slot
+takes an expression only while it exists, so add the dashes with `setStroke`
+first (with `"offset": 0` for `dashOffset`); each slot keeps its own expression. Marching dashes:
+
+```json
+{"op": "setStroke", "layer": {"id": 431}, "vector": [1, 2],
+ "stroke": {"dashes": {"pattern": [{"dash": 12, "gap": 8}], "offset": 0}}}
+{"op": "setExpression", "layer": {"id": 431}, "vector": [1, 2], "property": "dashOffset",
+ "expression": "time * -60"}
+```
+
+A wrong name is refused with the names that part has. A path expression must
+return a path:
 
 ```json
 {"op": "setExpression", "layer": {"id": 431}, "vector": [1, 3], "property": "end",

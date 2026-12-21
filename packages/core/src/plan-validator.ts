@@ -41,6 +41,7 @@ import {
   type StrokeLineJoin,
   type StarType,
   type StrokeDashes,
+  type VectorDashesState,
   type BatchTrimKey,
   type PlanStrokePatch,
   type VectorState,
@@ -324,14 +325,32 @@ type PaintField =
   | "type"
   | "highlightLength"
   | "highlightAngle";
+interface PaintFlag {
+  keyed: boolean;
+  expressionEnabled: boolean;
+}
+// One dash slot: active only while AE shows it (canSetExpression), and each
+// active slot carries its own expression (AE 2026 probe).
+interface DashSlotFlag {
+  active: boolean;
+  expressionEnabled: boolean;
+}
+// The dashes group model: per-slot state is the source of truth; the aggregate
+// expressionEnabled flag is recomputed from it.
+interface DashesPaint extends PaintFlag {
+  slots: Record<string, DashSlotFlag>;
+}
 interface VectorNode {
   matchName: string;
   children?: VectorNode[];
-  paint?: Partial<Record<PaintField, { keyed: boolean; expressionEnabled: boolean }>>;
+  paint?: Partial<Record<PaintField, PaintFlag>> & { dashes?: DashesPaint };
   lineJoin?: StrokeLineJoin;
   starType?: StarType;
   // D33: a gradient's static type; null when keyed, expression-driven or unread.
   gradientType?: GradientType | null;
+  // A shape group's transform values by setExpression field name (all seven
+  // take expressions, AE 2026); only their driven state is modeled.
+  transform?: Record<string, { expressionEnabled: boolean }>;
   // Stage 17 item 7 (D29): a shape modifier's type and readable param state.
   modifier?: {
     type: ShapeModifierType;
@@ -340,6 +359,64 @@ interface VectorNode {
 }
 const SHAPES = BATCH_CONTRACT.shapes;
 const SHAPE_MODIFIERS = BATCH_CONTRACT.shapeModifiers.types;
+// The seven dash slots by setExpression field name, in native order (D20
+// extension: each active slot carries its own expression, AE 2026).
+const DASH_SLOT_FIELDS: readonly string[] = BATCH_CONTRACT.strokeDashes.slots.map(
+  (slot) => slot[0]
+);
+const GROUP_TRANSFORM_FIELDS: readonly string[] = Object.keys(
+  BATCH_CONTRACT.shapeGroupTransform.fields
+);
+function isDashSlotField(property: string): boolean {
+  return DASH_SLOT_FIELDS.includes(property);
+}
+function isGroupTransformField(property: string): boolean {
+  return GROUP_TRANSFORM_FIELDS.includes(property);
+}
+// Fresh per-slot dash state: every slot inactive and undriven; a dashes set
+// activates pair n's dash and gap, and the offset only when the set names it.
+function dashSlotsFromSet(dashes: StrokeDashes | null | undefined): Record<string, DashSlotFlag> {
+  const slots: Record<string, DashSlotFlag> = {};
+  for (const field of DASH_SLOT_FIELDS) slots[field] = { active: false, expressionEnabled: false };
+  if (dashes) {
+    dashes.pattern.forEach((_pair, index) => {
+      slots[DASH_SLOT_FIELDS[index * 2]!]!.active = true;
+      slots[DASH_SLOT_FIELDS[index * 2 + 1]!]!.active = true;
+    });
+    if (dashes.offset !== undefined) slots["dashOffset"]!.active = true;
+  }
+  return slots;
+}
+// Per-slot state from an inspection: a slot is active while its value reads
+// non-null; the driven list names the driven slots. An older host omits the
+// list, so the aggregate flag then marks every active slot as driven (the host
+// preflight stays authoritative for the exact slot).
+function dashSlotsFromInspection(
+  dashes: VectorDashesState | null | undefined
+): Record<string, DashSlotFlag> {
+  const slots = dashSlotsFromSet(null);
+  if (!dashes) return slots;
+  dashes.pattern.forEach((pair, index) => {
+    if (pair.dash !== null) slots[DASH_SLOT_FIELDS[index * 2]!]!.active = true;
+    if (pair.gap !== null) slots[DASH_SLOT_FIELDS[index * 2 + 1]!]!.active = true;
+  });
+  if (dashes.offset !== null) slots["dashOffset"]!.active = true;
+  const driven =
+    dashes.expressions ??
+    (dashes.expressionEnabled ? DASH_SLOT_FIELDS.filter((field) => slots[field]!.active) : []);
+  for (const field of driven) if (slots[field]) slots[field]!.expressionEnabled = true;
+  return slots;
+}
+// The aggregate flag is recomputed from the per-slot state.
+function recomputeDashesExpression(dashes: DashesPaint): void {
+  dashes.expressionEnabled = Object.values(dashes.slots).some((slot) => slot.expressionEnabled);
+}
+// A group's seven transform values, none driven (a native group always has them).
+function freshGroupTransform(): Record<string, { expressionEnabled: boolean }> {
+  const transform: Record<string, { expressionEnabled: boolean }> = {};
+  for (const field of GROUP_TRANSFORM_FIELDS) transform[field] = { expressionEnabled: false };
+  return transform;
+}
 // A polystar's Star Type decides whether the inner-radius fields exist; when
 // inspection could not read it, they refuse rather than assume polygon mode.
 const STAR_ONLY_GEOMETRY_FIELDS: readonly string[] = (
@@ -383,7 +460,6 @@ export function vectorTree(state: VectorState | null): Model["vectors"] {
       "lineCap",
       "lineJoin",
       "miterLimit",
-      "dashes",
       "roundness",
       "size",
       "position",
@@ -401,16 +477,23 @@ export function vectorTree(state: VectorState | null): Model["vectors"] {
       "highlightAngle"
     ] as const) {
       const paint = item[field];
-      // An empty dashes group is writable (setting dashes creates the pairs), so
-      // it always has a model entry even when the inspection reports null.
       if (paint)
         node.paint = {
           ...node.paint,
           [field]: { keyed: paint.keyed, expressionEnabled: paint.expressionEnabled }
         };
-      else if (field === "dashes")
-        node.paint = { ...node.paint, dashes: { keyed: false, expressionEnabled: false } };
     }
+    // An empty dashes group is writable (setting dashes creates the pairs), so
+    // it always has a model entry even when the inspection reports null.
+    const dashState = item.dashes;
+    const dashSlots = dashSlotsFromInspection(dashState);
+    const dashesPaint: DashesPaint = {
+      keyed: dashState ? dashState.keyed : false,
+      expressionEnabled: false,
+      slots: dashSlots
+    };
+    recomputeDashesExpression(dashesPaint);
+    node.paint = { ...node.paint, dashes: dashesPaint };
     if (item.shape)
       node.paint = {
         ...node.paint,
@@ -419,6 +502,12 @@ export function vectorTree(state: VectorState | null): Model["vectors"] {
     if (item.matchName === SHAPES.group) {
       node.children = [];
       groups.set(item.path.join("/"), node.children);
+      // A group always has its seven transform values; the inspection lists
+      // the driven ones (older hosts omit the list, so none read as driven).
+      const driven = item.transformExpressions ?? [];
+      node.transform = {};
+      for (const field of GROUP_TRANSFORM_FIELDS)
+        node.transform[field] = { expressionEnabled: driven.includes(field) };
     }
     groups.get(item.path.slice(0, -1).join("/"))!.push(node);
   }
@@ -471,7 +560,11 @@ function modifierNode(type: ShapeModifierType, params: ShapeModifierParams): Vec
   }
   return out;
 }
-function paintNode(kind: "fill" | "stroke", lineJoin?: StrokeLineJoin): VectorNode {
+function paintNode(
+  kind: "fill" | "stroke",
+  lineJoin?: StrokeLineJoin,
+  dashes?: StrokeDashes | null
+): VectorNode {
   const paint = { keyed: false, expressionEnabled: false };
   return {
     matchName: SHAPES[kind],
@@ -486,7 +579,12 @@ function paintNode(kind: "fill" | "stroke", lineJoin?: StrokeLineJoin): VectorNo
             lineCap: paint,
             lineJoin: paint,
             miterLimit: paint,
-            dashes: paint
+            // A fresh stroke's dash slots activate only from its own set.
+            dashes: {
+              keyed: keyedDashes(dashes),
+              expressionEnabled: false,
+              slots: dashSlotsFromSet(dashes)
+            }
           }
   };
 }
@@ -1478,6 +1576,7 @@ export function validatePlan(
               ? [
                   {
                     matchName: SHAPES.group,
+                    transform: freshGroupTransform(),
                     children: [
                       ...(op.shape === "path" && "contours" in op
                         ? op.contours.map(() => ({
@@ -2081,7 +2180,11 @@ export function validatePlan(
           group.splice(
             op.index - 1,
             0,
-            paintNode(kind, op.op === "setStroke" ? (op.stroke.lineJoin ?? "miter") : undefined)
+            paintNode(
+              kind,
+              op.op === "setStroke" ? (op.stroke.lineJoin ?? "miter") : undefined,
+              op.op === "setStroke" ? op.stroke.dashes : undefined
+            )
           );
           continue;
         }
@@ -2112,8 +2215,15 @@ export function validatePlan(
           if (field === "colorKeys") {
             for (const key of patch.colorKeys!) time(key.frame);
             paint.keyed = true;
-          } else if (field === "dashes") paint.keyed = keyedDashes(dashes ?? null);
-          else if (paint.keyed)
+          } else if (field === "dashes") {
+            // A dash set replaces all seven slots; the aggregate check above
+            // refused while any slot was driven, so none stays driven.
+            node.paint!.dashes = {
+              keyed: keyedDashes(dashes ?? null),
+              expressionEnabled: false,
+              slots: dashSlotsFromSet(dashes)
+            };
+          } else if (paint.keyed)
             reject("INVALID_VALUE", "Static paint edits refuse keyed paint properties.");
         }
         if (op.op === "setStroke" && op.stroke.lineJoin !== undefined)
@@ -2521,6 +2631,7 @@ export function validatePlan(
       }
       if (op.op === "setExpression") {
         let target: { expressionEnabled: boolean };
+        let dashAggregate: DashesPaint | null = null;
         if (op.vector !== undefined) {
           const node = contents(model, op.vector.slice(0, -1))[
             op.vector[op.vector.length - 1]! - 1
@@ -2537,10 +2648,30 @@ export function validatePlan(
             );
           if (op.property.startsWith("highlight") && node.gradientType !== "radial")
             reject("UNSUPPORTED", "Highlight values exist only on a radial gradient.");
-          const found =
-            node.modifier?.params[op.property] ?? node.paint?.[op.property as PaintField];
-          if (!found) reject("PROPERTY_NOT_FOUND", "The inspected shape property is unavailable.");
-          target = found;
+          if (node.matchName === SHAPES.stroke && isDashSlotField(op.property)) {
+            // A dash slot takes an expression only while active (AE 2026); each
+            // active slot carries its own expression.
+            const dashes = node.paint?.dashes;
+            const slot = dashes?.slots[op.property];
+            if (!dashes || !slot || !slot.active)
+              reject(
+                "PROPERTY_NOT_FOUND",
+                "This dash slot is inactive; add the dashes with setStroke first (dashOffset needs an offset value)."
+              );
+            target = slot;
+            dashAggregate = dashes;
+          } else if (node.matchName === SHAPES.group && isGroupTransformField(op.property)) {
+            const field = node.transform?.[op.property];
+            if (!field)
+              reject("PROPERTY_NOT_FOUND", "The inspected shape property is unavailable.");
+            target = field;
+          } else {
+            const found =
+              node.modifier?.params[op.property] ?? node.paint?.[op.property as PaintField];
+            if (!found)
+              reject("PROPERTY_NOT_FOUND", "The inspected shape property is unavailable.");
+            target = found;
+          }
         } else if (op.effect === undefined) {
           const rawPath = KEY_PROPERTY_ALIASES[op.property as keyof typeof KEY_PROPERTY_ALIASES];
           const path = rawPath.join("/");
@@ -2603,6 +2734,7 @@ export function validatePlan(
         if (op.expression === null && !target.expressionEnabled)
           reject("INVALID_VALUE", "The property has no expression to remove.");
         target.expressionEnabled = op.expression !== null;
+        if (dashAggregate) recomputeDashesExpression(dashAggregate);
         continue;
       }
       if (op.op === "applyPreset") {

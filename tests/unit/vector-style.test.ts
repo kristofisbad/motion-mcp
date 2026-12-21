@@ -2009,7 +2009,9 @@ test("ES3 7-slot dashes inspect partial or offset-only states, deactivate excess
       pattern: [{ dash: 10, gap: null }],
       offset: 2,
       keyed: false,
-      expressionEnabled: true
+      expressionEnabled: true,
+      // The driven slot is listed by its setExpression field name.
+      expressions: ["dashOffset"]
     });
     const refused = f.apply([
       { op: "setStroke", layer: user, vector: [1, 2], stroke: { dashes: null } }

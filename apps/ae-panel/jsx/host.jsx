@@ -656,11 +656,15 @@
       offset = null,
       last = -1,
       values = [],
+      driven = [],
+      fields = {},
+      out,
       i,
       k,
       child,
       snap;
     if (!group) return false;
+    for (k = 0; k < dashes.slots.length; k += 1) fields[dashes.slots[k][1]] = dashes.slots[k][0];
     for (k = 0; k < dashes.pairs.length; k += 1) {
       values[k] = [null, null];
       for (i = 0; i < 2; i += 1) {
@@ -670,7 +674,10 @@
         snap = paintSnapshot(group, dashes.pairs[k][i], 0, comp);
         if (!snap) return false;
         if (snap.keyed) flags.keyed = true;
-        if (snap.expressionEnabled) flags.expressionEnabled = true;
+        if (snap.expressionEnabled) {
+          flags.expressionEnabled = true;
+          driven[driven.length] = fields[dashes.pairs[k][i]];
+        }
         values[k][i] = snap.value;
         last = k;
       }
@@ -681,18 +688,24 @@
       snap = paintSnapshot(group, dashes.offsetProperty, 0, comp);
       if (!snap) return false;
       if (snap.keyed) flags.keyed = true;
-      if (snap.expressionEnabled) flags.expressionEnabled = true;
+      if (snap.expressionEnabled) {
+        flags.expressionEnabled = true;
+        driven[driven.length] = fields[dashes.offsetProperty];
+      }
       offset = snap.value;
     }
     if (last < 0 && offset === null) return null;
     for (k = 0; k <= last; k += 1)
       pattern[pattern.length] = { dash: values[k][0], gap: values[k][1] };
-    return {
+    out = {
       pattern: pattern,
       offset: offset,
       keyed: flags.keyed,
       expressionEnabled: flags.expressionEnabled
     };
+    // The driven slots by field name, listed only while at least one is driven.
+    if (driven.length > 0) out.expressions = driven;
+    return out;
   }
   function shapePropertyValue(property, raw) {
     if (raw && typeof raw === "object" && raw.vertices instanceof Array)
@@ -809,7 +822,12 @@
         contents,
         modifier,
         fillRuleProp,
-        fillRuleLabel;
+        fillRuleLabel,
+        transformSpec,
+        transformGroup,
+        transformKey,
+        transformProp,
+        transformDriven;
       for (i = 1; i <= group.numProperties && complete; i += 1) {
         if (items.length >= limits.vectorItems) {
           complete = false;
@@ -954,6 +972,20 @@
           entry.start = color;
           entry.end = opacity;
           entry.offset = width;
+        } else if (item.matchName === shapes.group) {
+          // The group's driven transform fields, listed only while at least
+          // one is driven (all seven take expressions, AE 2026).
+          transformSpec = contract.batch.shapeGroupTransform;
+          transformGroup = item.property(transformSpec.group);
+          transformDriven = [];
+          if (transformGroup)
+            for (transformKey in transformSpec.fields)
+              if (own(transformSpec.fields, transformKey)) {
+                transformProp = transformGroup.property(transformSpec.fields[transformKey]);
+                if (transformProp && transformProp.expressionEnabled)
+                  transformDriven[transformDriven.length] = transformKey;
+              }
+          if (transformDriven.length > 0) entry.transformExpressions = transformDriven;
         } else {
           modifier = shapeModifier(item.matchName);
           if (modifier) entry.modifier = modifierSnapshot(item, modifier, comp);

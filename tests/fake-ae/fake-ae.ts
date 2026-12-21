@@ -106,11 +106,20 @@ export interface FakePaint {
   // Key count when keyed (the inspection reports it).
   keys?: number;
 }
+export interface FakeDashSlot {
+  expressionEnabled: boolean;
+  expression?: string;
+}
 export interface FakeDashes {
   pattern: { dash: number | null; gap: number | null }[];
   offset: number | null;
   keyed: boolean;
   expressionEnabled: boolean;
+  // Per-slot expression state by setExpression field name; the inspection
+  // lists the driven names. The aggregate flag is recomputed from it.
+  slots?: Record<string, FakeDashSlot>;
+  // Inspection output: the driven slot field names (flatten converts slots).
+  expressions?: string[];
 }
 export interface FakeVectorNode {
   matchName: string;
@@ -154,9 +163,35 @@ export interface FakeVectorNode {
   end?: FakePaint;
   highlightLength?: FakePaint;
   highlightAngle?: FakePaint;
+  // A shape group's transform values by setExpression field name (all seven
+  // take expressions, AE 2026); the inspection lists the driven names.
+  transform?: Record<string, FakeDashSlot>;
 }
 const VECTORS = BATCH_CONTRACT.shapes;
 const SHAPE_MODIFIERS = BATCH_CONTRACT.shapeModifiers.types;
+// The seven dash slots by setExpression field name, in native order (each
+// active slot carries its own expression, AE 2026).
+const DASH_SLOT_FIELDS: readonly string[] = BATCH_CONTRACT.strokeDashes.slots.map(
+  (slot) => slot[0]
+);
+const GROUP_TRANSFORM_FIELDS: readonly string[] = Object.keys(
+  BATCH_CONTRACT.shapeGroupTransform.fields
+);
+// A dash slot is active while its value reads non-null (the inspection shape).
+function fakeDashSlotActive(dashes: FakeDashes, field: string): boolean {
+  const index = DASH_SLOT_FIELDS.indexOf(field);
+  if (index < 0) return false;
+  if (index === DASH_SLOT_FIELDS.length - 1) return dashes.offset !== null;
+  const pair = dashes.pattern[Math.floor(index / 2)];
+  if (!pair) return false;
+  return index % 2 === 0 ? pair.dash !== null : pair.gap !== null;
+}
+// The aggregate flag recomputed from the per-slot state.
+function recomputeFakeDashesExpression(dashes: FakeDashes): void {
+  dashes.expressionEnabled = Object.values(dashes.slots ?? {}).some(
+    (slot) => slot.expressionEnabled
+  );
+}
 // A freshly added modifier starts at AE's own defaults.
 function fakeModifier(type: ShapeModifierType): FakeVectorNode {
   const spec = SHAPE_MODIFIERS[type],
@@ -904,6 +939,25 @@ function shapeExpressionTarget(
     reject("PROPERTY_NOT_FOUND", "No such expression field.");
   if (op.property.startsWith("highlight") && node.type?.value !== 2)
     reject("UNSUPPORTED", "Highlight values exist only on a radial gradient.");
+  if (node.matchName === VECTORS.stroke && DASH_SLOT_FIELDS.includes(op.property)) {
+    // A dash slot takes an expression only while active (AE 2026); each active
+    // slot carries its own expression.
+    const dashes = node.dashes;
+    if (dashes === undefined) reject("PROPERTY_NOT_FOUND", "Missing paint property.");
+    if (dashes === null || !fakeDashSlotActive(dashes, op.property))
+      reject(
+        "PROPERTY_NOT_FOUND",
+        "This dash slot is inactive; add the dashes with setStroke first."
+      );
+    if (!dashes.slots) dashes.slots = {};
+    const slot = (dashes.slots[op.property] ??= { expressionEnabled: false });
+    return slot;
+  }
+  if (node.matchName === VECTORS.group && GROUP_TRANSFORM_FIELDS.includes(op.property)) {
+    const field = node.transform?.[op.property];
+    if (!field) reject("PROPERTY_NOT_FOUND", "Missing shape property.");
+    return field;
+  }
   const property =
     node.modifier?.params[op.property] ??
     (op.property === "path"
@@ -911,6 +965,16 @@ function shapeExpressionTarget(
       : (node as unknown as Record<string, FakeVectorPaint | undefined>)[op.property]);
   if (!property) reject("PROPERTY_NOT_FOUND", "Missing shape property.");
   return property;
+}
+// After a shape expression write, recompute the aggregate dash flag from the
+// per-slot state (the slot itself was mutated through the returned target).
+function recomputeShapeExpressionAggregates(
+  layer: FakeLayer,
+  op: Extract<BatchOperation, { op: "setShapeExpression" }>
+): void {
+  const node = vectorGroup(layer, op.vector.slice(0, -1))[op.vector.at(-1)! - 1];
+  if (node?.matchName === VECTORS.stroke && node.dashes && DASH_SLOT_FIELDS.includes(op.property))
+    recomputeFakeDashesExpression(node.dashes);
 }
 function editExpression(
   layer: FakeLayer,
@@ -928,6 +992,7 @@ function editExpression(
     if (!target.expressionEnabled) reject("INVALID_VALUE", "No expression to remove.");
     target.expressionEnabled = false;
     delete target.expression;
+    if (op.op === "setShapeExpression") recomputeShapeExpressionAggregates(layer, op);
     return;
   }
   if (env.engine !== "javascript-1.0")
@@ -938,8 +1003,10 @@ function editExpression(
   if (error !== null) {
     target.expressionEnabled = false;
     delete target.expression;
+    if (op.op === "setShapeExpression") recomputeShapeExpressionAggregates(layer, op);
     reject("INVALID_VALUE", "setExpression expression error: " + error.slice(0, 300));
   }
+  if (op.op === "setShapeExpression") recomputeShapeExpressionAggregates(layer, op);
 }
 // ---- rename expression guard (field report 2) ----
 // Mirrors the host preflight (batch.jsx checkRenameExpressions /
@@ -1846,6 +1913,22 @@ function flatten(nodes: FakeVectorNode[], prefix: number[] = []): JsonValue[] {
       delete s.geometry;
       delete s.keyList;
     }
+    // Per-slot dash state and group transform state are model-internal; the
+    // inspection lists the driven field names in native order, only while one
+    // is driven.
+    const dashes = entry.dashes as FakeDashes | null | undefined;
+    if (dashes && dashes.slots) {
+      const driven = DASH_SLOT_FIELDS.filter((field) => dashes.slots?.[field]?.expressionEnabled);
+      if (driven.length > 0) dashes.expressions = driven;
+      delete dashes.slots;
+    }
+    if (node.transform) {
+      const driven = GROUP_TRANSFORM_FIELDS.filter(
+        (field) => node.transform?.[field]?.expressionEnabled
+      );
+      if (driven.length > 0) entry.transformExpressions = driven;
+      delete entry.transform;
+    }
     return [entry as unknown as JsonValue, ...(children ? flatten(children, path) : [])];
   });
 }
@@ -2275,6 +2358,10 @@ function createdVectors(
       matchName: VECTORS.group,
       name: "Group 1",
       enabled: true,
+      // A native group always has its seven transform values, none driven.
+      transform: Object.fromEntries(
+        GROUP_TRANSFORM_FIELDS.map((field) => [field, { expressionEnabled: false }])
+      ),
       children: [...geomNodes, fillNode]
     }
   ];

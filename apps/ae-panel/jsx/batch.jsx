@@ -4084,8 +4084,8 @@ function paintVectorNode(matchName, style) {
     node.paint.lineCap = flags();
     node.paint.lineJoin = flags();
     node.paint.miterLimit = flags();
-    // A fresh stroke has an empty dashes group: settable, never keyed.
-    node.paint.dashes = flags();
+    // A fresh stroke's dash slots activate only from its own set.
+    node.paint.dashes = dashesFromSet(style && own(style, "dashes") ? style.dashes : null);
     node.lineJoinValue =
       style && own(style, "lineJoin")
         ? contract.batch.strokeLineJoins[style.lineJoin]
@@ -4163,7 +4163,14 @@ function createdVectorNodes(op) {
     children[children.length] = node;
   }
   children[children.length] = paintVectorNode(shapes.fill);
-  return [{ matchName: shapes.group, children: children, paint: null }];
+  return [
+    {
+      matchName: shapes.group,
+      children: children,
+      paint: null,
+      transform: freshGroupTransform()
+    }
+  ];
 }
 // A clone's vector model is an independent deep copy (paint and modifier
 // flags, gradient type, line join, star type, children): preflight mutates
@@ -4192,19 +4199,31 @@ function nativeVectorNodes(layer) {
   }
   // Any expression-driven dash, gap or offset refuses the whole set; keyed
   // slots are rewritable and report their keys in the aggregate flag (D20).
+  // Per-slot state is the source of truth: a slot is active only while
+  // canSetExpression is true, and each slot carries its own expression.
   function dashesFlags(item) {
     var spec = contract.batch.strokeDashes,
       group = item.property(spec.group),
-      flagsOut = { keyed: false, expressionEnabled: false },
+      flagsOut = { keyed: false, expressionEnabled: false, slots: {} },
       i,
-      child;
+      child,
+      field;
     if (!group) return null;
     for (i = 1; i <= group.numProperties; i += 1) {
       child = group.property(i);
       if (!child) return null;
       if (child.numKeys > 0) flagsOut.keyed = true;
-      if (child.expressionEnabled) flagsOut.expressionEnabled = true;
     }
+    for (i = 0; i < spec.slots.length; i += 1) {
+      field = spec.slots[i][0];
+      child = group.property(spec.slots[i][1]);
+      if (!child) return null;
+      flagsOut.slots[field] = {
+        active: child.canSetExpression === true,
+        expressionEnabled: !!child.expressionEnabled
+      };
+    }
+    recomputeDashesExpression(flagsOut);
     return flagsOut;
   }
   function read(group, depth) {
@@ -4298,6 +4317,20 @@ function nativeVectorNodes(layer) {
       if (modifierType(item.matchName) !== null)
         node.modifier = modifierFlags(item, modifierType(item.matchName));
       if (item.matchName === shapes.group) {
+        var tgSpec = contract.batch.shapeGroupTransform,
+          tg = item.property(tgSpec.group),
+          tgKey,
+          tgProp;
+        // A group always has its seven transform values; only their driven
+        // state is modeled (all seven take expressions, AE 2026).
+        node.transform = {};
+        for (tgKey in tgSpec.fields)
+          if (own(tgSpec.fields, tgKey)) {
+            tgProp = tg ? tg.property(tgSpec.fields[tgKey]) : null;
+            node.transform[tgKey] = {
+              expressionEnabled: !!(tgProp && tgProp.expressionEnabled)
+            };
+          }
         contents = item.property(shapes.contents);
         if (!contents) fail("PROPERTY_NOT_FOUND", "A vector group has no contents.");
         if (depth >= limits.vectorDepth && contents.numProperties > 0)
@@ -4562,10 +4595,11 @@ function preflightPaint(nodes, op, comp) {
         node.paint[paintKey].keyed = true;
       } else if (key === "dashes") {
         // A dash set replaces all seven slots, so keyed slots are rewritable:
-        // their keys are removed before the write (D20).
+        // their keys are removed before the write (D20). The aggregate check
+        // above refused while any slot was driven, so none stays driven.
         keyed = dashSetKeys(style.dashes);
         for (i = 0; i < keyed.length; i += 1) frameTime(comp, keyed[i].frame);
-        node.paint.dashes.keyed = keyed.length > 0;
+        node.paint.dashes = dashesFromSet(style.dashes);
       } else if (node.paint[paintKey].keyed)
         fail("INVALID_VALUE", "Static paint edits refuse keyed paint properties.");
     }
@@ -11721,20 +11755,79 @@ function preflightExpression(op, layer, slots, expressionModels, identity, three
   expressionModels[key] = op.expression !== null;
 }
 // The matchName path of one shape value that takes an expression, or null.
+// A table entry is a matchName string or a matchName path (group transforms
+// and stroke dashes live under a child group).
 function shapeExpressionPath(matchName, field) {
   var spec = contract.batch.shapeExpressions,
-    type;
-  if (own(spec, matchName)) return own(spec[matchName], field) ? [spec[matchName][field]] : null;
+    type,
+    entry;
+  if (own(spec, matchName)) {
+    if (!own(spec[matchName], field)) return null;
+    entry = spec[matchName][field];
+    return typeof entry === "string" ? [entry] : entry;
+  }
   type = modifierType(matchName);
   if (type === null) return null;
   spec = contract.batch.shapeModifiers.types[type].params;
   if (!own(spec, field) || spec[field].kind === "enum") return null;
   return spec[field].prop;
 }
+// The dash slot field name for a setExpression property, or null.
+function dashSlotField(property) {
+  var slots = contract.batch.strokeDashes.slots,
+    i;
+  for (i = 0; i < slots.length; i += 1) if (slots[i][0] === property) return property;
+  return null;
+}
+// Fresh per-slot dash state: every slot inactive and undriven; a set activates
+// pair n's dash and gap, and the offset only when the set names it.
+function dashSlotsFromSet(dashes) {
+  var spec = contract.batch.strokeDashes,
+    slots = {},
+    i,
+    field;
+  for (i = 0; i < spec.slots.length; i += 1) {
+    field = spec.slots[i][0];
+    slots[field] = { active: false, expressionEnabled: false };
+  }
+  if (dashes) {
+    for (i = 0; i < dashes.pattern.length; i += 1) {
+      slots[spec.slots[i * 2][0]].active = true;
+      slots[spec.slots[i * 2 + 1][0]].active = true;
+    }
+    if (own(dashes, "offset")) slots[spec.slots[spec.slots.length - 1][0]].active = true;
+  }
+  return slots;
+}
+// The aggregate flag recomputed from the per-slot state.
+function recomputeDashesExpression(dashes) {
+  var key;
+  dashes.expressionEnabled = false;
+  for (key in dashes.slots)
+    if (own(dashes.slots, key) && dashes.slots[key].expressionEnabled)
+      dashes.expressionEnabled = true;
+}
+// A fresh dashes model entry for a set; none driven (a set is refused while
+// any slot is driven, checked by the caller against the aggregate flag).
+function dashesFromSet(dashes) {
+  var out = { keyed: false, expressionEnabled: false, slots: dashSlotsFromSet(dashes) };
+  if (dashes) out.keyed = dashSetKeys(dashes).length > 0;
+  return out;
+}
+// A group's seven transform values, none driven (a native group always has them).
+function freshGroupTransform() {
+  var fields = contract.batch.shapeGroupTransform.fields,
+    out = {},
+    key;
+  for (key in fields) if (own(fields, key)) out[key] = { expressionEnabled: false };
+  return out;
+}
 function preflightShapeExpression(nodes, op) {
   var group = vectorGroupNodes(nodes, op.vector.slice(0, op.vector.length - 1)),
     node = group[op.vector[op.vector.length - 1] - 1],
-    flags = null;
+    flags = null,
+    dashes = null,
+    slot = null;
   if (op.expression !== null) requireExpressionEngine();
   if (!node) fail("PROPERTY_NOT_FOUND", "The vector item does not exist.");
   if (shapeExpressionPath(node.matchName, op.property) === null)
@@ -11744,12 +11837,32 @@ function preflightShapeExpression(nodes, op) {
     node.gradientTypeValue !== contract.batch.gradientTypes.radial
   )
     fail("UNSUPPORTED", "Highlight values exist only on a radial gradient.");
-  if (node.modifier) flags = node.modifier.params[op.property];
-  else if (node.paint) flags = node.paint[op.property];
-  if (!flags) fail("PROPERTY_NOT_FOUND", "The shape property is unavailable.");
+  if (node.matchName === contract.batch.shapes.stroke && dashSlotField(op.property) !== null) {
+    // A dash slot takes an expression only while active (AE 2026); each active
+    // slot carries its own expression.
+    dashes = node.paint ? node.paint.dashes : null;
+    slot = dashes ? dashes.slots[op.property] : null;
+    if (!slot || !slot.active)
+      fail(
+        "PROPERTY_NOT_FOUND",
+        "This dash slot is inactive; add the dashes with setStroke first (dashOffset needs an offset value)."
+      );
+    flags = slot;
+  } else if (
+    node.matchName === contract.batch.shapes.group &&
+    own(contract.batch.shapeGroupTransform.fields, op.property)
+  ) {
+    flags = node.transform ? node.transform[op.property] : null;
+    if (!flags) fail("PROPERTY_NOT_FOUND", "The shape property is unavailable.");
+  } else {
+    if (node.modifier) flags = node.modifier.params[op.property];
+    else if (node.paint) flags = node.paint[op.property];
+    if (!flags) fail("PROPERTY_NOT_FOUND", "The shape property is unavailable.");
+  }
   if (op.expression === null && !flags.expressionEnabled)
     fail("INVALID_VALUE", "The property has no expression to remove.");
   flags.expressionEnabled = op.expression !== null;
+  if (dashes) recomputeDashesExpression(dashes);
 }
 function applyShapeExpression(op, layer, comp) {
   var group = vectorContents(layer, op.vector.slice(0, op.vector.length - 1)),

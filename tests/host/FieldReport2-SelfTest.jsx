@@ -1,6 +1,8 @@
 // Native checks for the field report 2 operations; no AI code, no compiled fixtures.
 // Covers: expressions on shape values (path, trim, colour, modifier, radial highlight),
-// a failing one removed again, clearing; path points read back exactly (static, keyed,
+// expressions on stroke dash slots and group transforms (per-slot state, inactive
+// refusals, the driven-set rule, inspection lists), a failing one removed again,
+// clearing; path points read back exactly (static, keyed,
 // mask, over budget) and usable by setShapeGeometry; copyLayers with keys, effects,
 // masks, parents, mattes, effect layer links, locked/hidden state, stacking, untouched
 // sources, restored selection, its refusals and exact cleanup.
@@ -33,6 +35,7 @@
     copy,
     pathProperty,
     big,
+    dashGroup,
     i;
   function require(ok, label) {
     if (!ok) throw new Error(label);
@@ -235,6 +238,96 @@
     );
     out = apply(a.id, [expr([1, 3], "end", null)]);
     check(!ok(out) && out.indexOf("INVALID_VALUE") > 0, "clearing nothing refuses: " + out);
+
+    // 1b. Expressions on stroke dash slots and group transforms.
+    out = apply(a.id, [expr([1, 2], "dash1", "5")]);
+    check(
+      !ok(out) && out.indexOf("PROPERTY_NOT_FOUND") > 0 && out.indexOf("setStroke") > 0,
+      "an inactive dash slot refuses with the setStroke hint: " + out
+    );
+    out = apply(a.id, [
+      {
+        op: "setStroke",
+        layer: { id: shape.id },
+        vector: [1, 2],
+        stroke: { dashes: { pattern: [{ dash: 12, gap: 8 }], offset: 5 } }
+      },
+      expr([1, 2], "dash1", "10 + time"),
+      expr([1, 2], "dashOffset", "time * -60"),
+      expr([1], "rotation", "time * 45")
+    ]);
+    check(ok(out), "dash, offset and group rotation expressions apply: " + out);
+    dashGroup = contents.property(2).property("ADBE Vector Stroke Dashes");
+    check(
+      dashGroup.property("ADBE Vector Stroke Dash 1").expressionEnabled &&
+        dashGroup.property("ADBE Vector Stroke Offset").expressionEnabled &&
+        !dashGroup.property("ADBE Vector Stroke Gap 1").expressionEnabled,
+      "each driven slot keeps its own expression"
+    );
+    check(
+      shape
+        .property("ADBE Root Vectors Group")
+        .property(1)
+        .property("ADBE Vector Transform Group")
+        .property("ADBE Vector Rotation")
+        .valueAtTime(2, false) === 90,
+      "the group rotation follows its expression"
+    );
+    out = call("inspectLayers", { compId: a.id, layerIds: [shape.id] });
+    check(
+      out.indexOf('"expressions":["dash1","dashOffset"]') > 0,
+      "the dashes snapshot lists the driven slots: " + out
+    );
+    check(
+      out.indexOf('"transformExpressions":["rotation"]') > 0,
+      "the group lists its driven transform: " + out
+    );
+    out = apply(a.id, [
+      {
+        op: "setStroke",
+        layer: { id: shape.id },
+        vector: [1, 2],
+        stroke: { dashes: { pattern: [{ dash: 3, gap: 3 }] } }
+      }
+    ]);
+    check(
+      !ok(out) && out.indexOf("UNSUPPORTED") > 0,
+      "a driven slot refuses a dashes write: " + out
+    );
+    out = apply(a.id, [
+      expr([1, 2], "dash1", null),
+      {
+        op: "setStroke",
+        layer: { id: shape.id },
+        vector: [1, 2],
+        stroke: { dashes: null }
+      }
+    ]);
+    check(
+      !ok(out) && out.indexOf("UNSUPPORTED") > 0,
+      "clearing one of two driven slots does not free the set: " + out
+    );
+    out = apply(a.id, [
+      expr([1, 2], "dash1", null),
+      expr([1, 2], "dashOffset", null),
+      {
+        op: "setStroke",
+        layer: { id: shape.id },
+        vector: [1, 2],
+        stroke: { dashes: { pattern: [{ dash: 3, gap: 3 }] } }
+      }
+    ]);
+    check(ok(out), "clearing both driven slots frees the dashes write: " + out);
+    out = apply(a.id, [expr([1, 2], "gap1", null)]);
+    check(
+      !ok(out) && out.indexOf("INVALID_VALUE") > 0,
+      "removing a slot without an expression refuses: " + out
+    );
+    out = call("inspectLayers", { compId: a.id, layerIds: [shape.id] });
+    check(
+      out.indexOf('"expressions"') < 0 && out.indexOf('"transformExpressions":["rotation"]') > 0,
+      "the dash list disappears when nothing is driven: " + out
+    );
 
     // 2. Path points: only when asked, exact, and in the format plans take.
     before = revision(call("inspectComp", { compId: a.id }));
