@@ -10,7 +10,7 @@ applied plan is one undo step: one Ctrl+Z reverts it. The AI never sends
 scripts, and Motion MCP never saves, closes or overwrites your project.
 
 **Status:** beta. Windows 11 with After Effects 2026 and 2027 is tested; the
-panel loads in After Effects 2024 or newer. macOS is an untested beta.
+panel loads in After Effects 2024 or newer. A macOS installer is available.
 
 ## What it can do
 
@@ -36,7 +36,7 @@ No AI image or video generation: everything is native After Effects content.
      installer is not code-signed, so SmartScreen may warn: choose **More
      info → Run anyway**. It installs for your user only and needs no
      administrator rights.
-   - **macOS (beta):** `Motion-MCP-<version>-macOS.pkg`. The package is not
+   - **macOS:** `Motion-MCP-<version>-macOS.pkg`. The package is not
      signed: if macOS blocks it, open **System Settings → Privacy & Security**
      and choose **Open Anyway**. It installs for all users and asks for your
      password.
