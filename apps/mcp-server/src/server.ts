@@ -53,6 +53,7 @@ import {
   offeredEffects
 } from "@motion-mcp/contracts/effects";
 import {
+  changeProof,
   compareFrames,
   contactSheet,
   decodePng,
@@ -332,6 +333,7 @@ const CORE_OP_LINES = PLAN_OPERATIONS.filter((item) => !DETAIL_OP_SET.has(opName
   .join("\n");
 const planDescription = (expressions: boolean) =>
   "Apply one EditPlan as one undo step (dryRun compiles only); errors name operationIndex and hint.\n" +
+  "proofFrame: render that frame before and after to prove the pixels changed (comp target only, not with dryRun).\n" +
   "plan: target {compId, expectRevision}|{project: true, expectRevision}; intent ≤200 chars; operations ≤300.\n" +
   "Types: Layer = {id}|{ref}; Effect = {ref}|{index, matchName}; Justify = left|center|right; ColorKeys = {frame, value: #RRGGBB, ease}[]; Dashes = null|{pattern: 1-3 {dash, gap}, offset?} (0-16000 or 1-60 keys); PathGeom = {vertices, inTangents, outTangents, closed}; Params = {[name]: number|bool|string}.\n" +
   "Prop = anchorPoint|position|scale|rotation|opacity|positionX/Y/Z|rotationX/Y|orientation + camera/light/material options (ae_capabilities properties; lightColor #RRGGBB; static options take no keys; depthOfField/irisShape/lightFalloff hold keys only).\n" +
@@ -611,7 +613,8 @@ export const TOOLS = [
           },
           required: ["schemaVersion", "target", "intent", "assumptions", "operations"]
         },
-        dryRun: { type: "boolean" }
+        dryRun: { type: "boolean" },
+        proofFrame: { type: "integer", minimum: 0 }
       },
       required: ["plan"],
       additionalProperties: false
@@ -699,6 +702,8 @@ function capabilitiesOps(ops: string[]): JsonValue {
 }
 // Default ae_inspect_comp page; larger comps also get a type summary.
 const INSPECT_PAGE = 200;
+// Proof renders compare at up to this size (render/compare default lower).
+const PROOF_MAX_SIZE = 2048;
 const aliasByPath = new Map<string, string>(
   Object.entries(KEY_PROPERTY_ALIASES).map(([alias, path]) => [path.join("/"), alias])
 );
@@ -1768,6 +1773,18 @@ export function createAeMcpServer(host: PlanHost, options: ServerOptions = {}): 
     const after = await read("inspectComp", { compId }, pin);
     return { frames: rendered, warnings, revision: after.result.revision ?? null };
   }
+  // One frame through the host renderFrame + collectRenders path that render,
+  // compare and the apply proof share; pinned to the inspected host session.
+  async function renderOneFrame(
+    compId: number,
+    frame: number,
+    pin: string | undefined,
+    maxSize: number
+  ): Promise<{ background: number[]; frame: RenderedFrame }> {
+    const reply = await read("renderFrame", { compId, frames: [frame] }, pin);
+    const collected = await collectRenders(reply.result.data, reply.result.requestId, maxSize);
+    return { background: collected.background, frame: collected.frames[0]! };
+  }
   async function compare(
     referencePath: string,
     compId: unknown,
@@ -1787,17 +1804,12 @@ export function createAeMcpServer(host: PlanHost, options: ServerOptions = {}): 
     ).comp;
     const chosen =
       frame ?? Math.min(comp.durationFrames - 1, Math.round(comp.timeSeconds / comp.frameDuration));
-    const reply = await read(
-      "renderFrame",
-      { compId: comp.id, frames: [chosen] },
-      summary.hostSessionId
-    );
-    const { background, frames } = await collectRenders(
-      reply.result.data,
-      reply.result.requestId,
+    const { background, frame: rendered } = await renderOneFrame(
+      comp.id,
+      chosen,
+      summary.hostSessionId,
       maxSize
     );
-    const rendered = frames[0]!;
     const result = compareFrames(
       referenceImage,
       decodePng(rendered.png),
@@ -2052,14 +2064,33 @@ export function createAeMcpServer(host: PlanHost, options: ServerOptions = {}): 
       if (state) seen.showComp(Number(id), state);
     }
   }
+  // A pending change proof: the frame rendered before the mutation, pinned to
+  // the inspected host session.
+  interface ProofRequest {
+    compId: number;
+    frame: number;
+    pin: string;
+    before: RenderedFrame;
+  }
   async function apply(
     plan: unknown,
     dryRun: unknown,
+    proofFrame: number | undefined,
     planHost: PlanHost
   ): Promise<CallToolResult> {
     const issue = resolvedPlanProblem(plan);
     if (issue) return refusal(withPlanHint(issue, plan));
     const target = (plan as EditPlan).target;
+    if (proofFrame !== undefined && !("compId" in target))
+      throw new McpError(
+        ErrorCode.InvalidParams,
+        "proofFrame renders a before/after proof and needs a comp target, not a project target."
+      );
+    if (proofFrame !== undefined && dryRun === true)
+      throw new McpError(
+        ErrorCode.InvalidParams,
+        "proofFrame cannot be combined with dryRun: true."
+      );
     let before: CompRead | undefined;
     const context =
       "project" in target
@@ -2077,10 +2108,102 @@ export function createAeMcpServer(host: PlanHost, options: ServerOptions = {}): 
         current = { ...current, target: { ...target, expectRevision: before.revision } };
       }
     }
+    // The proof renders the frame before the mutation; a failed before render
+    // applies nothing. saveFrameToPng is read-only (D4), so the comp revision
+    // and the plan's expectRevision still hold; the render is pinned to the
+    // inspected host session and applyPlan fences the revision again.
+    let proofRequest: ProofRequest | undefined;
+    if (proofFrame !== undefined && "compId" in target && before !== undefined) {
+      const durationFrames = (before.comp as { durationFrames?: unknown }).durationFrames;
+      if (
+        typeof durationFrames !== "number" ||
+        !Number.isSafeInteger(durationFrames) ||
+        durationFrames < 1
+      )
+        throw new MotionAgentError(
+          agentError("PROTOCOL_MISMATCH", "The comp inspection missed its duration.")
+        );
+      if (proofFrame >= durationFrames)
+        throw new MotionAgentError(
+          agentError(
+            "INVALID_VALUE",
+            "proofFrame " +
+              proofFrame +
+              " is past the end of the comp (" +
+              durationFrames +
+              " frames)."
+          )
+        );
+      proofRequest = {
+        compId: target.compId,
+        frame: proofFrame,
+        pin: before.hostSessionId,
+        before: (
+          await renderOneFrame(target.compId, proofFrame, before.hostSessionId, PROOF_MAX_SIZE)
+        ).frame
+      };
+    }
     const result = await applyPlan(planHost, current, context, {
       requestId: randomUUID(),
       ...(dryRun === undefined ? {} : { dryRun: dryRun as boolean })
     });
+    // The after render never changes the plan's outcome: a failure only warns,
+    // and a plan that failed without changes skips it.
+    let proofImage: { data: string; mimeType: string } | undefined;
+    if (
+      proofRequest !== undefined &&
+      (result.status === "ok" || result.error?.partialChanges === true)
+    ) {
+      try {
+        const after = (
+          await renderOneFrame(
+            proofRequest.compId,
+            proofRequest.frame,
+            proofRequest.pin,
+            PROOF_MAX_SIZE
+          )
+        ).frame;
+        const proof = changeProof(decodePng(proofRequest.before.png), decodePng(after.png));
+        const scaleX = after.sourceWidth / after.width,
+          scaleY = after.sourceHeight / after.height;
+        const data = isRecord(result.data) ? result.data : {};
+        data.proof = {
+          frame: proofRequest.frame,
+          changed: proof.changed,
+          changedPercent: proof.changedPercent,
+          bounds:
+            proof.bounds === null
+              ? null
+              : [
+                  Math.round(proof.bounds[0] * scaleX),
+                  Math.round(proof.bounds[1] * scaleY),
+                  Math.round(proof.bounds[2] * scaleX),
+                  Math.round(proof.bounds[3] * scaleY)
+                ]
+        };
+        result.data = data;
+        if (!proof.changed)
+          result.warnings = [
+            ...result.warnings,
+            "Check: the picture did not change at frame " +
+              proofRequest.frame +
+              "; the edit may be hidden, off its time range or have no visible effect."
+          ];
+        else if (proof.review !== null)
+          proofImage = {
+            data: Buffer.from(encodePng(proof.review)).toString("base64"),
+            mimeType: "image/png"
+          };
+      } catch (error) {
+        const message = error instanceof MotionAgentError ? error.detail.message : String(error);
+        result.warnings = [
+          ...result.warnings,
+          "Check: the change proof is unavailable (" +
+            message +
+            "); the plan outcome above is unchanged."
+        ];
+      }
+    }
     if (dryRun !== true && (result.status === "ok" || result.error?.partialChanges === true))
       lastPlan = {
         intent: (plan as EditPlan).intent,
@@ -2094,7 +2217,15 @@ export function createAeMcpServer(host: PlanHost, options: ServerOptions = {}): 
     if (result.status === "ok" && dryRun !== true)
       result.warnings = [...result.warnings, "One Ctrl+Z in After Effects reverts this plan."];
     if (result.error) result.error = withPlanHint(result.error, plan);
-    return text(result, result.status !== "ok");
+    return proofImage === undefined
+      ? text(result, result.status !== "ok")
+      : {
+          content: [
+            { type: "text", text: JSON.stringify(result) },
+            { type: "image" as const, ...proofImage }
+          ],
+          isError: result.status !== "ok"
+        };
   }
   const aeTools = () =>
     expressionsEnabled()
@@ -2633,10 +2764,23 @@ export function createAeMcpServer(host: PlanHost, options: ServerOptions = {}): 
         return await describeEffect(input.effect);
       }
       if (name === "ae_apply_plan") {
-        const input = args(raw, ["plan", "dryRun"]);
+        const input = args(raw, ["plan", "dryRun", "proofFrame"]);
         if (!("plan" in input) || (input.dryRun !== undefined && typeof input.dryRun !== "boolean"))
           throw new McpError(ErrorCode.InvalidParams, "Expected plan and optional boolean dryRun.");
-        return await apply(input.plan, input.dryRun, cancellable(host, signal));
+        if (
+          input.proofFrame !== undefined &&
+          (!Number.isSafeInteger(input.proofFrame) || (input.proofFrame as number) < 0)
+        )
+          throw new McpError(
+            ErrorCode.InvalidParams,
+            "proofFrame must be a non-negative integer frame number."
+          );
+        return await apply(
+          input.plan,
+          input.dryRun,
+          input.proofFrame as number | undefined,
+          cancellable(host, signal)
+        );
       }
       throw new McpError(ErrorCode.InvalidParams, "Unknown tool: " + name);
     } catch (error) {

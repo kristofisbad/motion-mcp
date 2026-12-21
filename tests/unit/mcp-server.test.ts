@@ -116,7 +116,7 @@ test("lists exactly the Stage 3-4 tools with the contracts' EditPlan schema and 
   // 17,344 chars after the cameras/lights batch (2 operations, 31 option
   // aliases, #RRGGBB light color) raised the old ~16,970 (+~1% headroom);
   // about 17,437 with copyLayers, setExpression vector and the paths section;
-  // about 17,789 with the ae_render_frame sheet input (+~1% headroom).
+  // about 17,789 with the ae_render_frame sheet input, about 17,946 with proofFrame.
   assert.ok(
     JSON.stringify(tools).length < 18000,
     `tool definitions stay compact (${JSON.stringify(tools).length} chars)`

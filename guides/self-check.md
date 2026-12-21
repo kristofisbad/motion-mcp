@@ -19,6 +19,12 @@ explain.
 
 ## 2. Look at the result
 
+`ae_apply_plan` takes an optional `proofFrame`: it renders that frame before
+and after the plan and reports whether the pixels changed, with a
+before | after | difference image. Use it for subtle edits (effects, colours,
+blend changes) that structural warnings cannot see; it is not needed for every
+plan.
+
 Call `ae_render_frame` with `fromLastPlan: true` (the plan's key frames) or with
 the frames that matter, such as the end of each animation. Look for:
 

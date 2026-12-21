@@ -3,3 +3,4 @@ export * from "./frame";
 export * from "./image";
 export * from "./compare";
 export * from "./sheet";
+export * from "./change-proof";
