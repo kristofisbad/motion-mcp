@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { Agent as HttpAgent, request as httpRequest } from "node:http";
+import { Agent as HttpAgent, request as httpRequest, type ClientRequest } from "node:http";
 import { connect as netConnect } from "node:net";
 import { test, type TestContext } from "node:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -382,17 +382,179 @@ test("stateful sessions: per-session state, max 8 cap, unknown session 404", asy
   // Fill remaining slots up to MAX_SESSIONS (8).
   const extraSessions: string[] = [];
   for (let i = 2; i < MAX_SESSIONS; i++) extraSessions.push(await initSession(handle));
+  // At the cap a new initialize evicts the longest-idle session without an open
+  // stream instead of refusing with 503. The SDK clients hold an open GET
+  // listen stream, so the oldest raw session (extraSessions[0]) is evicted.
   const ninth = await raw(handle, { headers: authHeaders(), body: initializeBody });
-  assert.equal(ninth.status, 503);
+  assert.equal(ninth.status, 200);
+  const evicted = await raw(handle, {
+    headers: authHeaders({ "mcp-session-id": extraSessions[0]! }),
+    body: listToolsBody
+  });
+  assert.equal(evicted.status, 404);
+  assert.match(evicted.body, /Session not found/);
+  assert.equal((await clientA.callTool({ name: "ae_status", arguments: {} })).isError, false);
+  assert.equal((await clientB.callTool({ name: "ae_status", arguments: {} })).isError, false);
 
   // DELETE frees a slot.
   const del = await raw(handle, {
     method: "DELETE",
-    headers: { authorization: "Bearer " + token, "mcp-session-id": extraSessions[0]! }
+    headers: { authorization: "Bearer " + token, "mcp-session-id": extraSessions[1]! }
   });
   assert.equal(del.status, 200);
   const replacement = await initSession(handle);
   assert.ok(replacement.length > 0);
+});
+
+// Opens a GET /mcp SSE stream and resolves once the server has answered with
+// response headers (so the session's open-stream count is already incremented).
+function openStream(handle: McpHttpHandle, sessionId: string): Promise<ClientRequest> {
+  return new Promise((resolve, reject) => {
+    const req = httpRequest(
+      {
+        host: "127.0.0.1",
+        port: handle.port,
+        path: MCP_PATH,
+        method: "GET",
+        headers: {
+          host: "127.0.0.1:" + handle.port,
+          authorization: "Bearer " + token,
+          accept: "text/event-stream",
+          "mcp-session-id": sessionId
+        }
+      },
+      (res) => {
+        res.on("error", () => undefined);
+        res.resume();
+        resolve(req);
+      }
+    );
+    req.on("error", reject);
+    req.end();
+  });
+}
+const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+function sessionPost(handle: McpHttpHandle, sessionId: string): Promise<RawReply> {
+  return raw(handle, {
+    headers: authHeaders({ "mcp-session-id": sessionId }),
+    body: listToolsBody
+  });
+}
+
+test("at the cap a new initialize evicts the longest-idle session without an open stream", async (t) => {
+  const handle = await setup(t);
+  const sessions: string[] = [];
+  for (let i = 0; i < MAX_SESSIONS; i++) {
+    sessions.push(await initSession(handle));
+    await sleep(15); // distinct lastActivity per session
+  }
+  // The oldest session holds an open SSE stream; stream-less sessions are
+  // evicted first, so the next-oldest (sessions[1]) goes, not sessions[0].
+  const stream = await openStream(handle, sessions[0]!);
+  t.after(() => stream.destroy());
+  const fresh = await raw(handle, { headers: authHeaders(), body: initializeBody });
+  assert.equal(fresh.status, 200);
+  const evicted = await sessionPost(handle, sessions[1]!);
+  assert.equal(evicted.status, 404);
+  assert.match(evicted.body, /Session not found/);
+  assert.equal((await sessionPost(handle, sessions[0]!)).status, 200);
+  for (const id of sessions.slice(2)) assert.equal((await sessionPost(handle, id)).status, 200);
+  const freshId = fresh.headers["mcp-session-id"];
+  assert.equal(typeof freshId, "string");
+  assert.equal((await sessionPost(handle, freshId as string)).status, 200);
+});
+
+test("a session with an open stream is evicted only when every idle session has one", async (t) => {
+  const handle = await setup(t);
+  const sessions: string[] = [];
+  for (let i = 0; i < MAX_SESSIONS; i++) {
+    sessions.push(await initSession(handle));
+    await sleep(15);
+  }
+  const streams: ClientRequest[] = [];
+  t.after(() => {
+    for (const stream of streams) stream.destroy();
+  });
+  // Open a stream on every session, oldest first, so sessions[0] is longest idle.
+  for (const id of sessions) {
+    streams.push(await openStream(handle, id));
+    await sleep(15);
+  }
+  const fresh = await raw(handle, { headers: authHeaders(), body: initializeBody });
+  assert.equal(fresh.status, 200);
+  const evicted = await sessionPost(handle, sessions[0]!);
+  assert.equal(evicted.status, 404);
+  assert.match(evicted.body, /Session not found/);
+  for (const id of sessions.slice(1)) assert.equal((await sessionPost(handle, id)).status, 200);
+});
+
+test("busy sessions are never evicted: 503 naming the retry when all 8 run a request", async (t) => {
+  const fake = new FakeAe();
+  let release!: () => void;
+  let hung = false;
+  const hostStarted = new Promise<void>((resolve) => {
+    const origRequest = fake.request.bind(fake);
+    fake.request = async (req: HostRequest, pin?: string): Promise<HostReply> => {
+      if (req.method === "listComps" && !hung) {
+        hung = true;
+        resolve();
+        await new Promise<void>((done) => {
+          release = done;
+        });
+      }
+      return origRequest(req, pin);
+    };
+  });
+  const handle = await setup(t, fake);
+  const sessions: string[] = [];
+  for (let i = 0; i < MAX_SESSIONS; i++) sessions.push(await initSession(handle));
+  // One hanging tool call per session: the first reaches the host, the rest
+  // wait in the shared tool gate; every POST stays in flight (activePosts > 0).
+  const callBody = JSON.stringify({
+    jsonrpc: "2.0",
+    id: 9,
+    method: "tools/call",
+    params: { name: "ae_list_comps", arguments: {} }
+  });
+  const pending = sessions.map((id) =>
+    raw(handle, { headers: authHeaders({ "mcp-session-id": id }), body: callBody })
+  );
+  t.after(() => release?.());
+  await hostStarted;
+  await sleep(150); // let the other seven POSTs register as in flight
+  const ninth = await raw(handle, { headers: authHeaders(), body: initializeBody });
+  assert.equal(ninth.status, 503);
+  assert.equal(
+    ninth.body,
+    "Too many sessions: all " +
+      MAX_SESSIONS +
+      " sessions are running a request; retry when one finishes.\n"
+  );
+  release();
+  for (const reply of await Promise.all(pending)) assert.equal(reply.status, 200);
+  // No busy session was evicted.
+  for (const id of sessions) assert.equal((await sessionPost(handle, id)).status, 200);
+});
+
+test("concurrent initializes at the cap never exceed it or evict the same session twice", async (t) => {
+  const handle = await setup(t);
+  const sessions: string[] = [];
+  for (let i = 0; i < MAX_SESSIONS; i++) sessions.push(await initSession(handle));
+  const fresh = await Promise.all(
+    Array.from({ length: 4 }, () => raw(handle, { headers: authHeaders(), body: initializeBody }))
+  );
+  for (const reply of fresh) assert.equal(reply.status, 200);
+  const freshIds = fresh.map((reply) => reply.headers["mcp-session-id"] as string);
+  assert.equal(new Set(freshIds).size, 4);
+  // The four longest-idle originals were evicted, each exactly once.
+  for (const id of sessions.slice(0, 4)) assert.equal((await sessionPost(handle, id)).status, 404);
+  for (const id of sessions.slice(4)) assert.equal((await sessionPost(handle, id)).status, 200);
+  for (const id of freshIds) assert.equal((await sessionPost(handle, id)).status, 200);
+  // Exactly MAX_SESSIONS live sessions among all known ids: the cap held.
+  const live = await Promise.all(
+    [...sessions, ...freshIds].map(async (id) => (await sessionPost(handle, id)).status === 200)
+  );
+  assert.equal(live.filter(Boolean).length, MAX_SESSIONS);
 });
 
 // Own handle with a short idle time: a slow CI runner must not expire the

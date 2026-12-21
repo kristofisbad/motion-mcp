@@ -448,6 +448,11 @@ test("inspect_comp summarizes keys while inspect_layers details the selection", 
   assert.equal(none.data.source, "selection");
   assert.deepEqual(none.data.layers, []);
   assert.match(none.data.warnings[0], /No layers are selected/);
+  assert.match(
+    none.data.warnings[0],
+    /Without layerIds, ae_inspect_layers reads the current selection/
+  );
+  assert.match(none.data.warnings[0], /pass layerIds \(ids from ae_inspect_comp\)/);
   ae.comps.get(12)!.layers.find((layer) => layer.id === id)!.selected = true;
   const selected = await call("ae_inspect_layers");
   assert.deepEqual(

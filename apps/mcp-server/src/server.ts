@@ -1,6 +1,9 @@
 // Thin MCP adapter over the verified core: tool definitions and argument checks
 // only. Validation, compilation, execution and fencing stay in packages/core.
 import { randomUUID } from "node:crypto";
+import { lstatSync, mkdirSync, readdirSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import {
   CallToolRequestSchema,
@@ -444,7 +447,7 @@ export const TOOLS = [
   {
     name: "ae_render_frame",
     description:
-      "Render frames (active comp by default; compIds: several comps, frames x comps <= 6) as images: frames, fromLastPlan (last plan's key frames), else current frame. maxSize 768; render only needed frames. Unchanged frames return no new images. Stops at timeoutMs (90000) with incomplete. overrides preview static values on a temporary copy (undo entries, new revision); else read-only.",
+      "Render frames (active comp by default; compIds: several comps, frames x comps <= 6) as images: frames, fromLastPlan (last plan's key frames), else current frame. maxSize 768; render only needed frames. Unchanged frames return no new images. image: false returns no images; each frame gains file, the PNG path under the temp motion-mcp-renders folder. Stops at timeoutMs (90000) with incomplete. overrides preview static values on a temporary copy (undo entries, new revision); else read-only.",
     inputSchema: {
       type: "object",
       properties: {
@@ -462,6 +465,7 @@ export const TOOLS = [
           items: { type: "integer", minimum: 0 }
         },
         fromLastPlan: { type: "boolean" },
+        image: { type: "boolean" },
         maxSize: { type: "integer", minimum: 256, maximum: 2048 },
         timeoutMs: { type: "integer", minimum: 1000, maximum: LIMITS.renderBudgetMaxMs },
         overrides: {
@@ -727,6 +731,55 @@ function args(value: unknown, allowed: string[]): Record<string, unknown> {
   return input;
 }
 
+// image: false writes each frame's PNG under <tmpdir>/motion-mcp-renders/ so a
+// client whose model takes no images can still measure it. Names are generated
+// (comp id, frame, random id), never from comp names; only names matching this
+// exact pattern are ever deleted, and only when older than 24 hours.
+export const RENDER_FILE_FOLDER = "motion-mcp-renders";
+export const RENDER_FILE_NAME =
+  /^comp\d+-f\d+-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.png$/;
+const RENDER_FILE_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+function renderFileDir(): string {
+  const dir = join(tmpdir(), RENDER_FILE_FOLDER);
+  let existing: ReturnType<typeof lstatSync> | undefined;
+  try {
+    existing = lstatSync(dir);
+  } catch {
+    existing = undefined;
+  }
+  // Never follow a symlinked folder: it could point outside the temp dir.
+  if (existing !== undefined && !existing.isDirectory())
+    throw new MotionAgentError(
+      agentError(
+        "RENDER_FAILED",
+        "The render output folder " +
+          dir +
+          " is not a real directory (a symlink?); remove it and render again."
+      )
+    );
+  mkdirSync(dir, { recursive: true });
+  const cutoff = Date.now() - RENDER_FILE_MAX_AGE_MS;
+  let names: string[] = [];
+  try {
+    names = readdirSync(dir);
+  } catch {
+    names = [];
+  }
+  for (const name of names) {
+    if (!RENDER_FILE_NAME.test(name)) continue;
+    try {
+      if (statSync(join(dir, name)).mtimeMs < cutoff) unlinkSync(join(dir, name));
+    } catch {
+      // A locked or vanished file is swept by a later call.
+    }
+  }
+  return dir;
+}
+function writeRenderFile(dir: string, compId: number, frame: number, png: Uint8Array): string {
+  const path = join(dir, "comp" + compId + "-f" + frame + "-" + randomUUID() + ".png");
+  writeFileSync(path, png);
+  return path;
+}
 // One AE host call is in flight at a time; queue tool calls instead of AE_BUSY.
 export interface ToolGate {
   holder(): { tool: string; since: number } | undefined;
@@ -1070,7 +1123,12 @@ export function createAeMcpServer(host: PlanHost, options: ServerOptions = {}): 
     }
     const omitted = kept.slice(shown.length).map((layer) => layer.id as number);
     const warnings: string[] = [];
-    if (layers.length === 0) warnings.push("No layers are selected in this comp.");
+    if (layers.length === 0)
+      warnings.push(
+        layerIds === undefined
+          ? "No layers are selected in this comp. Without layerIds, ae_inspect_layers reads the current selection; pass layerIds (ids from ae_inspect_comp) to read specific layers."
+          : "No layers are selected in this comp."
+      );
     if (omitted.length > 0 || size > INSPECT_LAYERS_CHARS)
       warnings.push(
         (omitted.length > 0
@@ -1243,6 +1301,7 @@ export function createAeMcpServer(host: PlanHost, options: ServerOptions = {}): 
     maxSize: number;
     timeoutMs: number;
     overrides?: PreviewOverride[];
+    image: boolean;
   }
   // One host call per frame under a total budget (D13). A frame that outlives the
   // budget cannot be interrupted inside ExtendScript: the bridge stays busy
@@ -1258,6 +1317,22 @@ export function createAeMcpServer(host: PlanHost, options: ServerOptions = {}): 
     const entries: Record<string, JsonValue>[] = [];
     const images: { data: string; mimeType: string }[] = [];
     const warnings: string[] = [];
+    // image: false writes each frame PNG to a generated file instead of
+    // returning image content; the folder is prepared on the first write.
+    let fileDir: string | undefined;
+    const frameFile = (compId: number, frame: number, png: Uint8Array): string => {
+      fileDir ??= renderFileDir();
+      return writeRenderFile(fileDir, compId, frame, png);
+    };
+    const keepFrame = (compId: number, item: RenderedFrame, frames: JsonValue[]): void => {
+      const { png, ...meta } = item;
+      if (input.image) {
+        frames.push(meta);
+        images.push({ data: Buffer.from(png).toString("base64"), mimeType: "image/png" });
+      } else {
+        frames.push({ ...meta, file: frameFile(compId, item.frame, png) });
+      }
+    };
     let done = 0;
     let requested = 0;
     let stopped: "budget" | "cancelled" | undefined;
@@ -1294,14 +1369,23 @@ export function createAeMcpServer(host: PlanHost, options: ServerOptions = {}): 
         source,
         frames: []
       };
-      const seen = ["render", comp.id, summary.result.revision, input.maxSize, ...chosen].join("|");
+      const seen = [
+        "render",
+        comp.id,
+        summary.result.revision,
+        input.maxSize,
+        input.image ? "image" : "file",
+        ...chosen
+      ].join("|");
       if (input.overrides === undefined && shown.has(seen)) {
         entry.unchanged = true;
         entry.frames = chosen;
         entries.push(entry);
         if (!multi)
           warnings.push(
-            "The comp has not changed since you rendered these frames; look at the earlier images."
+            input.image
+              ? "The comp has not changed since you rendered these frames; look at the earlier images."
+              : "The comp has not changed since you rendered these frames; the earlier reply's file paths still hold."
           );
         continue;
       }
@@ -1312,11 +1396,7 @@ export function createAeMcpServer(host: PlanHost, options: ServerOptions = {}): 
       if (input.overrides !== undefined) {
         // One temporary copy renders all frames in one host call; the budget bounds the call.
         const preview = await previewFrames(comp.id, chosen, summary.hostSessionId, input);
-        for (const frame of preview.frames) {
-          const { png, ...meta } = frame;
-          frames.push(meta);
-          images.push({ data: Buffer.from(png).toString("base64"), mimeType: "image/png" });
-        }
+        for (const frame of preview.frames) keepFrame(comp.id, frame, frames);
         done += preview.frames.length;
         warnings.push(...preview.warnings);
         entry.revision = preview.revision;
@@ -1353,11 +1433,7 @@ export function createAeMcpServer(host: PlanHost, options: ServerOptions = {}): 
           );
           break;
         }
-        for (const item of rendered) {
-          const { png, ...meta } = item;
-          frames.push(meta);
-          images.push({ data: Buffer.from(png).toString("base64"), mimeType: "image/png" });
-        }
+        for (const item of rendered) keepFrame(comp.id, item, frames);
         done += rendered.length;
       }
       if (stopped === undefined) shown.add(seen);
@@ -1988,7 +2064,8 @@ export function createAeMcpServer(host: PlanHost, options: ServerOptions = {}): 
           "fromLastPlan",
           "maxSize",
           "timeoutMs",
-          "overrides"
+          "overrides",
+          "image"
         ]);
         const compIds = input.compIds as unknown[] | undefined;
         const frames = input.frames as unknown[] | undefined;
@@ -2010,6 +2087,7 @@ export function createAeMcpServer(host: PlanHost, options: ServerOptions = {}): 
               !frames.every((frame) => Number.isSafeInteger(frame) && (frame as number) >= 0) ||
               new Set(frames).size !== frames.length)) ||
           (input.fromLastPlan !== undefined && typeof input.fromLastPlan !== "boolean") ||
+          (input.image !== undefined && typeof input.image !== "boolean") ||
           (frames !== undefined && input.fromLastPlan === true) ||
           (input.maxSize !== undefined &&
             (!Number.isSafeInteger(input.maxSize) ||
@@ -2046,6 +2124,7 @@ export function createAeMcpServer(host: PlanHost, options: ServerOptions = {}): 
             ...(compIds === undefined ? {} : { compIds: compIds as number[] }),
             ...(frames === undefined ? {} : { frames: frames as number[] }),
             fromLastPlan: input.fromLastPlan === true,
+            image: input.image !== false,
             maxSize: (input.maxSize as number | undefined) ?? 768,
             timeoutMs: (input.timeoutMs as number | undefined) ?? LIMITS.renderBudgetMs,
             ...(input.overrides === undefined

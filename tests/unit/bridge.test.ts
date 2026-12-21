@@ -119,30 +119,51 @@ test("authenticated client -> single panel -> correlated host result", async (t)
   assert.equal(core.bridgeId, bridge.bridgeId);
   assert.equal(core.panelBuild, BUILD_ID);
 });
-test("a peer from another build is refused with rebuild instructions", async (t) => {
-  const bridge = await setup(t);
+async function registerRefused(
+  t: TestContext,
+  bridge: BridgeHandle,
+  build: string,
+  role: "client" | "panel" = "panel"
+): Promise<{ code: string; message: string; hint?: string }> {
   const socket = new WebSocket("ws://127.0.0.1:" + bridge.port);
   t.after(() => socket.terminate());
   await once(socket, "open");
   const reply = receive(socket, (item) => item.kind === "error");
   socket.send(
-    JSON.stringify(
-      frame("register", "reg-old", {
-        role: "panel",
-        instanceId: "panel-old",
-        token,
-        build: "0.0.1+00000000"
-      })
-    )
+    JSON.stringify(frame("register", "reg-old", { role, instanceId: "peer-old", token, build }))
   );
   const result = await reply;
   assert.equal(result.kind, "error");
-  if (result.kind === "error") {
-    assert.equal(result.payload.code, "PROTOCOL_MISMATCH");
-    assert.match(result.payload.message, /0\.0\.1\+00000000/);
-    assert.match(result.payload.hint, /Reinstall the Motion MCP panel/);
-  }
+  if (result.kind !== "error") throw new Error("expected an error reply");
+  return result.payload as { code: string; message: string; hint?: string };
+}
+test("a peer from another build is refused with rebuild instructions", async (t) => {
+  const bridge = await setup(t);
+  const payload = await registerRefused(t, bridge, "0.0.1+00000000");
+  assert.equal(payload.code, "PROTOCOL_MISMATCH");
+  assert.match(payload.message, /0\.0\.1\+00000000/);
+  // The version prefix orders the builds: 0.0.1 is older than the panel's.
+  assert.match(payload.message, /The panel runs the older build; update that side\./);
+  assert.match(payload.hint ?? "", /rebuild and restart the MCP client/);
+  assert.match(payload.hint ?? "", /npm run panel:install/);
+  assert.match(payload.hint ?? "", /MCP HTTP http:\/\/127\.0\.0\.1:38423\/mcp/);
+  assert.ok(!payload.message.includes(token));
+  assert.ok(!(payload.hint ?? "").includes(token));
   assert.equal(bridge.peerCount(), 0);
+});
+test("a newer peer build names the AE panel as the older side to update", async (t) => {
+  const bridge = await setup(t);
+  const payload = await registerRefused(t, bridge, "9.9.9+00000000", "client");
+  assert.equal(payload.code, "PROTOCOL_MISMATCH");
+  assert.match(payload.message, /The AE panel runs the older build; update that side\./);
+});
+test("equal version prefixes leave the two digests unorderable", async (t) => {
+  const bridge = await setup(t);
+  const samePrefix = BUILD_ID.replace(/\+[0-9a-f]{8}$/, "+00000000");
+  assert.notEqual(samePrefix, BUILD_ID);
+  const payload = await registerRefused(t, bridge, samePrefix, "client");
+  assert.equal(payload.code, "PROTOCOL_MISMATCH");
+  assert.match(payload.message, /ids alone do not show which side is older/);
 });
 test("wrong pairing fails without echoing credentials", async (t) => {
   const bridge = await setup(t);

@@ -93,6 +93,32 @@ function failure(code: AgentError["code"], message: string, request?: HostReques
         : "Check the Motion MCP panel and issue a new read-only request."
   });
 }
+// BUILD_ID is <version>+<digest of the protocol and host contract>. The digest
+// alone does not order two builds; only the version prefix does.
+function versionPrefix(build: string): [number, number, number] | undefined {
+  const match = /^(\d+)\.(\d+)\.(\d+)\+/.exec(build);
+  return match === null ? undefined : [Number(match[1]), Number(match[2]), Number(match[3])];
+}
+// Names the side to update: the older one. When the version prefixes differ it
+// says which side is older; equal prefixes leave the digests unorderable.
+function olderSideNote(ownBuild: string, peerBuild: string, peerRole: string): string {
+  const own = versionPrefix(ownBuild);
+  const peer = versionPrefix(peerBuild);
+  if (own === undefined || peer === undefined)
+    return "The ids alone do not show which side is older; update the older side.";
+  for (let index = 0; index < 3; index++) {
+    if (own[index] !== peer[index])
+      return (
+        (own[index]! < peer[index]! ? "The AE panel" : "The " + peerRole) +
+        " runs the older build; update that side."
+      );
+  }
+  return (
+    "Both run version " +
+    own.join(".") +
+    ", so the ids alone do not show which side is older; update the older side."
+  );
+}
 
 export async function startBridge(options: BridgeOptions): Promise<BridgeHandle> {
   if (options.host !== undefined && options.host !== BRIDGE_HOST)
@@ -246,7 +272,8 @@ export async function startBridge(options: BridgeOptions): Promise<BridgeHandle>
                 message.payload.role +
                 " runs " +
                 message.payload.build +
-                ".",
+                ". " +
+                olderSideNote(BUILD_ID, message.payload.build, message.payload.role),
               { hint: MISMATCH_HINT }
             ),
             message.id

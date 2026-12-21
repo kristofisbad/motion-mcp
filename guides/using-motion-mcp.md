@@ -72,6 +72,9 @@ items, keyable).
 - Positions are comp pixels with the origin top-left; the center is
   `[width / 2, height / 2]`. Scale is percent `[100, 100]`; rotation is
   degrees; opacity is 0–100.
+- Moving a layer in Z (work the user does in After Effects; plans cannot write
+  Z yet) changes its screen position and size. To keep the layout, scale its
+  XY offset from the camera axis by (distance + z) / distance.
 - Colors are `"#RRGGBB"`.
 - Properties: `anchorPoint`, `position`, `scale`, `rotation`, `opacity`.
 - Ease: `linear`, `hold`, `ease`, `easeIn`, `easeOut`, or `custom` with explicit
@@ -233,7 +236,9 @@ animator: {"ref": "reveal"}}`; `ae_inspect_layers` lists a text layer's
 - Edit an effect: address it by `{"ref": "glow"}` (created earlier in the
   plan) or by `{"index": 2, "matchName": "ADBE Glo2"}` from the layer's
   inspected `effects`. Inspected indices name the effect as inspected even
-  after earlier removes or moves in the same plan. `setEffectParams` writes
+  after earlier removes or moves in the same plan. A duplicate made in this
+  plan has no inspected effects yet, so its copied effects cannot be edited by
+  index here; inspect it and edit them in a second plan. `setEffectParams` writes
   static values and removes that parameter's keys; `setEffectKeys` replaces
   all keys of one parameter (`ease`: linear, hold, ease, easeIn, easeOut;
   checkboxes and dropdowns use hold); `setEffectEnabled`, `setEffectOrder`
@@ -297,7 +302,11 @@ keys: [{frame, value, ease?}]}` replaces keys (all `path` keys in one call
   `ae_inspect_layers` to get `world: {box: [left, top, width, height], anchor: [x, y]}`
   in comp space through the 2D parent chain (`world: null` for 3D/null/camera/light).
 - Group layers: `precompose`; the result maps old ids to new ids
-  (`movedLayerIds`). Add `moveAttributes: false` to leave one layer's
+  (`movedLayerIds`). The precomp keeps the parent comp's size; a precomp
+  reused in a longer comp keeps its own duration and can end early. If a large
+  Corner Pin will scale the precomp up, raise the precomp resolution first —
+  line effects inside are magnified — and note that masks on a pinned layer
+  are in source space. Add `moveAttributes: false` to leave one layer's
   attributes in place (AE's "leave all attributes"): it accepts exactly one
   layer whose source is footage or a comp, keeps its keys, masks and effects and
   only swaps its source for the new comp, so the layer is reported as changed

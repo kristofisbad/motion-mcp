@@ -28,6 +28,9 @@ parameter names and ranges with `ae_describe_effect` when in doubt.
   card or headline.
 - **Linear Wipe on text** (`ADBE Linear Wipe`) — directional reveal; **for
   comp-sized text layers, `Transition Completion` (0–100%) maps to comp x**.
+- **Gradient Wipe** (`ADBE Gradient Wipe`) — soft reveal driven by a gradient
+  layer. Its values are 0–1 (not 0–100), and it ignores the effects on its
+  gradient layer: precompose a filtered copy of that layer instead.
 
 ## Soft glow (`ADBE Glo2`)
 
@@ -84,7 +87,8 @@ parameter names and ranges with `ae_describe_effect` when in doubt.
 
 ## Gradient background (`ADBE Ramp` / `ADBE 4ColorGradient`)
 
-Two-stop ramp on a full-comp `solid`:
+Ramp points on a shape or text layer are comp-space coordinates, not
+layer-space. Two-stop ramp on a full-comp `solid`:
 
 ```json
 {
@@ -212,6 +216,12 @@ effect arrives with
 default-like values plus your `params`. It cannot be read back (inspect shows
 no cycle): render a frame to check, and to change the cycle remove the effect
 and add it again.
+
+- Position 0 and 1 are the same point of the cycle, so pure white takes the
+  first colour: end the ramp at 95 % or repeat the last stop.
+- A negative `Phase Shift` turns flat black into the last colour.
+- `Cycle Repetitions` must be a whole number.
+- Turn `Modify Alpha` off for feathered masks.
 
 ```json
 {

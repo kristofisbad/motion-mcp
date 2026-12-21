@@ -166,6 +166,7 @@ interface SessionEntry {
   transport: WebStandardStreamableHTTPServerTransport;
   lastActivity: number;
   activePosts: number;
+  openGets: number;
 }
 
 export async function startMcpHttp(options: McpHttpOptions): Promise<McpHttpHandle> {
@@ -190,6 +191,35 @@ export async function startMcpHttp(options: McpHttpOptions): Promise<McpHttpHand
     if (!sessions.delete(entry.id)) return;
     await entry.transport.close().catch(() => undefined);
     await entry.server.close().catch(() => undefined);
+  };
+
+  // At the cap a new initialize evicts one idle session instead of locking the
+  // endpoint: prefer sessions with no open GET (SSE) stream, longest idle
+  // first, then sessions with an open stream, longest idle first. The victim
+  // is removed from the map synchronously so two concurrent initializes
+  // never pick the same session or exceed the cap; a session with an active
+  // POST is never evicted.
+  const evictOne = (): SessionEntry | undefined => {
+    let withoutStream: SessionEntry | undefined;
+    let withStream: SessionEntry | undefined;
+    for (const entry of sessions.values()) {
+      if (entry.activePosts > 0) continue;
+      if (entry.openGets === 0) {
+        if (withoutStream === undefined || entry.lastActivity < withoutStream.lastActivity)
+          withoutStream = entry;
+      } else if (withStream === undefined || entry.lastActivity < withStream.lastActivity) {
+        withStream = entry;
+      }
+    }
+    const victim = withoutStream ?? withStream;
+    if (victim !== undefined) sessions.delete(victim.id);
+    return victim;
+  };
+  const closeEvicted = (entry: SessionEntry): void => {
+    void (async () => {
+      await entry.transport.close().catch(() => undefined);
+      await entry.server.close().catch(() => undefined);
+    })();
   };
 
   const idleMs = options.sessionIdleMs ?? SESSION_IDLE_MS;
@@ -274,6 +304,7 @@ export async function startMcpHttp(options: McpHttpOptions): Promise<McpHttpHand
         }
         session.lastActivity = Date.now();
         if (method === "POST") session.activePosts++;
+        if (method === "GET") session.openGets++;
         try {
           const response = await session.transport.handleRequest(
             request,
@@ -282,6 +313,7 @@ export async function startMcpHttp(options: McpHttpOptions): Promise<McpHttpHand
           await writeResponse(res, response);
         } finally {
           if (method === "POST") session.activePosts = Math.max(0, session.activePosts - 1);
+          if (method === "GET") session.openGets = Math.max(0, session.openGets - 1);
           session.lastActivity = Date.now();
         }
         return;
@@ -295,8 +327,18 @@ export async function startMcpHttp(options: McpHttpOptions): Promise<McpHttpHand
         return;
       }
       if (sessions.size + pendingInits >= MAX_SESSIONS) {
-        plain(res, 503, "Too many sessions");
-        return;
+        const victim = evictOne();
+        if (victim === undefined) {
+          plain(
+            res,
+            503,
+            "Too many sessions: all " +
+              MAX_SESSIONS +
+              " sessions are running a request; retry when one finishes."
+          );
+          return;
+        }
+        closeEvicted(victim);
       }
       pendingInits++;
       let initPending = true;
@@ -320,7 +362,8 @@ export async function startMcpHttp(options: McpHttpOptions): Promise<McpHttpHand
             server,
             transport,
             lastActivity: Date.now(),
-            activePosts: 1
+            activePosts: 1,
+            openGets: 0
           };
           sessions.set(id, entry);
         },
