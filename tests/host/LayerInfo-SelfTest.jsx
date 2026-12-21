@@ -201,6 +201,66 @@
       comp.selectedLayers.length === 1 && comp.selectedLayers[0].id === sentinel.id,
       "Selection restored to sentinel"
     );
+
+    // 5. A static mask path carries a geometry hash that follows its points
+    // and disappears once the path is keyed (the shown-state change detector).
+    var maskAtom = sentinel.property("ADBE Mask Parade").addProperty("ADBE Mask Atom"),
+      maskShapeProp = maskAtom.property("ADBE Mask Shape"),
+      maskShape = new Shape();
+    maskShape.vertices = [
+      [0, 0],
+      [100, 0],
+      [100, 100]
+    ];
+    maskShape.inTangents = [
+      [0, 0],
+      [0, 0],
+      [0, 0]
+    ];
+    maskShape.outTangents = [
+      [0, 0],
+      [0, 0],
+      [0, 0]
+    ];
+    maskShape.closed = true;
+    maskShapeProp.setValue(maskShape);
+    inspected = call("inspectLayers", { compId: comp.id, layerIds: [sentinel.id] });
+    var hashMatch = /"hash":"([0-9a-f]{1,16})"/.exec(inspected),
+      firstHash = hashMatch ? hashMatch[1] : "";
+    check(
+      hashMatch !== null,
+      "static mask path carries a geometry hash: " + inspected.substr(0, 200)
+    );
+    inspected = call("inspectLayers", { compId: comp.id, layerIds: [sentinel.id] });
+    hashMatch = /"hash":"([0-9a-f]{1,16})"/.exec(inspected);
+    check(hashMatch !== null && hashMatch[1] === firstHash, "the hash is stable across reads");
+    var movedShape = new Shape();
+    movedShape.vertices = [
+      [5, 0],
+      [100, 0],
+      [100, 100]
+    ];
+    movedShape.inTangents = [
+      [0, 0],
+      [0, 0],
+      [0, 0]
+    ];
+    movedShape.outTangents = [
+      [0, 0],
+      [0, 0],
+      [0, 0]
+    ];
+    movedShape.closed = true;
+    maskShapeProp.setValue(movedShape);
+    inspected = call("inspectLayers", { compId: comp.id, layerIds: [sentinel.id] });
+    hashMatch = /"hash":"([0-9a-f]{1,16})"/.exec(inspected);
+    check(hashMatch !== null && hashMatch[1] !== firstHash, "a moved vertex changes the hash");
+    maskShapeProp.setValueAtTime(comp.frameDuration, movedShape);
+    inspected = call("inspectLayers", { compId: comp.id, layerIds: [sentinel.id] });
+    check(
+      inspected.indexOf('"hash"') < 0 && inspected.indexOf('"keys":1') >= 0,
+      "a keyed mask path carries no hash"
+    );
   } catch (err) {
     failed += 1;
     lines[lines.length] = "Exception: " + (err && err.description ? err.description : String(err));

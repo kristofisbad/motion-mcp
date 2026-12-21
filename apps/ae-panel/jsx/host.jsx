@@ -780,6 +780,44 @@
       }
     return { type: modifier.type, params: params };
   }
+  // A deterministic checksum of a static path's geometry: two modular
+  // accumulators over the 1e-4-rounded coordinates, so a moved vertex or
+  // tangent changes it. Every intermediate stays an exact integer below 2^53
+  // (accumulator * 65599 < 2^47), no bit operators; lower-case hex, at most
+  // 16 characters.
+  function pathGeometryHash(shape) {
+    var moduli = [2147483647, 2147483629],
+      acc = [0, 0],
+      lists = [shape.vertices, shape.inTangents, shape.outTangents],
+      i,
+      j;
+    function feed(value) {
+      var n = typeof value === "number" && isFinite(value) ? Math.round(value * 10000) : 0,
+        m;
+      if (n === 0) n = 0; // -0 hashes as 0
+      for (m = 0; m < 2; m += 1)
+        acc[m] = (acc[m] * 65599 + (((n % moduli[m]) + moduli[m]) % moduli[m])) % moduli[m];
+    }
+    function hex(value) {
+      var out = "",
+        digits = "0123456789abcdef";
+      do {
+        out = digits.charAt(value % 16) + out;
+        value = Math.floor(value / 16);
+      } while (value > 0);
+      return out;
+    }
+    feed(shape.closed ? 1 : 0);
+    for (i = 0; i < lists.length; i += 1) {
+      if (!lists[i] || typeof lists[i].length !== "number") continue;
+      feed(lists[i].length);
+      for (j = 0; j < lists[i].length; j += 1) {
+        feed(lists[i][j] && lists[i][j][0]);
+        feed(lists[i][j] && lists[i][j][1]);
+      }
+    }
+    return hex(acc[0]) + hex(acc[1]);
+  }
   function pathSummarySnapshot(item, comp) {
     var shapes = contract.batch.shapes,
       prop = item.property(shapes.pathValue),
@@ -802,6 +840,9 @@
       expressionEnabled: !!prop.expressionEnabled
     };
     if (prop.numKeys > 0) out.keys = prop.numKeys;
+    // Only a static, expression-free path carries the hash: a keyed or driven
+    // path reads at the current time, which the shown state already follows.
+    if (raw && prop.numKeys === 0 && !prop.expressionEnabled) out.hash = pathGeometryHash(raw);
     expressionMeta(prop, comp, out, function (v) {
       return shapePropertyValue(prop, v);
     });
@@ -1207,6 +1248,8 @@
       expressionEnabled: !!property.expressionEnabled
     };
     if (property.numKeys > 0) snap.keys = property.numKeys;
+    if (shape && property.numKeys === 0 && !property.expressionEnabled)
+      snap.hash = pathGeometryHash(shape);
     expressionMeta(property, comp, snap, function (v) {
       return shapePropertyValue(property, v);
     });
@@ -1469,7 +1512,17 @@
       lightTypeName;
     for (i = 0; i < readPaths.length; i += 1) {
       snapshot = propertySnapshot(layer, readPaths[i], comp);
-      if (snapshot) properties[properties.length] = snapshot;
+      if (!snapshot) continue;
+      properties[properties.length] = snapshot;
+      // D27: while Position is separated its X/Y children (and Z on 3D
+      // layers, cameras and lights) are real properties; inspect them so
+      // their values and keys are seen.
+      if (snapshot.path[1] === "ADBE Position" && snapshot.dimensionsSeparated)
+        for (k = 0; k < contract.batch.separatedProperties.length; k += 1) {
+          if (k === 2 && !spatialLayer(layer)) continue;
+          snapshot = propertySnapshot(layer, contract.batch.separatedProperties[k].path, comp);
+          if (snapshot) properties[properties.length] = snapshot;
+        }
     }
     // AE keeps these on 2D layers too, but hidden and unwritable.
     if (spatialLayer(layer))

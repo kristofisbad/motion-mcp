@@ -299,7 +299,8 @@ export async function capturePlanContext(
                               closed: raw.closed,
                               keyed: raw.keyed,
                               expressionEnabled: raw.expressionEnabled,
-                              ...(raw.keys !== undefined ? { keys: raw.keys } : {})
+                              ...(raw.keys !== undefined ? { keys: raw.keys } : {}),
+                              ...(raw.hash !== undefined ? { hash: raw.hash } : {})
                             }
                           ];
                         }
@@ -417,7 +418,8 @@ export async function capturePlanContext(
                           closed: path.closed,
                           keyed: path.keyed,
                           expressionEnabled: path.expressionEnabled,
-                          ...(path.keys !== undefined ? { keys: path.keys } : {})
+                          ...(path.keys !== undefined ? { keys: path.keys } : {}),
+                          ...(path.hash !== undefined ? { hash: path.hash } : {})
                         }
                       : item.path,
                     feather: propState(item.feather),

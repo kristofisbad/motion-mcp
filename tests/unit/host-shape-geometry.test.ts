@@ -186,19 +186,30 @@ test("ES3 host creates multi-contour path in one group with fillRule and inspect
   // Group [1], Path 1 [1, 1], Path 2 [1, 2], Fill [1, 3].
   assert.equal(inspected.vectors.items.length, 4);
   assert.deepEqual(inspected.vectors.items[1]!.path, [1, 1]);
-  assert.deepEqual(inspected.vectors.items[1]!.shape, {
+  // The path summary gained an optional static-geometry hash (contract
+  // change): verify its form, then compare the remaining fields.
+  const summaryOf = (index: number) => {
+    const { hash, ...summary } = inspected.vectors.items[index]!.shape as Record<string, unknown>;
+    assert.match(String(hash), /^[0-9a-f]{1,16}$/);
+    return { hash, summary };
+  };
+  const first = summaryOf(1);
+  assert.deepEqual(first.summary, {
     vertexCount: 4,
     closed: true,
     keyed: false,
     expressionEnabled: false
   });
   assert.deepEqual(inspected.vectors.items[2]!.path, [1, 2]);
-  assert.deepEqual(inspected.vectors.items[2]!.shape, {
+  const second = summaryOf(2);
+  assert.deepEqual(second.summary, {
     vertexCount: 4,
     closed: true,
     keyed: false,
     expressionEnabled: false
   });
+  // Different geometry (square vs hole) hashes differently.
+  assert.notEqual(first.hash, second.hash);
   assert.deepEqual(inspected.vectors.items[3]!.path, [1, 3]);
   assert.equal(inspected.vectors.items[3]!.fillRule, "evenOdd");
 });

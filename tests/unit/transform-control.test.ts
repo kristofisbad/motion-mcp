@@ -462,6 +462,88 @@ test("validatePlan positionX/positionY rules and same-plan separation", () => {
   assert.equal(validatePlan(alone, context), undefined);
 });
 
+test("validatePlan key ops on inspected separated children use their listed keys", () => {
+  const context = planContext();
+  const state = context.layers[0]!;
+  state.properties[1]!.dimensionsSeparated = true;
+  const child = (name: string, value: number, keys: { timeSeconds: number; value: number }[]) => ({
+    path: ["ADBE Transform Group", name],
+    value,
+    keys,
+    expressionEnabled: false,
+    dimensionsSeparated: false,
+    canVaryOverTime: true,
+    rovingKeys: false
+  });
+  state.properties.push(
+    child("ADBE Position_0", 960, [
+      { timeSeconds: 0, value: 960 },
+      { timeSeconds: 10 / 30, value: 970 }
+    ]),
+    child("ADBE Position_1", 540, [])
+  );
+  // removeKeyframes at a listed frame is accepted; an unlisted frame refuses.
+  assert.equal(
+    validatePlan(
+      editPlan(context, [{ op: "removeKeyframes", layer, property: "positionX", frames: [0] }]),
+      context
+    ),
+    undefined
+  );
+  assert.equal(
+    validatePlan(
+      editPlan(context, [{ op: "removeKeyframes", layer, property: "positionX", frames: [5] }]),
+      context
+    )?.code,
+    "INVALID_VALUE"
+  );
+  // setKeyEase re-eases the listed keys.
+  assert.equal(
+    validatePlan(
+      editPlan(context, [{ op: "setKeyEase", layer, property: "positionX", ease: "easeIn" }]),
+      context
+    ),
+    undefined
+  );
+  // A static write to the keyed child refuses; the unkeyed Y child takes one.
+  assert.equal(
+    validatePlan(
+      editPlan(context, [{ op: "setProperty", layer, property: "positionX", value: 5 }]),
+      context
+    )?.code,
+    "INVALID_VALUE"
+  );
+  assert.equal(
+    validatePlan(
+      editPlan(context, [{ op: "setProperty", layer, property: "positionY", value: 5 }]),
+      context
+    ),
+    undefined
+  );
+});
+
+test("validatePlan leaves key existence on unlisted separated children to the host preflight", () => {
+  // An older panel build reports the separated leader but not its children,
+  // so the validator synthesizes them without keys.
+  const context = planContext();
+  context.layers[0]!.properties[1]!.dimensionsSeparated = true;
+  for (const op of [
+    { op: "removeKeyframes", layer, property: "positionX", frames: [3] },
+    { op: "setKeyEase", layer, property: "positionX", ease: "easeIn" },
+    { op: "setKeyEase", layer, property: "positionY", frames: [7], ease: "linear" },
+    {
+      op: "setKeyEase",
+      layer,
+      property: "positionX",
+      frames: [3],
+      ease: "custom",
+      incoming: [{ speed: 10, influence: 50 }],
+      outgoing: [{ speed: 10, influence: 50 }]
+    }
+  ] as PlanOperation[])
+    assert.equal(validatePlan(editPlan(context, [op]), context), undefined, op.op);
+});
+
 test("validatePlan refuses D27 ops on locked and expression-driven targets and allows 3D", () => {
   const locked = planContext();
   locked.layers[0]!.locked = true;

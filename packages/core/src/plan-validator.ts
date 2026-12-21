@@ -3088,8 +3088,9 @@ export function validatePlan(
         if (op.op === "removeKeyframes") falloffUnknown.add(model.state);
         else if (op.op !== "setKeyEase") falloffUnknown.delete(model.state);
       }
-      // D27: separated X/Y child keys are not in the normalized inspection, so
-      // for those the native host preflight is authoritative for key existence.
+      // D27: a separated child the inspection does not list (an older panel
+      // build) is synthesized with no keys, so the native host preflight is
+      // authoritative for its key existence.
       const syntheticChild = syntheticChildren.has(identity + "/" + path.join("/"));
       const writtenTimes: number[] = [];
       if (op.op === "setKeyframes") {
@@ -3116,15 +3117,20 @@ export function validatePlan(
           const index = property.keys.findIndex(
             (entry) => Math.abs(entry.timeSeconds - seconds) < 0.0000001
           );
-          if (index < 0)
-            reject(
-              "INVALID_VALUE",
-              "No inspected or earlier-created key exists at a removal frame."
-            );
+          if (index < 0) {
+            // A synthesized child lists no native keys; the host preflight
+            // decides whether the key exists.
+            if (!syntheticChild)
+              reject(
+                "INVALID_VALUE",
+                "No inspected or earlier-created key exists at a removal frame."
+              );
+            continue;
+          }
           property.keys.splice(index, 1);
         }
       if (op.op === "setKeyEase") {
-        if (property.keys.length === 0)
+        if (property.keys.length === 0 && !syntheticChild)
           reject("INVALID_VALUE", "The " + op.property + " property has no keys to re-ease.");
         if (op.frames !== undefined)
           for (const frame of op.frames) {
@@ -3164,24 +3170,27 @@ export function validatePlan(
               }
             });
         customEasing.set(property, states);
-        for (const { timeSeconds, key } of states) {
-          if (
-            !property.keys.some((entry) => entry.timeSeconds < timeSeconds - 0.0000001) &&
-            key.incoming.some((ease) => ease.speed !== 0)
-          )
-            reject(
-              "INVALID_VALUE",
-              "Nonzero incoming speed requires an earlier key at this operation."
-            );
-          if (
-            !property.keys.some((entry) => entry.timeSeconds > timeSeconds + 0.0000001) &&
-            key.outgoing.some((ease) => ease.speed !== 0)
-          )
-            reject(
-              "INVALID_VALUE",
-              "Nonzero outgoing speed requires a later key at this operation."
-            );
-        }
+        // A synthesized child's unlisted native keys may already neighbor these
+        // times; the host preflight checks the speeds there.
+        if (!syntheticChild)
+          for (const { timeSeconds, key } of states) {
+            if (
+              !property.keys.some((entry) => entry.timeSeconds < timeSeconds - 0.0000001) &&
+              key.incoming.some((ease) => ease.speed !== 0)
+            )
+              reject(
+                "INVALID_VALUE",
+                "Nonzero incoming speed requires an earlier key at this operation."
+              );
+            if (
+              !property.keys.some((entry) => entry.timeSeconds > timeSeconds + 0.0000001) &&
+              key.outgoing.some((ease) => ease.speed !== 0)
+            )
+              reject(
+                "INVALID_VALUE",
+                "Nonzero outgoing speed requires a later key at this operation."
+              );
+          }
       }
     } catch (error) {
       if (!(error instanceof MotionAgentError)) throw error;

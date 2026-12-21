@@ -348,3 +348,189 @@ test("payload-overflow guard flags partialChanges on non-layer mutations", () =>
   assert.equal(result.error?.partialChanges, true);
   assert.equal(runInContext("layer.selected", context), true);
 });
+
+test("a separated Position lists its X/Y children with values and keys, Z only on 3D layers", () => {
+  const { call, context } = fixture();
+  runInContext(
+    `
+    var leader = { value: [960, 540], numKeys: 0, canVaryOverTime: true,
+      isSeparationLeader: true, dimensionsSeparated: true };
+    var childX = { value: 961.5, numKeys: 2, canVaryOverTime: true,
+      keyTime: function (i) { return i === 1 ? 0 : 0.5; },
+      keyValue: function (i) { return i === 1 ? 960 : 970; } };
+    var childY = { value: 540.25, numKeys: 0, canVaryOverTime: true };
+    var childZ = { value: 12, numKeys: 0, canVaryOverTime: true };
+    transform.property = function (name) {
+      if (name === "ADBE Position") return leader;
+      if (name === "ADBE Position_0") return childX;
+      if (name === "ADBE Position_1") return childY;
+      if (name === "ADBE Position_2") return childZ;
+      return { value: name === "ADBE Opacity" ? 100 : [0, 0, 0], numKeys: 0 };
+    };
+    `,
+    context
+  );
+  type PropertyRead = {
+    path: string[];
+    value: unknown;
+    keys: { frame: number; value: unknown }[];
+  };
+  const read = (): PropertyRead[] => {
+    const result = call("inspectLayers", { layerIds: [431], compId: 12 });
+    assert.equal(result.status, "ok");
+    return (result.data as { layers: { properties: PropertyRead[] }[] }).layers[0]!.properties;
+  };
+  const byName = (properties: PropertyRead[], name: string) =>
+    properties.find((property) => property.path[1] === name);
+  let properties = read();
+  const x = byName(properties, "ADBE Position_0");
+  assert.ok(x, "the X child is listed while Position is separated");
+  assert.equal(x.value, 961.5);
+  assert.deepEqual(
+    x.keys.map((key) => key.frame),
+    [0, 15]
+  );
+  assert.deepEqual(
+    x.keys.map((key) => key.value),
+    [960, 970]
+  );
+  const y = byName(properties, "ADBE Position_1");
+  assert.ok(y, "the Y child is listed while Position is separated");
+  assert.equal(y.value, 540.25);
+  assert.equal(y.keys.length, 0);
+  assert.equal(byName(properties, "ADBE Position_2"), undefined, "no Z child on a 2D layer");
+  // A 3D layer lists the Z child too.
+  runInContext("layer.threeDLayer = true", context);
+  properties = read();
+  assert.equal(byName(properties, "ADBE Position_2")?.value, 12);
+  // Joined again: no children are listed.
+  runInContext("layer.threeDLayer = false; leader.dimensionsSeparated = false", context);
+  properties = read();
+  assert.equal(byName(properties, "ADBE Position_0"), undefined);
+  assert.equal(byName(properties, "ADBE Position_1"), undefined);
+  assert.equal(byName(properties, "ADBE Position_2"), undefined);
+});
+
+// A shape layer with one static path group and one static mask, for the
+// path-geometry hash reads.
+function shapeFixture() {
+  const context = createContext({});
+  runInContext(
+    `
+    function CompItem() {}
+    function TextLayer() {}
+    function ShapeLayer() {}
+    function CameraLayer() {}
+    function LightLayer() {}
+    var comp = new CompItem();
+    comp.id = 12; comp.name = "Hash fixture"; comp.width = 1920; comp.height = 1080;
+    comp.frameRate = 30; comp.frameDuration = 1 / 30; comp.duration = 2; comp.time = 0;
+    var layer = new ShapeLayer();
+    layer.id = 431; layer.index = 1; layer.name = "Shape"; layer.comment = "";
+    layer.containingComp = comp; layer.inPoint = 0; layer.outPoint = 2; layer.startTime = 0;
+    layer.enabled = true; layer.selected = true; layer.parent = null; layer.locked = false;
+    var pathValue = { value: {
+        vertices: [[0, 0], [100, 0], [100, 100]],
+        inTangents: [[0, 0], [0, 0], [0, 0]],
+        outTangents: [[0, 0], [0, 0], [0, 0]],
+        closed: true }, numKeys: 0, expressionEnabled: false };
+    var pathGroup = { matchName: "ADBE Vector Shape - Group", name: "Path 1", enabled: true,
+      property: function (name) { return name === "ADBE Vector Shape" ? pathValue : null; } };
+    var rootGroup = { matchName: "ADBE Root Vectors Group", numProperties: 1,
+      property: function (i) { return i === 1 ? pathGroup : null; } };
+    var maskShape = { value: {
+        vertices: [[0, 0], [50, 0], [50, 50]],
+        inTangents: [[0, 0], [0, 0], [0, 0]],
+        outTangents: [[0, 0], [0, 0], [0, 0]],
+        closed: true }, numKeys: 0, expressionEnabled: false };
+    var maskAtom = { name: "Mask 1", maskMode: 6813, inverted: false,
+      property: function (name) {
+        if (name === "ADBE Mask Shape") return maskShape;
+        if (name === "ADBE Mask Feather") return { value: [0, 0], numKeys: 0 };
+        if (name === "ADBE Mask Opacity") return { value: 100, numKeys: 0 };
+        if (name === "ADBE Mask Offset") return { value: 0, numKeys: 0 };
+        return null;
+      } };
+    var maskParade = { numProperties: 1, property: function (i) { return i === 1 ? maskAtom : null; } };
+    layer.property = function (name) {
+      if (name === "ADBE Root Vectors Group") return rootGroup;
+      if (name === "ADBE Mask Parade") return maskParade;
+      if (name === "ADBE Transform Group")
+        return { property: function () { return { value: [0, 0], numKeys: 0 }; } };
+      return null;
+    };
+    layer.sourceRectAtTime = function () { return { left: 0, top: 0, width: 100, height: 100 }; };
+    comp.numLayers = 1; comp.layer = function () { return layer; }; comp.selectedLayers = [layer];
+    var app = { version: "27.0-fake", project: { numItems: 1, activeItem: comp, renderQueue: { numItems: 0 },
+      dirty: false, revision: 1, item: function () { return comp; },
+      layerByID: function (id) { return id === layer.id ? layer : null; } },
+      beginUndoGroup: function () {}, endUndoGroup: function () {} };
+    var $ = { global: {} };
+  `,
+    context
+  );
+  runInContext(hostSource(), context);
+  function call(method: string, params = {}): HostResult {
+    const value: unknown = JSON.parse(
+      runInContext(
+        "$.global.AEMotionAgent.execute(" +
+          JSON.stringify(JSON.stringify({ schemaVersion: 1, requestId: "test", method, params })) +
+          ")",
+        context
+      ) as string
+    );
+    assert.ok(validateHostResult(value));
+    return value;
+  }
+  type HashRead = {
+    vectors: { items: { shape?: { hash?: string; keyed?: boolean; keys?: number } }[] };
+    maskItems: { items: { path: { hash?: string; keyed?: boolean; keys?: number } }[] };
+  };
+  const read = (): HashRead => {
+    const result = call("inspectLayers", { layerIds: [431], compId: 12 });
+    assert.equal(result.status, "ok");
+    return (result.data as { layers: HashRead[] }).layers[0]!;
+  };
+  return { context, read };
+}
+
+test("static shape and mask paths carry a stable geometry hash that follows their points", () => {
+  const { context, read } = shapeFixture();
+  const first = read();
+  const shapeHash = first.vectors.items[0]!.shape?.hash;
+  const maskHash = first.maskItems.items[0]!.path.hash;
+  assert.match(shapeHash ?? "", /^[0-9a-f]{1,16}$/);
+  assert.match(maskHash ?? "", /^[0-9a-f]{1,16}$/);
+  // Repeated reads are stable.
+  assert.equal(read().vectors.items[0]!.shape?.hash, shapeHash);
+  assert.equal(read().maskItems.items[0]!.path.hash, maskHash);
+  // A moved vertex changes the hash.
+  runInContext("pathValue.value.vertices[0][0] = 5", context);
+  const moved = read();
+  assert.notEqual(moved.vectors.items[0]!.shape?.hash, shapeHash);
+  assert.equal(moved.maskItems.items[0]!.path.hash, maskHash, "the mask path is unchanged");
+  // A moved tangent changes it too.
+  runInContext("pathValue.value.outTangents[1][1] = 7", context);
+  assert.notEqual(read().vectors.items[0]!.shape?.hash, moved.vectors.items[0]!.shape?.hash);
+  // -0 rounds to 0: a coordinate of -0.00001 hashes like 0.
+  runInContext(
+    "pathValue.value.vertices[0][0] = -0.00001; pathValue.value.outTangents[1][1] = 0",
+    context
+  );
+  assert.equal(read().vectors.items[0]!.shape?.hash, shapeHash);
+  // A moved mask vertex changes the mask hash.
+  runInContext("maskShape.value.vertices[2][0] = 60", context);
+  assert.notEqual(read().maskItems.items[0]!.path.hash, maskHash);
+  // Keyed or expression-driven paths carry no hash.
+  runInContext("pathValue.numKeys = 1; maskShape.numKeys = 2", context);
+  const keyed = read();
+  assert.equal(keyed.vectors.items[0]!.shape?.hash, undefined);
+  assert.equal(keyed.vectors.items[0]!.shape?.keys, 1);
+  assert.equal(keyed.maskItems.items[0]!.path.hash, undefined);
+  assert.equal(keyed.maskItems.items[0]!.path.keys, 2);
+  runInContext(
+    "pathValue.numKeys = 0; maskShape.numKeys = 0; pathValue.expressionEnabled = true",
+    context
+  );
+  assert.equal(read().vectors.items[0]!.shape?.hash, undefined);
+});

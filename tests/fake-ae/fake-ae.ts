@@ -506,6 +506,43 @@ export function fakeMask(
     expansion: { value: options.expansion ?? 0, keys: [], expressionEnabled: false }
   };
 }
+// The host's static-path checksum (ES3 there): two modular accumulators over
+// the 1e-4-rounded coordinates, so a moved vertex or tangent changes it.
+// Every intermediate stays an exact integer below 2^53; lower-case hex, at
+// most 16 characters.
+function fakePathHash(shape: {
+  vertices: Pair[];
+  inTangents: Pair[];
+  outTangents: Pair[];
+  closed: boolean;
+}): string {
+  const moduli = [2147483647, 2147483629];
+  const acc = [0, 0];
+  const feed = (value: unknown): void => {
+    let n = typeof value === "number" && Number.isFinite(value) ? Math.round(value * 10000) : 0;
+    if (n === 0) n = 0; // -0 hashes as 0
+    for (let m = 0; m < 2; m += 1)
+      acc[m] = (acc[m]! * 65599 + (((n % moduli[m]!) + moduli[m]!) % moduli[m]!)) % moduli[m]!;
+  };
+  const hex = (value: number): string => {
+    let out = "";
+    do {
+      out = "0123456789abcdef".charAt(value % 16) + out;
+      value = Math.floor(value / 16);
+    } while (value > 0);
+    return out;
+  };
+  feed(shape.closed ? 1 : 0);
+  for (const list of [shape.vertices, shape.inTangents, shape.outTangents]) {
+    if (!Array.isArray(list)) continue;
+    feed(list.length);
+    for (const point of list) {
+      feed(Array.isArray(point) ? point[0] : undefined);
+      feed(Array.isArray(point) ? point[1] : undefined);
+    }
+  }
+  return hex(acc[0]!) + hex(acc[1]!);
+}
 function maskItemsData(layer: FakeLayer): JsonValue {
   if (layer.type === "camera" || layer.type === "light") return null;
   const list = layer.maskList ?? [];
@@ -522,7 +559,11 @@ function maskItemsData(layer: FakeLayer): JsonValue {
         closed: mask.path.closed,
         keyed: mask.path.keys.length > 0,
         ...(mask.path.keys.length > 0 ? { keys: mask.path.keys.length } : {}),
-        expressionEnabled: mask.path.expressionEnabled
+        expressionEnabled: mask.path.expressionEnabled,
+        // Like the host: only a static, expression-free path carries a hash.
+        ...(mask.path.keys.length === 0 && !mask.path.expressionEnabled
+          ? { hash: fakePathHash(mask.path) }
+          : {})
       },
       feather: {
         value: [...mask.feather.value],
@@ -1921,6 +1962,10 @@ function flatten(nodes: FakeVectorNode[], prefix: number[] = []): JsonValue[] {
     }
     if (entry.shape && typeof entry.shape === "object") {
       const s = entry.shape as Record<string, unknown>;
+      // Like the host: only a static, expression-free path carries the hash.
+      const geometry = s.geometry as BezierGeometry | undefined;
+      if (geometry !== undefined && s.keyed !== true && s.expressionEnabled !== true)
+        s.hash = fakePathHash(geometry);
       delete s.geometry;
       delete s.keyList;
     }
@@ -3196,7 +3241,17 @@ export class FakeAe implements PlanHost {
       falloff !== undefined &&
       ((typeof falloff.value === "number" && falloff.value > 1) ||
         falloff.keys.some((key) => typeof key.value === "number" && key.value > 1));
+    // The host lists the separated Position children only while the leader is
+    // separated, and the Z child only on 3D layers, cameras and lights.
+    const positionSeparated =
+      layer.properties.find((entry) => entry.path[1] === "ADBE Position")?.dimensionsSeparated ===
+      true;
     const listedProperties = layer.properties.filter((property) => {
+      const name = property.path[1];
+      if (name === "ADBE Position_0" || name === "ADBE Position_1" || name === "ADBE Position_2") {
+        if (!positionSeparated) return false;
+        return name !== "ADBE Position_2" || spatialLayer(layer);
+      }
       const spec = optionSpec(property.path);
       if (spec === undefined) return true;
       if (spec.on === "material")

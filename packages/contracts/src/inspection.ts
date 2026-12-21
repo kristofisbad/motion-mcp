@@ -53,13 +53,17 @@ export interface VectorModifierState {
   params: Record<string, VectorValueState<JsonValue>>;
 }
 // Stage 17 item 6 (D32): bounded summary of a shape path item's ADBE Vector Shape
-// property (never full vertex arrays).
+// property (never full vertex arrays). `hash` is a short deterministic checksum
+// of the static path's geometry (present only while the path is unkeyed and
+// expression-free); the shown state compares it so unseen vertex edits are
+// detected, and replies strip it. Older hosts omit it.
 export interface VectorPathSummaryState {
   vertexCount: number;
   closed: boolean;
   keyed: boolean;
   keys?: number;
   expressionEnabled: boolean;
+  hash?: string;
 }
 // One inspected shape-contents item. Paths are one-based native indices (see
 // VectorPath); names/enabled flags are display hints the context omits.
@@ -129,6 +133,8 @@ export interface MaskPathState {
   keyed: boolean;
   keys?: number;
   expressionEnabled: boolean;
+  // Static-geometry checksum like VectorPathSummaryState.hash; older hosts omit it.
+  hash?: string;
 }
 export interface MaskItemState {
   index: number;
@@ -355,15 +361,12 @@ function pairValue(value: unknown): boolean {
 }
 function maskPathState(value: unknown): boolean {
   if (!object(value)) return false;
-  const keysCount = Object.keys(value).length;
+  const keys = Object.keys(value);
   if (
-    keysCount !== 4 &&
-    !(
-      keysCount === 5 &&
-      typeof value.keys === "number" &&
-      Number.isSafeInteger(value.keys) &&
-      value.keys >= 0 &&
-      value.keys > 0 === value.keyed
+    keys.length < 4 ||
+    keys.length > 6 ||
+    !keys.every((key) =>
+      ["vertices", "closed", "keyed", "keys", "expressionEnabled", "hash"].includes(key)
     )
   )
     return false;
@@ -373,7 +376,15 @@ function maskPathState(value: unknown): boolean {
     value.vertices >= 0 &&
     typeof value.closed === "boolean" &&
     typeof value.keyed === "boolean" &&
-    typeof value.expressionEnabled === "boolean"
+    typeof value.expressionEnabled === "boolean" &&
+    (value.keys === undefined
+      ? true
+      : typeof value.keys === "number" &&
+        Number.isSafeInteger(value.keys) &&
+        value.keys >= 0 &&
+        value.keys > 0 === value.keyed) &&
+    (value.hash === undefined ||
+      (typeof value.hash === "string" && /^[0-9a-f]{1,16}$/.test(value.hash)))
   );
 }
 // A Range selector reports its percent Start/End/Offset. Expression and Wiggly
@@ -608,9 +619,9 @@ function vectorPathSummaryState(value: unknown): boolean {
   const keys = Object.keys(value);
   if (
     keys.length < 4 ||
-    keys.length > 5 ||
+    keys.length > 6 ||
     !keys.every((key) =>
-      ["vertexCount", "closed", "keyed", "keys", "expressionEnabled"].includes(key)
+      ["vertexCount", "closed", "keyed", "keys", "expressionEnabled", "hash"].includes(key)
     )
   )
     return false;
@@ -626,7 +637,9 @@ function vectorPathSummaryState(value: unknown): boolean {
       : value.keyed &&
         typeof value.keys === "number" &&
         Number.isSafeInteger(value.keys) &&
-        value.keys > 0)
+        value.keys > 0) &&
+    (value.hash === undefined ||
+      (typeof value.hash === "string" && /^[0-9a-f]{1,16}$/.test(value.hash)))
   );
 }
 export function vectorsProblem(type: unknown, value: unknown): boolean {

@@ -69,7 +69,9 @@ function animated(value: Record<string, unknown>): boolean {
 function stable(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(stable);
   if (!isRecord(value)) return value;
-  const timed = animated(value);
+  // A separated Position leader follows its X/Y/Z keys without being keyed
+  // itself; the children are listed and compared on their own.
+  const timed = animated(value) || value.dimensionsSeparated === true;
   return Object.fromEntries(
     Object.keys(value)
       .filter((key) => !(timed && TIMED_VALUES.has(key)))
@@ -198,6 +200,13 @@ export class ShownState {
     entry.comp = compSections(read.comp);
     entry.order = read.order.join();
     this.showLayers(compId, read);
+    // A read that details every layer vouches for the whole comp again; a
+    // partial one (a results page, a plan's read-back of its touched layers)
+    // leaves the unseen state standing.
+    const detailed = new Set<number>();
+    for (const layer of read.layers)
+      if (isRecord(layer) && typeof layer.id === "number") detailed.add(layer.id);
+    if (read.order.every((id) => detailed.has(id))) entry.unseen = false;
   }
   /** These layers were shown; `hidden` sections were left out of the reply. */
   showLayers(
@@ -300,17 +309,36 @@ export class ShownState {
       }
     }
     const reordered = entry.order !== read.order.join();
+    // Changed layers outside the plan's dependencies: named in refusals and
+    // notes, and remembered as unseen so a rebased plan's result revision
+    // never vouches for them.
+    const others = [...now]
+      .filter(([id, layer]) => {
+        if (depends.has(id)) return false;
+        const shown = entry.layers.get(id);
+        return shown !== undefined && changedSections(shown, layerSections(layer)).length > 0;
+      })
+      .map(([id]) => id);
     if (reordered && plan.operations.some((op) => ORDER_OPERATIONS.has(op.op))) {
       problems.push("the comp's layer list or stack order changed");
       inspectComp = true;
     }
     if (problems.length > 0) {
+      // Until these layers are shown again, a current revision is compared too.
+      entry.unseen = true;
       const again = [...changed, ...unknown];
       return {
         kind: "refuse",
         error: agentError(
           "STALE_STATE",
-          "Something this plan uses is not as you last saw it. " + problems.join(". ") + ".",
+          "Something this plan uses is not as you last saw it. " +
+            problems.join(". ") +
+            "." +
+            (others.length > 0
+              ? " Other layers changed since you last inspected them: " +
+                named(others) +
+                ". Inspect them before editing them."
+              : ""),
           {
             hint:
               "Nothing was changed. " +
@@ -328,12 +356,6 @@ export class ShownState {
       };
     }
 
-    const others = [...now]
-      .filter(([id, layer]) => {
-        const shown = entry.layers.get(id);
-        return shown !== undefined && changedSections(shown, layerSections(layer)).length > 0;
-      })
-      .map(([id]) => id);
     const notes: string[] = [];
     if (!exact)
       notes.push(

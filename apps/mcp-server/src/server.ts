@@ -707,6 +707,17 @@ const PROOF_MAX_SIZE = 2048;
 const aliasByPath = new Map<string, string>(
   Object.entries(KEY_PROPERTY_ALIASES).map(([alias, path]) => [path.join("/"), alias])
 );
+// The static-path hash is the shown state's change detector, not AI content:
+// every reply strips it after ShownState has seen the raw read.
+function stripPathHashes<T>(value: T): T {
+  if (Array.isArray(value)) return value.map(stripPathHashes) as unknown as T;
+  if (!isRecord(value)) return value;
+  return Object.fromEntries(
+    Object.entries(value)
+      .filter(([key]) => key !== "hash")
+      .map(([key, item]) => [key, stripPathHashes(item)])
+  ) as unknown as T;
+}
 // Compact layer line for ae_inspect_comp; details stay in ae_inspect_layers.
 function compactLayer(layer: Record<string, JsonValue>): JsonValue {
   const { properties, vectors, text, sourceRect: _rect, ...summary } = layer;
@@ -1236,7 +1247,7 @@ export function createAeMcpServer(host: PlanHost, options: ServerOptions = {}): 
             ]
           }
         : {}),
-      layers: layers.map(compactLayer)
+      layers: layers.map((layer) => compactLayer(stripPathHashes(layer)))
     });
   }
   async function explain(compId: unknown, offset: number, limit: number | undefined) {
@@ -1261,7 +1272,7 @@ export function createAeMcpServer(host: PlanHost, options: ServerOptions = {}): 
       explainComp(
         data.comp,
         data.layers,
-        page.result.data as unknown as Parameters<typeof explainComp>[2],
+        stripPathHashes(page.result.data) as unknown as Parameters<typeof explainComp>[2],
         summary.result.revision!
       )
     );
@@ -1293,9 +1304,12 @@ export function createAeMcpServer(host: PlanHost, options: ServerOptions = {}): 
     const shown: Record<string, JsonValue>[] = [];
     let size = 0;
     for (const layer of kept) {
-      const length = JSON.stringify(layer).length + 1;
+      // The hash stays out of the reply (and its size budget); ShownState has
+      // already seen the raw read above.
+      const stripped = stripPathHashes(layer);
+      const length = JSON.stringify(stripped).length + 1;
       if (shown.length > 0 && size + length > INSPECT_LAYERS_CHARS) break;
-      shown.push(layer);
+      shown.push(stripped);
       size += length;
     }
     seen.showLayers(

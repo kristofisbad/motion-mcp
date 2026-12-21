@@ -2,10 +2,15 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import type { EditPlan } from "@motion-mcp/contracts";
-import { ShownState, setExpressionsOverride, type CompRead } from "@motion-mcp/core";
+import { BATCH_CONTRACT, type EditPlan } from "@motion-mcp/contracts";
+import {
+  ShownState,
+  capturePlanContext,
+  setExpressionsOverride,
+  type CompRead
+} from "@motion-mcp/core";
 import { createAeMcpServer } from "../../apps/mcp-server/src/server";
-import { FakeAe } from "../fake-ae/fake-ae";
+import { FakeAe, fakeMask } from "../fake-ae/fake-ae";
 import { card } from "../fixtures/plans";
 
 setExpressionsOverride(false);
@@ -186,6 +191,83 @@ test("a palette swap without a layer list depends on every layer", () => {
     /2 \(name\)/
   );
 });
+test("a refusal names other changed layers and remembers them as unseen", () => {
+  const first = read(1, [layer(1), layer(2), layer(3)]);
+  const state = shown(first);
+  const edited = read(2, [layer(1, { name: "A" }), layer(2, { name: "B" }), layer(3)]);
+  const refused = state.check(plan(first, [move(1)]), edited);
+  assert.equal(refused.kind, "refuse");
+  assert.match(message(refused), /1 \(name\)/);
+  assert.match(message(refused), /Other layers changed since you last inspected them: 2\./);
+  // Re-inspecting only layer 1 and resubmitting with the current revision is
+  // accepted, but layer 2 is still named as unseen.
+  state.showLayers(12, { ...edited, layers: [edited.layers[0]!] });
+  const rebased = state.check(plan(edited, [move(1)]), edited);
+  assert.equal(rebased.kind, "current");
+  assert.match(rebased.kind === "current" ? rebased.notes.join(" ") : "", /inspected them: 2\./);
+  // A plan on layer 2 with that revision is refused: it was never shown again.
+  const onTwo = state.check(plan(edited, [move(2)]), edited);
+  assert.equal(onTwo.kind, "refuse");
+  assert.match(message(onTwo), /2 \(name\)/);
+  // After layer 2 is inspected too, the current revision is accepted cleanly.
+  state.showLayers(12, edited);
+  const recovered = state.check(plan(edited, [move(2)]), edited);
+  assert.ok(recovered.kind === "strict" || recovered.kind === "current");
+  assert.deepEqual(recovered.kind === "current" ? recovered.notes : [], []);
+});
+test("after a refusal a current revision is compared until the layer is shown again", () => {
+  const first = read(1, [layer(1), layer(2)]);
+  const state = shown(first);
+  const now = read(2, [layer(1, { name: "New" }), layer(2)]);
+  assert.equal(state.check(plan(first, [move(1)]), now).kind, "refuse");
+  // The new revision alone (for example from ae_status) shows nothing.
+  assert.equal(state.check(plan(now, [move(1)]), now).kind, "refuse");
+  state.showLayers(12, now);
+  assert.notEqual(state.check(plan(now, [move(1)]), now).kind, "refuse");
+});
+
+test("a separated Position leader that follows its keyed X is not a change", () => {
+  const separated = (value: number[], x: number) =>
+    layer(1, {
+      properties: [
+        {
+          path: ["ADBE Transform Group", "ADBE Position"],
+          value,
+          keys: [],
+          expressionEnabled: false,
+          dimensionsSeparated: true
+        },
+        {
+          path: ["ADBE Transform Group", "ADBE Position_0"],
+          value: value[0],
+          keys: [{ timeSeconds: 0, value: x }],
+          expressionEnabled: false,
+          dimensionsSeparated: false
+        }
+      ]
+    });
+  const first = read(1, [separated([10, 5], 10)]);
+  const state = shown(first);
+  const scrubbed = state.check(plan(first, [move(1)]), read(2, [separated([60, 5], 10)]));
+  assert.equal(scrubbed.kind, "current");
+  const edited = state.check(plan(first, [move(1)]), read(3, [separated([60, 5], 11)]));
+  assert.equal(edited.kind, "refuse");
+});
+
+test("a comp read that details every layer clears the unseen state", () => {
+  const first = read(1, [layer(1), layer(2)]);
+  const state = shown(first);
+  const edited = read(2, [layer(1, { name: "A" }), layer(2, { name: "B" })]);
+  assert.equal(state.check(plan(first, [move(1)]), edited).kind, "refuse");
+  // A partial comp read (one layer detailed) leaves the unseen state standing.
+  state.showComp(12, { ...edited, layers: [edited.layers[0]!] });
+  const partial = state.check(plan(edited, [move(1)]), edited);
+  assert.equal(partial.kind, "current");
+  assert.match(partial.kind === "current" ? partial.notes.join(" ") : "", /inspected them: 2\./);
+  // A full comp read clears it: the next exact-revision plan is strict.
+  state.showComp(12, edited);
+  assert.equal(state.check(plan(edited, [move(1)]), edited).kind, "strict");
+});
 
 async function connect(ae: FakeAe) {
   const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
@@ -256,4 +338,108 @@ test("a rebased plan's revision does not vouch for layers the owner changed", as
   const seen = await call("ae_inspect_layers", { compId: 12, layerIds: [theirs.id] });
   const accepted = await call("ae_apply_plan", target(12, seen.revision, [move(theirs.id)]));
   assert.equal(accepted.status, "ok", JSON.stringify(accepted.error));
+});
+test("a refusal remembers other changed layers until they are inspected again", async () => {
+  const ae = new FakeAe();
+  const mine = ae.addLayer("shape");
+  const theirs = ae.addLayer("shape");
+  const call = await connect(ae);
+  const main = await call("ae_inspect_comp");
+  ae.edit(mine, (entry) => {
+    entry.name = "Owner A";
+  });
+  ae.edit(theirs, (entry) => {
+    entry.name = "Owner B";
+  });
+  // The plan on `mine` is refused, naming both changed layers.
+  const first = await call("ae_apply_plan", target(12, main.revision, [move(mine.id)]));
+  assert.equal(first.error.code, "STALE_STATE");
+  assert.match(first.error.message, new RegExp(mine.id + " \\(name\\)"));
+  assert.match(first.error.message, new RegExp("inspected them: " + theirs.id + "\\b"));
+  // Re-inspecting only `mine` and resubmitting is accepted, still naming `theirs`.
+  const seen = await call("ae_inspect_layers", { compId: 12, layerIds: [mine.id] });
+  const second = await call("ae_apply_plan", target(12, seen.revision, [move(mine.id)]));
+  assert.equal(second.status, "ok", JSON.stringify(second.error));
+  assert.match(second.warnings.join(" "), new RegExp("inspected them: " + theirs.id + "\\b"));
+  // `theirs` was never shown again: editing it with the result revision is refused.
+  const third = await call("ae_apply_plan", target(12, second.revision, [move(theirs.id)]));
+  assert.equal(third.error.code, "STALE_STATE");
+  assert.match(third.error.message, new RegExp(theirs.id + " \\(name\\)"));
+  // Inspecting it clears the state: accepted without extra notes.
+  const seenTheirs = await call("ae_inspect_layers", { compId: 12, layerIds: [theirs.id] });
+  const fourth = await call("ae_apply_plan", target(12, seenTheirs.revision, [move(theirs.id)]));
+  assert.equal(fourth.status, "ok", JSON.stringify(fourth.error));
+  assert.doesNotMatch(fourth.warnings.join(" "), /inspected them|changed after the inspection/);
+});
+test("the path hash detects unseen vertex edits but never reaches the AI", async () => {
+  const ae = new FakeAe();
+  const shaped = ae.addLayer("shape");
+  shaped.maskList = [
+    fakeMask({
+      path: {
+        vertices: [
+          [0, 0],
+          [50, 0],
+          [50, 50]
+        ],
+        closed: true
+      }
+    })
+  ];
+  shaped.vectors = [
+    {
+      matchName: BATCH_CONTRACT.shapes.group,
+      name: "Group 1",
+      enabled: true,
+      children: [
+        {
+          matchName: BATCH_CONTRACT.shapes.pathGroup,
+          name: "Path 1",
+          enabled: true,
+          shape: {
+            vertexCount: 3,
+            closed: true,
+            keyed: false,
+            expressionEnabled: false,
+            geometry: {
+              vertices: [
+                [0, 0],
+                [10, 0],
+                [10, 10]
+              ],
+              inTangents: [
+                [0, 0],
+                [0, 0],
+                [0, 0]
+              ],
+              outTangents: [
+                [0, 0],
+                [0, 0],
+                [0, 0]
+              ],
+              closed: true
+            }
+          }
+        }
+      ]
+    }
+  ];
+  const other = ae.addLayer("shape");
+  // The raw read carries the hash for both path kinds, and the normalized
+  // plan context accepts and keeps it.
+  const context = await capturePlanContext(ae, 12);
+  assert.match(JSON.stringify(context), /"hash":"[0-9a-f]{1,16}"/);
+  const call = await connect(ae);
+  const main = await call("ae_inspect_comp");
+  const detail = await call("ae_inspect_layers", { compId: 12, layerIds: [shaped.id] });
+  // The hash is the shown state's detector, not AI content.
+  assert.doesNotMatch(JSON.stringify(main), /"hash"/);
+  assert.doesNotMatch(JSON.stringify(detail), /"hash"/);
+  // Moving one vertex (same count, same closed flag) is only visible in the hash.
+  ae.edit(shaped, (entry) => {
+    entry.maskList![0]!.path.vertices[0]![0] += 5;
+  });
+  const applied = await call("ae_apply_plan", target(12, main.revision, [move(other.id)]));
+  assert.equal(applied.status, "ok", JSON.stringify(applied.error));
+  assert.match(applied.warnings.join(" "), new RegExp("inspected them: " + shaped.id + "\\b"));
 });

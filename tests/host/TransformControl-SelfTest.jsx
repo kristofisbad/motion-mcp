@@ -285,6 +285,28 @@
       vecNear([posX.keyValue(2), posY.keyValue(2)], [100, 0]),
       "migrated key 2 values [100,0] on X/Y"
     );
+    // Inspection lists the separated children with their values and keys.
+    var inspected = call("inspectLayers", { compId: comp.id, layerIds: [main.id] });
+    check(
+      inspected.indexOf('"ADBE Position_0"') >= 0 && inspected.indexOf('"ADBE Position_1"') >= 0,
+      "inspectLayers lists the separated X/Y children"
+    );
+    check(
+      inspected.indexOf('"ADBE Position_2"') < 0,
+      "inspectLayers lists no Z child on the 2D layer"
+    );
+    var xAt = inspected.indexOf('"ADBE Position_0"'),
+      xNext = inspected.indexOf('"path":', xAt + 1),
+      xBlock = xAt >= 0 && xNext > xAt ? inspected.substring(xAt, xNext) : "",
+      xKeyCount = xBlock.split('"frame":').length - 1;
+    check(
+      xKeyCount === posX.numKeys,
+      "inspectLayers lists the X child's keys (" +
+        posX.numKeys +
+        " native, " +
+        xKeyCount +
+        " inspected)"
+    );
     // positionX/positionY are writable while separated; the leader is refused.
     // Native fact: separation migrated the leader's keys onto X/Y, so a static
     // write to the keyed X must remove those keys first (shipped rule).
@@ -357,6 +379,11 @@
     check(ok(raw), "joinDimensions applied: " + errPart(raw));
     pos = transform(main, "ADBE Position");
     check(pos.dimensionsSeparated === false, "dimensionsSeparated reads false after join");
+    inspected = call("inspectLayers", { compId: comp.id, layerIds: [main.id] });
+    check(
+      inspected.indexOf('"ADBE Position_0"') < 0 && inspected.indexOf('"ADBE Position_1"') < 0,
+      "inspectLayers lists no separated children after the join"
+    );
     var lFrames = [],
       ln,
       lOps = [];
