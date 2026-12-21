@@ -52,7 +52,14 @@ import {
   findCatalogEffect,
   offeredEffects
 } from "@motion-mcp/contracts/effects";
-import { compareFrames, decodePng, encodePng } from "@motion-mcp/visual";
+import {
+  compareFrames,
+  contactSheet,
+  decodePng,
+  encodePng,
+  sheetLayout,
+  type PngImage
+} from "@motion-mcp/visual";
 import {
   AE_NOT_CONNECTED_HINT,
   MISMATCH_HINT,
@@ -476,7 +483,7 @@ export const TOOLS = [
   {
     name: "ae_render_frame",
     description:
-      "Render frames (active comp by default; compIds: several comps, frames x comps <= 6) as images: frames, fromLastPlan (last plan's key frames), else current frame. maxSize 768; render only needed frames. Unchanged frames return no new images. image: false returns no images; each frame gains file, the PNG path under the temp motion-mcp-renders folder. Stops at timeoutMs (90000) with incomplete. overrides preview static values on a temporary copy (undo entries, new revision); else read-only.",
+      "Render frames (active comp by default; compIds: several comps, frames x comps <= 6) as images: frames, fromLastPlan (last plan's key frames), else current frame. maxSize 768; render only needed frames. Unchanged frames return no new images. image: false returns no images; each frame gains file, the PNG path under the temp motion-mcp-renders folder. Stops at timeoutMs (90000) with incomplete. overrides preview static values on a temporary copy (undo entries, new revision); else read-only. sheet {fromFrame,toFrame,count} tiles a range into one labelled contact sheet (default count 9, maxSize 1024).",
     inputSchema: {
       type: "object",
       properties: {
@@ -496,6 +503,16 @@ export const TOOLS = [
         fromLastPlan: { type: "boolean" },
         image: { type: "boolean" },
         maxSize: { type: "integer", minimum: 256, maximum: 2048 },
+        sheet: {
+          type: "object",
+          properties: {
+            fromFrame: { type: "integer", minimum: 0 },
+            toFrame: { type: "integer", minimum: 1 },
+            count: { type: "integer", minimum: 2, maximum: LIMITS.sheetFrames }
+          },
+          required: ["fromFrame", "toFrame"],
+          additionalProperties: false
+        },
         timeoutMs: { type: "integer", minimum: 1000, maximum: LIMITS.renderBudgetMaxMs },
         overrides: {
           type: "array",
@@ -1402,6 +1419,11 @@ export function createAeMcpServer(host: PlanHost, options: ServerOptions = {}): 
       items: slice
     });
   }
+  interface SheetSpec {
+    fromFrame: number;
+    toFrame: number;
+    count: number;
+  }
   interface RenderRequest {
     compId?: number;
     compIds?: number[];
@@ -1411,6 +1433,52 @@ export function createAeMcpServer(host: PlanHost, options: ServerOptions = {}): 
     timeoutMs: number;
     overrides?: PreviewOverride[];
     image: boolean;
+    sheet?: SheetSpec;
+  }
+  // One host call per frame under a total budget (D13); the budget and a
+  // cancel are checked between frames. keep() takes each rendered frame.
+  async function renderLoop(
+    compId: number,
+    chosen: number[],
+    pin: string,
+    maxSize: number,
+    remaining: () => number,
+    signal: AbortSignal,
+    keep: (item: RenderedFrame) => void,
+    warnContext: string
+  ): Promise<{
+    done: number;
+    stopped: "budget" | "cancelled" | undefined;
+    warnings: string[];
+  }> {
+    let done = 0;
+    let stopped: "budget" | "cancelled" | undefined;
+    const warnings: string[] = [];
+    for (const frame of chosen) {
+      if (signal.aborted) stopped = "cancelled";
+      else if (remaining() <= 0) stopped = "budget";
+      if (stopped !== undefined) break;
+      let rendered: RenderedFrame[];
+      try {
+        const reply = await read("renderFrame", { compId, frames: [frame] }, pin, remaining());
+        rendered = (
+          await collectRenders(reply.result.data, reply.result.requestId, maxSize, remaining())
+        ).frames;
+      } catch (error) {
+        if (!budgetError(error)) throw error;
+        stopped = "budget";
+        warnings.push(
+          "Frame " +
+            frame +
+            warnContext +
+            " did not finish within the budget. AE cannot interrupt a frame being rendered: it stays busy (AE_BUSY) until that frame returns."
+        );
+        break;
+      }
+      for (const item of rendered) keep(item);
+      done += rendered.length;
+    }
+    return { done, stopped, warnings };
   }
   // One host call per frame under a total budget (D13). A frame that outlives the
   // budget cannot be interrupted inside ExtendScript: the bridge stays busy
@@ -1511,40 +1579,19 @@ export function createAeMcpServer(host: PlanHost, options: ServerOptions = {}): 
         entry.revision = preview.revision;
         continue;
       }
-      for (const frame of chosen) {
-        if (signal.aborted) stopped = "cancelled";
-        else if (remaining() <= 0) stopped = "budget";
-        if (stopped !== undefined) break;
-        let rendered: Awaited<ReturnType<typeof collectRenders>>["frames"];
-        try {
-          const reply = await read(
-            "renderFrame",
-            { compId: comp.id, frames: [frame] },
-            summary.hostSessionId,
-            remaining()
-          );
-          rendered = (
-            await collectRenders(
-              reply.result.data,
-              reply.result.requestId,
-              input.maxSize,
-              remaining()
-            )
-          ).frames;
-        } catch (error) {
-          if (!budgetError(error)) throw error;
-          stopped = "budget";
-          warnings.push(
-            "Frame " +
-              frame +
-              (wanted.length > 1 ? " of comp " + comp.id : "") +
-              " did not finish within the budget. AE cannot interrupt a frame being rendered: it stays busy (AE_BUSY) until that frame returns."
-          );
-          break;
-        }
-        for (const item of rendered) keepFrame(comp.id, item, frames);
-        done += rendered.length;
-      }
+      const loop = await renderLoop(
+        comp.id,
+        chosen,
+        summary.hostSessionId,
+        input.maxSize,
+        remaining,
+        signal,
+        (item) => keepFrame(comp.id, item, frames),
+        wanted.length > 1 ? " of comp " + comp.id : ""
+      );
+      done += loop.done;
+      warnings.push(...loop.warnings);
+      if (loop.stopped !== undefined) stopped = loop.stopped;
       if (stopped === undefined) shown.add(seen);
       if (stopped !== undefined) break;
     }
@@ -1556,6 +1603,121 @@ export function createAeMcpServer(host: PlanHost, options: ServerOptions = {}): 
       : { ...(entries[0] ?? {}) };
     if (stopped !== undefined) body.incomplete = { done, requested };
     if (stopped === "cancelled") body.cancelled = true;
+    if (warnings.length > 0) body.warnings = warnings;
+    return {
+      content: [
+        { type: "text", text: JSON.stringify(body) },
+        ...images.map((image) => ({ type: "image" as const, ...image }))
+      ]
+    };
+  }
+  // Evenly spaced frames from..to inclusive, rounded and deduplicated.
+  function spreadFrames(fromFrame: number, toFrame: number, count: number): number[] {
+    const frames = new Set<number>();
+    for (let index = 0; index < count; index++)
+      frames.add(Math.round(fromFrame + ((toFrame - fromFrame) * index) / (count - 1)));
+    return [...frames].sort((a, b) => a - b);
+  }
+  // A contact sheet: one comp's range tiled into a single labelled PNG so
+  // motion is judged with one image. Shares the per-frame loop with render.
+  async function renderSheet(input: RenderRequest, signal: AbortSignal): Promise<CallToolResult> {
+    const sheet = input.sheet!;
+    const started = Date.now();
+    const remaining = (): number => input.timeoutMs - (Date.now() - started);
+    const summary = await read(
+      "inspectComp",
+      input.compId === undefined ? {} : { compId: input.compId }
+    );
+    const comp = (
+      summary.result.data as {
+        comp: { id: number; width: number; height: number; durationFrames: number };
+      }
+    ).comp;
+    const lastFrame = comp.durationFrames - 1;
+    if (sheet.fromFrame > lastFrame)
+      throw new MotionAgentError(
+        agentError(
+          "INVALID_VALUE",
+          "fromFrame " +
+            sheet.fromFrame +
+            " is past the end of the comp (last frame " +
+            lastFrame +
+            ")."
+        )
+      );
+    const toFrame = Math.min(sheet.toFrame, lastFrame);
+    const chosen = spreadFrames(sheet.fromFrame, toFrame, sheet.count);
+    const revision = summary.result.revision ?? null;
+    const seen = [
+      "sheet",
+      comp.id,
+      revision,
+      input.maxSize,
+      input.image ? "image" : "file",
+      sheet.fromFrame,
+      toFrame,
+      sheet.count
+    ].join("|");
+    if (shown.has(seen))
+      return {
+        content: [
+          {
+            type: "text",
+            text: JSON.stringify({
+              compId: comp.id,
+              revision,
+              source: "sheet",
+              unchanged: true,
+              sheet: { frames: chosen },
+              warnings: [
+                input.image
+                  ? "The comp has not changed since you rendered this sheet; look at the earlier image."
+                  : "The comp has not changed since you rendered this sheet; the earlier reply's file path still holds."
+              ]
+            })
+          }
+        ]
+      };
+    // Each frame is requested at the tile size so a 16-frame sheet never holds
+    // full-size images in memory.
+    const layout = sheetLayout(chosen.length, comp.width, comp.height, input.maxSize);
+    const tiles: { frame: number; image: PngImage }[] = [];
+    const loop = await renderLoop(
+      comp.id,
+      chosen,
+      summary.hostSessionId,
+      Math.max(layout.tileWidth, layout.tileHeight),
+      remaining,
+      signal,
+      (item) => tiles.push({ frame: item.frame, image: decodePng(item.png) }),
+      ""
+    );
+    const warnings = loop.warnings;
+    const done = tiles.length;
+    const body: Record<string, JsonValue> = { compId: comp.id, revision, source: "sheet" };
+    const images: { data: string; mimeType: string }[] = [];
+    if (done > 0) {
+      const sheetImage = contactSheet(tiles, input.maxSize);
+      const png = encodePng(sheetImage.image);
+      body.sheet = {
+        frames: tiles.map((tile) => tile.frame),
+        columns: sheetImage.columns,
+        rows: sheetImage.rows,
+        width: sheetImage.image.width,
+        height: sheetImage.image.height
+      };
+      if (input.image)
+        images.push({ data: Buffer.from(png).toString("base64"), mimeType: "image/png" });
+      else body.file = writeRenderFile(renderFileDir(), comp.id, sheet.fromFrame, png);
+      if (loop.stopped === undefined) shown.add(seen);
+    }
+    if (loop.stopped !== undefined) body.incomplete = { done, requested: chosen.length };
+    if (loop.stopped === "cancelled") {
+      body.cancelled = true;
+      warnings.push("Cancelled between frames; " + done + " done.");
+    }
+    if (loop.stopped === "budget" && warnings.length === 0)
+      warnings.push("The time budget ended before every frame was rendered.");
     if (warnings.length > 0) body.warnings = warnings;
     return {
       content: [
@@ -2271,7 +2433,8 @@ export function createAeMcpServer(host: PlanHost, options: ServerOptions = {}): 
           "maxSize",
           "timeoutMs",
           "overrides",
-          "image"
+          "image",
+          "sheet"
         ]);
         const compIds = input.compIds as unknown[] | undefined;
         const frames = input.frames as unknown[] | undefined;
@@ -2323,6 +2486,53 @@ export function createAeMcpServer(host: PlanHost, options: ServerOptions = {}): 
           if (compIds !== undefined) refuse("overrides apply to one comp; use compId.");
           const problem = previewOverridesProblem(input.overrides);
           if (problem !== undefined) refuse(problem);
+        }
+        const sheet = input.sheet;
+        if (sheet !== undefined) {
+          const spec = isRecord(sheet)
+            ? sheet
+            : refuse("sheet takes fromFrame, toFrame and optional count only.");
+          if (Object.keys(spec).some((key) => !["fromFrame", "toFrame", "count"].includes(key)))
+            refuse("sheet takes fromFrame, toFrame and optional count only.");
+          const fromFrame = spec.fromFrame,
+            toFrame = spec.toFrame,
+            count = spec.count ?? 9;
+          if (
+            !Number.isSafeInteger(fromFrame) ||
+            (fromFrame as number) < 0 ||
+            !Number.isSafeInteger(toFrame) ||
+            (toFrame as number) <= (fromFrame as number) ||
+            !Number.isSafeInteger(count) ||
+            (count as number) < 2 ||
+            (count as number) > LIMITS.sheetFrames
+          )
+            refuse(
+              "sheet needs integers 0 <= fromFrame < toFrame and count 2-" +
+                LIMITS.sheetFrames +
+                " (default 9)."
+            );
+          if (
+            frames !== undefined ||
+            input.fromLastPlan === true ||
+            compIds !== undefined ||
+            input.overrides !== undefined
+          )
+            refuse("sheet cannot be combined with frames, fromLastPlan, compIds or overrides.");
+          return await renderSheet(
+            {
+              ...(input.compId === undefined ? {} : { compId: input.compId as number }),
+              fromLastPlan: false,
+              image: input.image !== false,
+              maxSize: (input.maxSize as number | undefined) ?? 1024,
+              timeoutMs: (input.timeoutMs as number | undefined) ?? LIMITS.renderBudgetMs,
+              sheet: {
+                fromFrame: fromFrame as number,
+                toFrame: toFrame as number,
+                count: count as number
+              }
+            },
+            signal
+          );
         }
         return await render(
           {

@@ -115,9 +115,10 @@ test("lists exactly the Stage 3-4 tools with the contracts' EditPlan schema and 
   // Deduplicated descriptions + complete overrides/list_items schemas: about
   // 17,344 chars after the cameras/lights batch (2 operations, 31 option
   // aliases, #RRGGBB light color) raised the old ~16,970 (+~1% headroom);
-  // about 17,437 with copyLayers, setExpression vector and the paths section.
+  // about 17,437 with copyLayers, setExpression vector and the paths section;
+  // about 17,789 with the ae_render_frame sheet input (+~1% headroom).
   assert.ok(
-    JSON.stringify(tools).length < 17500,
+    JSON.stringify(tools).length < 18000,
     `tool definitions stay compact (${JSON.stringify(tools).length} chars)`
   );
   assert.ok(!apply.description!.includes("MaskSpec ="));
@@ -136,7 +137,7 @@ test("tool definitions stay compact when expressions are enabled", async () => {
     assert.ok(apply.description!.includes("setExpression"));
     // Stage 17 D23 + D28: detail op names are listed, signatures on demand.
     assert.ok(
-      JSON.stringify(tools).length < 17520,
+      JSON.stringify(tools).length < 18020,
       `tool definitions with expressions ON stay compact (${JSON.stringify(tools).length} chars)`
     );
   } finally {

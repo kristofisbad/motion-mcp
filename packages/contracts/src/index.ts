@@ -40,11 +40,13 @@ export const LIMITS = {
   renderFrames: 6,
   renderTimeoutMs: 120_000,
   // ae_render_frame total budget (default/max), comps per call, preview overrides,
-  // and how long a tool call waits for a running one before AE_BUSY.
+  // contact-sheet tiles per call, and how long a tool call waits for a running one
+  // before AE_BUSY.
   renderBudgetMs: 90_000,
   renderBudgetMaxMs: 300_000,
   renderComps: 8,
   renderOverrides: 20,
+  sheetFrames: 16,
   busyWaitMs: 2000,
   // Post-apply structural checks: layers per check (frames share renderFrames).
   checkLayers: 100,

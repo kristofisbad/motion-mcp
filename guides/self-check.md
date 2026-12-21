@@ -32,6 +32,12 @@ the frames that matter, such as the end of each animation. Look for:
   the request.
 - **Request mismatch:** wrong color, size, text or position.
 
+To judge the motion itself, render one `sheet` over the animated range, for
+example `sheet: {"fromFrame": 0, "toFrame": 59, "count": 9}`: evenly spaced
+frames come back as one labelled contact sheet, so order, spacing and
+one-frame pops are visible at a glance. Use single frames only when you need
+detail the sheet is too small to show.
+
 `ae_render_frame` also takes `compIds` (the same frames for several comps) and
 `timeoutMs`; an `incomplete` result lists what finished. A busy AE answers
 `AE_BUSY`: wait a few seconds and retry (`ae_status` shows what runs). To try a
