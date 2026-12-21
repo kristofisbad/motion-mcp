@@ -655,6 +655,8 @@ function batchField(value, type) {
     return true;
   }
   if (type === "expressionEffect") return value === null || effectField(value, "effectTarget");
+  if (type === "sourceLayers") return sourceLayersField(value);
+  if (type === "shapeField") return boundedText(value, 64);
   if (type === "expressionProperty") return boundedText(value, 256) || !!writeSpec(value);
   if (type === "expressionText")
     return (
@@ -2662,7 +2664,7 @@ function validateBatch(batch) {
     if (batch.compId === null && !listed(contract.batch.projectOperations, op.op))
       batchFail(
         "VALIDATION_FAILED",
-        "Project-scoped batches contain only createComp, createFolder, moveItems, renameItem, importFile, placeItem, replaceFootage, copyAnimation, copyEffects, recolor or createImage (with like).",
+        "Project-scoped batches contain only createComp, createFolder, moveItems, renameItem, importFile, placeItem, replaceFootage, copyLayers, copyAnimation, copyEffects, recolor or createImage (with like).",
         i
       );
     names = ["op"];
@@ -2758,6 +2760,9 @@ function validateBatch(batch) {
     if (op.op === "setShapeGeometry") validateShapeGeometryPatch(op.geometry, i);
     if (op.op === "setGradient" || op.op === "addGradientFill" || op.op === "addGradientStroke")
       validateGradientPatch(op.gradient, gradientAddKind(op.op), i);
+    if (op.op === "setShapeExpression" && typeof op.expression === "string")
+      if (expressionTextProblem(op.expression) !== "")
+        batchFail("UNSUPPORTED", "setExpression: " + expressionTextProblem(op.expression), i);
     if (op.op === "setExpression") {
       if ((op.effect === null) !== op.property instanceof Array)
         batchFail(
@@ -3094,6 +3099,28 @@ function validateBatch(batch) {
         }
         continue;
       }
+      if (op.op === "copyLayers") {
+        if (batch.compId !== null)
+          batchFail(
+            "VALIDATION_FAILED",
+            "copyLayers requires a project-targeted plan ({project: true, expectRevision}); use duplicate inside one comp.",
+            i
+          );
+        if (own(op.comp, "ref")) {
+          if (!own(itemRefKinds, "$" + op.comp.ref))
+            batchFail("VALIDATION_FAILED", "Comp reference must be created before use.", i);
+          if (itemRefKinds["$" + op.comp.ref] !== "comp")
+            batchFail("INVALID_VALUE", "copyLayers comp must be a composition.", i);
+        }
+        for (j = 0; j < op.layers.length; j += 1)
+          if (own(op.comp, "id") && op.layers[j].compId === op.comp.id)
+            batchFail(
+              "INVALID_VALUE",
+              "copyLayers needs another comp; use duplicate inside one comp.",
+              i
+            );
+        continue;
+      }
       if (op.op === "copyAnimation" || op.op === "copyEffects") {
         validateCopyOperation(op, batch.compId, refs, i);
         continue;
@@ -3250,6 +3277,7 @@ function validateBatch(batch) {
         op.op === "addStroke" ||
         op.op === "setRoundness" ||
         op.op === "setShapeGeometry" ||
+        op.op === "setShapeExpression" ||
         op.op === "setGradient" ||
         op.op === "addGradientFill" ||
         op.op === "addGradientStroke" ||
@@ -4809,6 +4837,196 @@ var SKIPPED_COPY_GROUPS = [
   "ADBE Plane Options Group",
   "ADBE Extrsn Options Group"
 ];
+// ---- copyLayers (field report 2) ----
+function sourceLayersField(value) {
+  var seen = {},
+    i;
+  if (!(value instanceof Array) || value.length < 1) return false;
+  if (value.length > contract.batch.copyLimits.maxTargets) return false;
+  for (i = 0; i < value.length; i += 1) {
+    if (!validCopyLayer(value[i]) || !own(value[i], "compId")) return false;
+    if (own(seen, "$" + value[i].id)) return false;
+    seen["$" + value[i].id] = true;
+  }
+  return true;
+}
+function copySourceLayer(target) {
+  var comp = getComp(target.compId),
+    layer;
+  if (typeof project().layerByID !== "function")
+    fail("UNSUPPORTED", "Native layer ID lookup is unavailable.");
+  layer = project().layerByID(target.id);
+  if (!layer || !layer.containingComp || layer.containingComp.id !== comp.id)
+    fail("LAYER_NOT_FOUND", "Source layer is missing from comp " + comp.id + ".");
+  return layer;
+}
+// AE refuses copyToComp on a parented layer while an undo group is open, so a
+// parented source copies through a temporary unparented duplicate: the source
+// itself is never written. copyToComp returns nothing and inserts above the
+// selected layer, so the copy is found by its new id and moved to the top.
+function copyLayerInto(source, comp) {
+  var before = {},
+    carrier = source,
+    copy = null,
+    i;
+  for (i = 1; i <= comp.numLayers; i += 1) before["$" + comp.layer(i).id] = true;
+  try {
+    if (source.parent) {
+      carrier = source.duplicate();
+      carrier.locked = false;
+      carrier.setParentWithJump(null);
+    }
+    carrier.copyToComp(comp);
+  } finally {
+    if (carrier !== source) {
+      carrier.locked = false;
+      carrier.remove();
+    }
+  }
+  for (i = 1; i <= comp.numLayers && copy === null; i += 1)
+    if (!own(before, "$" + comp.layer(i).id)) copy = comp.layer(i);
+  if (copy === null) fail("HOST_EXCEPTION", "After Effects did not add the copied layer.");
+  return copy;
+}
+// AE resets layer parameters on a copy (0 = none). Links to layers copied by the
+// same operation are set again; the number of the others is returned.
+function relinkLayerParams(from, to, sourceComp, copies) {
+  var dropped = 0,
+    i,
+    a,
+    b,
+    value,
+    linked;
+  for (i = 1; i <= from.numProperties; i += 1) {
+    a = from.property(i);
+    b = to.property(i);
+    if (!a || !b || a.matchName !== b.matchName) continue;
+    if (a.propertyType !== PropertyType.PROPERTY) {
+      dropped += relinkLayerParams(a, b, sourceComp, copies);
+      continue;
+    }
+    if (a.propertyValueType !== PropertyValueType.LAYER_INDEX) continue;
+    value = a.value;
+    if (!integer(value, 1) || value > sourceComp.numLayers) continue;
+    linked = "$" + sourceComp.layer(value).id;
+    if (own(copies, linked)) b.setValue(copies[linked].index);
+    else dropped += 1;
+  }
+  return dropped;
+}
+function copiedExpressionErrors(layer, comp) {
+  var scan = scanLayerExpressions(layer, null),
+    count = 0,
+    i;
+  for (i = 0; i < scan.length; i += 1) {
+    try {
+      scan[i].property.valueAtTime(Math.min(Math.max(layer.inPoint, 0), comp.duration), false);
+    } catch (evaluationError) {
+      // expressionError below carries the reason.
+    }
+    if (expressionErrorText(scan[i].property, null) !== "") count += 1;
+  }
+  return count;
+}
+function applyCopyLayers(op, comp, taskId, result) {
+  var sources = [],
+    layers = [],
+    copies = {},
+    report = [],
+    names = {},
+    sharedNames = [],
+    lost = { parents: 0, mattes: 0, links: 0, expressions: 0 },
+    rates = false,
+    i,
+    source,
+    copy,
+    entry,
+    count;
+  for (i = 1; i <= comp.numLayers; i += 1) names["$" + comp.layer(i).name] = true;
+  for (i = op.layers.length - 1; i >= 0; i -= 1) {
+    source = copySourceLayer(op.layers[i]);
+    copy = copyLayerInto(source, comp);
+    uniqueId(result.createdLayerIds, copy.id);
+    uniqueId(result.changedLayerIds, copy.id);
+    copy.locked = false;
+    copy.moveToBeginning();
+    if (copy.name !== source.name) copy.name = source.name;
+    replaceOwnership(copy, taskId);
+    if (own(names, "$" + source.name) && sharedNames.length < 10)
+      sharedNames[sharedNames.length] = source.name;
+    if (Math.abs(source.containingComp.frameRate - comp.frameRate) > 0.001) rates = true;
+    sources[i] = source;
+    layers[i] = copy;
+    copies["$" + source.id] = copy;
+  }
+  for (i = 0; i < layers.length; i += 1) {
+    source = sources[i];
+    copy = layers[i];
+    entry = { compId: source.containingComp.id, sourceId: source.id, layerId: copy.id };
+    if (source.parent) {
+      if (own(copies, "$" + source.parent.id))
+        copy.setParentWithJump(copies["$" + source.parent.id]);
+      else {
+        entry.parentDropped = true;
+        lost.parents += 1;
+      }
+    }
+    if (!cameraOrLight(source)) {
+      if (source.hasTrackMatte && source.trackMatteLayer) {
+        if (own(copies, "$" + source.trackMatteLayer.id))
+          copy.setTrackMatte(copies["$" + source.trackMatteLayer.id], source.trackMatteType);
+        else {
+          entry.matteDropped = true;
+          lost.mattes += 1;
+        }
+      }
+      if (effectParade(source)) {
+        count = relinkLayerParams(
+          effectParade(source),
+          effectParade(copy),
+          source.containingComp,
+          copies
+        );
+        if (count > 0) entry.layerLinksDropped = count;
+        lost.links += count;
+      }
+    }
+    report[i] = entry;
+  }
+  // Linking a matte switches its video off; every copy ends like its source.
+  for (i = 0; i < layers.length; i += 1) {
+    count = copiedExpressionErrors(layers[i], comp);
+    if (count > 0) report[i].expressionErrors = count;
+    lost.expressions += count;
+    layers[i].enabled = sources[i].enabled;
+    layers[i].shy = sources[i].shy;
+    layers[i].locked = sources[i].locked;
+  }
+  function warn(text) {
+    result.warnings[result.warnings.length] = "copyLayers: " + text;
+  }
+  if (lost.parents > 0)
+    warn(
+      lost.parents +
+        " copied layers lost their parent and keep their own values; copy the parent in the same operation to keep the link."
+    );
+  if (lost.mattes > 0)
+    warn(lost.mattes + " copied layers lost their track matte; copy the matte layer with them.");
+  if (lost.links > 0)
+    warn(lost.links + " effect layer links are empty because their layer was not copied.");
+  if (lost.expressions > 0)
+    warn(
+      lost.expressions + " copied expressions fail in the new comp; After Effects disabled them."
+    );
+  if (sharedNames.length > 0)
+    warn(
+      "the comp already had layers named " +
+        sharedNames.join(", ") +
+        "; expressions that look a layer up by that name now find the copy."
+    );
+  if (rates) warn("the comps have different frame rates; keys keep their time in seconds.");
+  return report;
+}
 function captureCompSelection(comp, compSelections) {
   var key = "$" + comp.id,
     ids = [],
@@ -7735,6 +7953,7 @@ function preflightBatch(batch) {
         op.op === "addStroke" ||
         op.op === "setRoundness" ||
         op.op === "setShapeGeometry" ||
+        op.op === "setShapeExpression" ||
         op.op === "setGradient" ||
         op.op === "addGradientFill" ||
         op.op === "addGradientStroke" ||
@@ -7753,6 +7972,8 @@ function preflightBatch(batch) {
         if (op.op === "setRoundness") preflightRoundness(vectorModels[identity], op);
         else if (op.op === "setShapeGeometry")
           preflightShapeGeometry(vectorModels[identity], op, comp);
+        else if (op.op === "setShapeExpression")
+          preflightShapeExpression(vectorModels[identity], op);
         else if (
           op.op === "setGradient" ||
           op.op === "addGradientFill" ||
@@ -8223,6 +8444,30 @@ function preflightProject(batch) {
           addSimContains(
             own(op.comp, "id") ? "$id:" + targetComp.id : "$ref:" + op.comp.ref,
             "$ref:" + op.item.ref
+          );
+        }
+      } else if (op.op === "copyLayers") {
+        targetComp = null;
+        if (own(op.comp, "id")) {
+          targetComp = getComp(op.comp.id);
+          captureCompSelection(targetComp, compSelections);
+          compKey = "$" + targetComp.id;
+          if (!own(compLayerCounts, compKey)) compLayerCounts[compKey] = targetComp.numLayers;
+          compLayerCounts[compKey] += op.layers.length;
+          if (compLayerCounts[compKey] > contract.limits.inspectLayers)
+            fail("LIMIT_EXCEEDED", "Created layers would exceed the comp state-fencing limit.");
+        }
+        for (j = 0; j < op.layers.length; j += 1) {
+          found = copySourceLayer(op.layers[j]);
+          captureCompSelection(found.containingComp, compSelections);
+          if (typeof found.copyToComp !== "function")
+            fail("UNSUPPORTED", "Native layer copying is unavailable.");
+          if (cameraOrLight(found) || !(found.source instanceof CompItem)) continue;
+          if (targetComp && compContainsComp(found.source, targetComp.id))
+            fail("UNSUPPORTED", "Cannot copy a precomp layer into a comp it contains.");
+          addSimContains(
+            targetComp ? "$id:" + targetComp.id : "$ref:" + op.comp.ref,
+            "$id:" + found.source.id
           );
         }
       } else if (op.op === "replaceFootage") {
@@ -11475,6 +11720,55 @@ function preflightExpression(op, layer, slots, expressionModels, identity, three
     fail("INVALID_VALUE", "The property has no expression to remove.");
   expressionModels[key] = op.expression !== null;
 }
+// The matchName path of one shape value that takes an expression, or null.
+function shapeExpressionPath(matchName, field) {
+  var spec = contract.batch.shapeExpressions,
+    type;
+  if (own(spec, matchName)) return own(spec[matchName], field) ? [spec[matchName][field]] : null;
+  type = modifierType(matchName);
+  if (type === null) return null;
+  spec = contract.batch.shapeModifiers.types[type].params;
+  if (!own(spec, field) || spec[field].kind === "enum") return null;
+  return spec[field].prop;
+}
+function preflightShapeExpression(nodes, op) {
+  var group = vectorGroupNodes(nodes, op.vector.slice(0, op.vector.length - 1)),
+    node = group[op.vector[op.vector.length - 1] - 1],
+    flags = null;
+  if (op.expression !== null) requireExpressionEngine();
+  if (!node) fail("PROPERTY_NOT_FOUND", "The vector item does not exist.");
+  if (shapeExpressionPath(node.matchName, op.property) === null)
+    fail("PROPERTY_NOT_FOUND", "The shape item has no field that takes this expression.");
+  if (
+    (op.property === "highlightLength" || op.property === "highlightAngle") &&
+    node.gradientTypeValue !== contract.batch.gradientTypes.radial
+  )
+    fail("UNSUPPORTED", "Highlight values exist only on a radial gradient.");
+  if (node.modifier) flags = node.modifier.params[op.property];
+  else if (node.paint) flags = node.paint[op.property];
+  if (!flags) fail("PROPERTY_NOT_FOUND", "The shape property is unavailable.");
+  if (op.expression === null && !flags.expressionEnabled)
+    fail("INVALID_VALUE", "The property has no expression to remove.");
+  flags.expressionEnabled = op.expression !== null;
+}
+function applyShapeExpression(op, layer, comp) {
+  var group = vectorContents(layer, op.vector.slice(0, op.vector.length - 1)),
+    index = op.vector[op.vector.length - 1],
+    item = index <= group.numProperties ? group.property(index) : null,
+    path = item ? shapeExpressionPath(item.matchName, op.property) : null,
+    property = item,
+    i;
+  if (path === null) fail("PROPERTY_NOT_FOUND", "A vector item changed after preflight.");
+  for (i = 0; i < path.length && property; i += 1) property = property.property(path[i]);
+  checkExpressionTarget(property);
+  if (op.expression === null) {
+    property.expression = "";
+    return;
+  }
+  requireExpressionEngine();
+  property.expression = op.expression;
+  evaluateExpressionOrRemove(property, layer, comp, "setExpression");
+}
 function sealedEffectsMessage() {
   return "applyPreset adds effects this plan cannot address; apply it last on the layer and inspect it again before editing its effects.";
 }
@@ -14149,6 +14443,7 @@ function applyBatch(batch, result) {
     fitFonts = [],
     createdImages = [],
     importedItems = [],
+    copiedLayers = [],
     replacedFootage = [],
     // Stage 17 item 15 (D35): the {operationIndex, createdLayerId, sourceLayerId}
     // report per convertToShapes (the resolved commands travel in the context).
@@ -14247,6 +14542,16 @@ function applyBatch(batch, result) {
           projectItemRefs,
           importedItems
         );
+        completed += 1;
+        continue;
+      }
+      if (op.op === "copyLayers") {
+        placeTargetComp = resolveBatchProjectItem(op.comp, projectItemRefs);
+        copiedLayers[copiedLayers.length] = {
+          operationIndex: i,
+          compId: placeTargetComp.id,
+          layers: applyCopyLayers(op, placeTargetComp, batch.taskId, result)
+        };
         completed += 1;
         continue;
       }
@@ -14581,6 +14886,7 @@ function applyBatch(batch, result) {
           editBatchPaint(layer, op, comp);
         else if (op.op === "setRoundness") editBatchRoundness(layer, op);
         else if (op.op === "setShapeGeometry") editBatchShapeGeometry(layer, op, comp);
+        else if (op.op === "setShapeExpression") applyShapeExpression(op, layer, comp);
         else if (
           op.op === "setGradient" ||
           op.op === "addGradientFill" ||
@@ -14711,6 +15017,7 @@ function applyBatch(batch, result) {
   if (fitFonts.length > 0) result.data.fitFonts = fitFonts;
   if (createdImages.length > 0) result.data.createdImages = createdImages;
   if (importedItems.length > 0) result.data.importedItems = importedItems;
+  if (copiedLayers.length > 0) result.data.copiedLayers = copiedLayers;
   if (replacedFootage.length > 0) result.data.replacedFootage = replacedFootage;
   if (converted.length > 0) result.data.converted = converted;
   try {

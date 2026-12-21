@@ -41,6 +41,7 @@ const VISUAL = new Set<string>([
   "copyAnimation",
   "copyEffects",
   "setExpression",
+  "setShapeExpression",
   "fitFont",
   "align",
   "distribute",

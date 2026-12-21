@@ -293,6 +293,8 @@
           fail("VALIDATION_FAILED", "Expected a non-negative integer offset.");
         if (spec.type === "frame" && !integer(value, 0))
           fail("VALIDATION_FAILED", "Expected a non-negative integer frame.");
+        if (spec.type === "flag" && value !== true)
+          fail("VALIDATION_FAILED", "Expected true or no value.");
         if (spec.type === "limit" && !integer(value, 1, spec.max))
           fail("VALIDATION_FAILED", "Invalid page limit.");
         if (spec.type === "frames") {
@@ -1619,9 +1621,97 @@
         fail("LAYER_NOT_FOUND", "A requested layer is missing from the target comp.");
       detail = layerDetail(layer, comp);
       if (hasMeasure) detail.world = measureLayerWorld(layer, measureTime);
+      if (params.pathPoints === true) detail.paths = pathPointsSnapshot(layer, comp);
       layers[layers.length] = detail;
     }
     return { compId: comp.id, layers: layers };
+  }
+  function roundedPoints(points) {
+    var out = [],
+      i;
+    for (i = 0; i < points.length; i += 1)
+      out[i] = [Math.round(points[i][0] * 10000) / 10000, Math.round(points[i][1] * 10000) / 10000];
+    return out;
+  }
+  // The geometry setShapeGeometry, createShape and mask paths take.
+  function pathGeometry(shape) {
+    return {
+      vertices: roundedPoints(shape.vertices),
+      inTangents: roundedPoints(shape.inTangents),
+      outTangents: roundedPoints(shape.outTangents),
+      closed: !!shape.closed
+    };
+  }
+  // Points of every shape path and mask path of a layer, in stacking order.
+  // A path past the per-layer point budget keeps its entry with omitted: true.
+  function pathPointsSnapshot(layer, comp) {
+    var shapes = contract.batch.shapes,
+      masks = contract.batch.masks,
+      limits = contract.batch.limits,
+      budget = limits.pathPoints,
+      visited = 0,
+      out = { complete: true, items: [] },
+      parade,
+      i;
+    function add(property, entry) {
+      var values = [],
+        total = 0,
+        k;
+      out.items[out.items.length] = entry;
+      entry.expressionEnabled = !!property.expressionEnabled;
+      try {
+        if (property.numKeys > 0) {
+          for (k = 1; k <= property.numKeys && total <= budget; k += 1) {
+            values[values.length] = property.keyValue(k);
+            total += values[values.length - 1].vertices.length;
+          }
+        } else {
+          values[0] = property.value;
+          total = values[0].vertices.length;
+        }
+        if (total <= budget) {
+          for (k = 0; k < values.length; k += 1) values[k] = pathGeometry(values[k]);
+          if (property.numKeys > 0) {
+            entry.keys = [];
+            for (k = 0; k < values.length; k += 1)
+              entry.keys[k] = {
+                frame: Math.round((property.keyTime(k + 1) / comp.frameDuration) * 1000) / 1000,
+                value: values[k]
+              };
+          } else entry.value = values[0];
+          budget -= total;
+          return;
+        }
+      } catch (readError) {
+        entry.unreadable = true;
+      }
+      entry.omitted = true;
+      out.complete = false;
+    }
+    function visit(group, path) {
+      var j, item, contents, property;
+      for (j = 1; j <= group.numProperties; j += 1) {
+        visited += 1;
+        if (visited > limits.vectorItems || path.length >= limits.vectorDepth) {
+          out.complete = false;
+          return;
+        }
+        item = group.property(j);
+        if (item.matchName === shapes.pathGroup) {
+          property = item.property(shapes.pathValue);
+          if (property) add(property, { vector: path.concat([j]) });
+        } else if (item.matchName === shapes.group) {
+          contents = item.property(shapes.contents);
+          if (contents) visit(contents, path.concat([j]));
+        }
+      }
+    }
+    if (layer instanceof ShapeLayer) visit(layer.property(shapes.root), []);
+    parade = layer.property(masks.parade);
+    if (parade)
+      for (i = 1; i <= parade.numProperties; i += 1)
+        add(parade.property(i).property(masks.shape), { mask: i });
+    return out;
   }
   // Read-only structure for ae_explain_comp: everything a plan cannot see in
   // inspectLayers, bounded per layer. Display names are hints; matchNames identify.

@@ -212,7 +212,7 @@ export function resolvePlanEffects(plan: unknown): unknown {
         if ("params" in op) resolved.params = resolveParams(effect, op.params);
         return resolved;
       }
-      if (op.op === "setExpression" && !("effect" in op)) return op;
+      if (op.op === "setExpression" && (!("effect" in op) || "vector" in op)) return op;
       if (op.op !== "setEffectParams" && op.op !== "setEffectKeys" && op.op !== "setExpression")
         return op;
       const target = record(op.effect) ? op.effect : {};

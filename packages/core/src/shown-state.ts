@@ -37,7 +37,7 @@ interface CompEntry {
 }
 
 // Follow the comp's current time, the selection or the stack, not the layer.
-const VOLATILE_SECTIONS = new Set(["id", "index", "selected", "sourceRect", "world"]);
+const VOLATILE_SECTIONS = new Set(["id", "index", "selected", "sourceRect", "world", "paths"]);
 const MARKER_SECTIONS = ["compMarkers", "ownedMarkers"];
 const COMP_IGNORED = new Set(["id", "name", "timeSeconds", "layerCount"]);
 // Read at the current time, so they move with it on a keyed or expression-driven property.

@@ -746,7 +746,40 @@ export async function applyPlan(
           convertedCreatedIds.push(entry.createdLayerId as number);
         }
       }
+      // copyLayers reports every copy as {compId, sourceId, layerId} in plan order.
+      const copyLayerOps = compiled.batch.operations
+        .map((op, index) => ({ op, index }))
+        .filter((entry) => entry.op.op === "copyLayers");
+      const copiedLayerIds: number[] = [];
+      if (copyLayerOps.length > 0) {
+        if (!Array.isArray(data.copiedLayers) || data.copiedLayers.length !== copyLayerOps.length)
+          fail("PROTOCOL_MISMATCH", "Host omitted copyLayers results.", true);
+        for (const [idx, entry] of data.copiedLayers.entries()) {
+          const expected = copyLayerOps[idx]!;
+          const copyOp = expected.op as Extract<BatchOperation, { op: "copyLayers" }>;
+          if (
+            !isRecord(entry) ||
+            entry.operationIndex !== expected.index ||
+            ("id" in copyOp.comp && entry.compId !== copyOp.comp.id) ||
+            !Array.isArray(entry.layers) ||
+            entry.layers.length !== copyOp.layers.length ||
+            !entry.layers.every(
+              (copy, position) =>
+                isRecord(copy) &&
+                copy.sourceId === copyOp.layers[position]!.id &&
+                typeof copy.layerId === "number" &&
+                Number.isSafeInteger(copy.layerId) &&
+                copy.layerId > 0 &&
+                result.createdLayerIds.includes(copy.layerId) &&
+                !copiedLayerIds.includes(copy.layerId) &&
+                copiedLayerIds.push(copy.layerId) > 0
+            )
+          )
+            fail("PROTOCOL_MISMATCH", "copyLayers result did not match the plan.", true);
+        }
+      }
       const expectedCreated = new Set<number>([
+        ...copiedLayerIds,
         ...(Object.values(createdRefs) as number[]),
         ...ownerActionCreatedIds,
         ...convertedCreatedIds

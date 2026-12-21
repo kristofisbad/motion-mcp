@@ -114,9 +114,10 @@ test("lists exactly the Stage 3-4 tools with the contracts' EditPlan schema and 
   }
   // Deduplicated descriptions + complete overrides/list_items schemas: about
   // 17,344 chars after the cameras/lights batch (2 operations, 31 option
-  // aliases, #RRGGBB light color) raised the old ~16,970 (+~1% headroom).
+  // aliases, #RRGGBB light color) raised the old ~16,970 (+~1% headroom);
+  // about 17,437 with copyLayers, setExpression vector and the paths section.
   assert.ok(
-    JSON.stringify(tools).length < 17400,
+    JSON.stringify(tools).length < 17500,
     `tool definitions stay compact (${JSON.stringify(tools).length} chars)`
   );
   assert.ok(!apply.description!.includes("MaskSpec ="));
@@ -135,7 +136,7 @@ test("tool definitions stay compact when expressions are enabled", async () => {
     assert.ok(apply.description!.includes("setExpression"));
     // Stage 17 D23 + D28: detail op names are listed, signatures on demand.
     assert.ok(
-      JSON.stringify(tools).length < 17450,
+      JSON.stringify(tools).length < 17520,
       `tool definitions with expressions ON stay compact (${JSON.stringify(tools).length} chars)`
     );
   } finally {
@@ -385,7 +386,7 @@ test("capabilities come from the contracts and need no AE call", async () => {
   const { call } = await connect(ae);
   const capabilities = await call("ae_capabilities");
   assert.equal(capabilities.isError, false);
-  assert.equal(capabilities.data.operations.length, 82);
+  assert.equal(capabilities.data.operations.length, 83);
   assert.ok(capabilities.data.operations.includes("createCamera"));
   assert.ok(capabilities.data.operations.includes("createLight"));
   assert.ok(capabilities.data.operations.includes("importFile"));

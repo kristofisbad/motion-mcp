@@ -838,6 +838,7 @@ test("schema exposes only current operations and shares alias/ease/budget data",
           op !== "addFill" &&
           op !== "addStroke" &&
           op !== "addTrimPaths" &&
+          op !== "setShapeExpression" &&
           op !== "addGradientFill" &&
           op !== "addGradientStroke"
       ),

@@ -153,8 +153,11 @@ function nativeProperty(initial, label) {
     while (out.length < 3) out.push(0);
     return out;
   }
+  var storedExpression = "";
   var p = { value: initial, keys: [], canVaryOverTime: true, expressionEnabled: false, isSpatial: false,
-    propertyType: PropertyType.PROPERTY, matchName: "Stub " + label, name: label, canSetExpression: true, expression: "",
+    propertyType: PropertyType.PROPERTY, matchName: "Stub " + label, name: label, canSetExpression: true, expressionError: "",
+    get expression() { return storedExpression; },
+    set expression(text) { storedExpression = text; p.expressionEnabled = text !== ""; },
     propertyValueType: label === "text" ? PropertyValueType.TEXT_DOCUMENT : label === "path" ? PropertyValueType.SHAPE : /^(fill|stroke)$/.test(label) ? PropertyValueType.COLOR : Array.isArray(initial) ? PropertyValueType.ThreeD : PropertyValueType.OneD,
     keySelected: function(i) { return !!p.keys[i-1].selected; }, setSelectedAtKey: function(i, value) { write(label + ":selected"); p.keys[i-1].selected = value; },
     keyLabel: function(i) { return p.keys[i-1].label || 0; }, setLabelAtKey: function(i, value) { write(label + ":label"); p.keys[i-1].label = value; },

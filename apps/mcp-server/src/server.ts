@@ -97,7 +97,7 @@ import effectsGuide from "../../../guides/effects.md";
 export const SERVER_INSTRUCTIONS = `Motion MCP controls the user's open After Effects project through validated plans. You never send scripts.
 Workflow: find the comp with ae_list_comps when the user names one, call ae_inspect_comp (or ae_status for new comps) and ae_inspect_layers for the layers you edit, then write ONE EditPlan and call ae_apply_plan. Use dryRun to check a plan without changing AE. Read the guide resource ${"`"}motion-mcp://guides/using-motion-mcp${"`"} for plan examples. When layers should follow a leader's animation, react to a moving layer, or move as a carousel, use the owner action from ${"`"}motion-mcp://guides/owner-tools${"`"}; never key it by hand. For effect recipes (glow, drop shadow, gradients, displacement, Colorama, motion blur, light sweep), read ${"`"}motion-mcp://guides/effects${"`"}. After visual changes follow ${"`"}motion-mcp://guides/self-check${"`"}: read Check warnings, ae_render_frame, fix at most twice, then stop. To recreate a reference image or video, follow ${"`"}motion-mcp://guides/recreation-workflow${"`"} (video: every frame).
 - Address existing layers by their numeric id from the inspection ({"id": 431}); layers created in the same plan by {"ref": "name"}. Never guess ids or use names as identity.
-- target: {"compId", "expectRevision"} from ae_inspect_comp; after an applied plan, the result's revision is that comp's new expectRevision, and after a project plan that creates comps, each new comp's revision is in data.createdCompRevisions[compId]. Any applied plan changes every other comp's revision, but an older revision still works while nothing the plan uses (its layers, their parents and mattes, comp settings) changed; STALE_STATE names what to inspect again. Project targets {"project": true, "expectRevision": projectRevision from ae_status, ae_list_comps or ae_list_items} run createComp, createFolder, moveItems, renameItem, importFile, placeItem, replaceFootage, or cross-comp copyAnimation / copyEffects / recolor / createImage (with like) (addressing layers as {"compId", "id"} or {"comps", "match"}).
+- target: {"compId", "expectRevision"} from ae_inspect_comp; after an applied plan, the result's revision is that comp's new expectRevision, and after a project plan that creates comps, each new comp's revision is in data.createdCompRevisions[compId]. Any applied plan changes every other comp's revision, but an older revision still works while nothing the plan uses (its layers, their parents and mattes, comp settings) changed; STALE_STATE names what to inspect again. Project targets {"project": true, "expectRevision": projectRevision from ae_status, ae_list_comps or ae_list_items} run createComp, createFolder, moveItems, renameItem, importFile, placeItem, replaceFootage, copyLayers, or cross-comp copyAnimation / copyEffects / recolor / createImage (with like) (addressing layers as {"compId", "id"} or {"comps", "match"}).
 - Frames are integers at the comp's real frame rate; colors are "#RRGGBB"; text fonts must be exact PostScript names from ae_list_fonts.
 - Properties: anchorPoint, position, scale, rotation, opacity; on 3D layers also rotationX, rotationY, orientation, and position/anchorPoint/scale take [x, y, z] (switch with setLayerSwitches {threeD: true}). Remove keys before setting a static value. Ease: linear, hold, ease, easeIn, easeOut, custom.
 - Fill/stroke address shape contents by vectors paths from ae_inspect_layers; a setStroke patch may also set lineCap, lineJoin, miterLimit and dashes (null clears them). precompose returns movedLayerIds (old -> new ids).
@@ -248,12 +248,16 @@ const OP_NOTES: Record<string, string> = {
   addShapeModifier: SHAPE_MODIFIER_NOTES,
   setShapeModifier: SHAPE_MODIFIER_NOTES,
   removeShapeModifier: SHAPE_MODIFIER_NOTES,
+  setExpression:
+    "property is a transform alias; with effect a parameter name; with vector (inspected path) a value of that shape item: path; trim start/end/offset; size, position, roundness, points, rotation, outerRadius...; fill/stroke color, opacity, width; gradient start/end/opacity; numeric modifier params. A path expression must return a path (createPath(...)). null removes it.",
   setTrimPaths:
     "Trim 0-100; with vector patches an inspected path, group+index adds one. PctKeys = {frame, value: 0..100, ease}[]; DegKeys = {frame, value: -360000..360000, ease}[].",
   setShapeGeometry:
     "Patch or key an inspected or same-plan rect (size, position, roundness), ellipse (size, position), polystar (points 3-128, position, rotation, outerRadius 1-16000, outerRoundness 0-100, plus star-only innerRadius/innerRoundness) or path (path {vertices, inTangents, outTangents, closed}). Each field takes a static value or 1-60 named-ease keys {frame, value, ease} replacing its keys; path morph keys must share vertex count and closed flag. Static writes refuse keyed properties; expression-driven properties refuse UNSUPPORTED.",
   setGradient:
     "Patch an inspected/same-plan gradient fill or stroke ({layer, vector, gradient}) or add one ({layer, group, index, kind: fill|stroke, gradient}). Fields: type (linear|radial), start/end ([x, y] ±16000), highlightLength (-100..100 %) and highlightAngle (±360000 deg) only when type is radial after the patch (AE hides them on linear; new gradients start linear), opacity (0-100), plus stroke-only width (0-16000), lineCap, lineJoin, miterLimit (1-100, needs miter join). Numeric and point fields accept static values or 1-60 named-ease keys {frame, value, ease}. Colour stops (colors) refuse UNSUPPORTED (use ADBE Ramp for two-colour gradients or edit stops in AE).",
+  copyLayers:
+    "Project targets only. Copies whole layers (keys, effects, masks, styles, expressions) from their comps to the top of comp ({id} or a same-plan createComp {ref}), first listed on top. Parents, track mattes and effect layer links survive only between layers of the same operation. data.copiedLayers lists sourceId and layerId.",
   copyAnimation: COPY_NOTES,
   copyEffects: COPY_NOTES,
   setTimeRemap:
@@ -358,7 +362,8 @@ export const LAYER_DETAIL_SECTIONS = [
   "maskItems",
   "styles",
   "sourceRect",
-  "world"
+  "world",
+  "paths"
 ] as const;
 export const INSPECT_LAYERS_CHARS = 40000;
 export const TOOLS = [
@@ -446,7 +451,7 @@ export const TOOLS = [
   {
     name: "ae_inspect_layers",
     description:
-      "Detailed layer state (active comp when compId omitted): transforms/keys, text style/keys/ink and text animators, vectors/keys, effects/eases, layer styles, preExpressionValue, sourceRect, world {box, anchor} at measureFrame. Pass layerIds or omit for selection; fields keeps only the named sections (identity, timing and markers always come). Replies stop near " +
+      "Detailed layer state (active comp when compId omitted): transforms/keys, text style/keys/ink and text animators, vectors/keys, effects/eases, layer styles, preExpressionValue, sourceRect, world {box, anchor} at measureFrame. Pass layerIds or omit for selection; fields keeps only the named sections (identity, timing and markers always come); fields paths adds shape/mask path points in the setShapeGeometry format. Replies stop near " +
       INSPECT_LAYERS_CHARS +
       " characters and list the rest in omittedLayerIds. Read-only.",
     inputSchema: {
@@ -1043,7 +1048,8 @@ export function createAeMcpServer(host: PlanHost, options: ServerOptions = {}): 
     compId: unknown,
     layerIds: number[] | "all" | undefined,
     known?: HostReply,
-    measureFrame?: number
+    measureFrame?: number,
+    pathPoints = false
   ): Promise<{ summary: HostReply; comp: JsonValue; layers: Record<string, JsonValue>[] }> {
     const summary =
       known ??
@@ -1058,7 +1064,8 @@ export function createAeMcpServer(host: PlanHost, options: ServerOptions = {}): 
         {
           compId: data.comp.id,
           ...(chunk === undefined ? {} : { layerIds: chunk }),
-          ...(measureFrame === undefined ? {} : { measureFrame })
+          ...(measureFrame === undefined ? {} : { measureFrame }),
+          ...(pathPoints ? { pathPoints: true as const } : {})
         },
         summary.hostSessionId
       );
@@ -1154,7 +1161,8 @@ export function createAeMcpServer(host: PlanHost, options: ServerOptions = {}): 
       compId,
       layerIds as number[] | undefined,
       undefined,
-      measureFrame as number | undefined
+      measureFrame as number | undefined,
+      fields?.includes("paths") === true
     );
     const dropped = LAYER_DETAIL_SECTIONS.filter(
       (section) => fields !== undefined && !fields.includes(section)
@@ -1184,6 +1192,9 @@ export function createAeMcpServer(host: PlanHost, options: ServerOptions = {}): 
       },
       dropped
     );
+    const cut = shown
+      .filter((layer) => (layer.paths as { complete?: boolean } | undefined)?.complete === false)
+      .map((layer) => layer.id);
     const omitted = kept.slice(shown.length).map((layer) => layer.id as number);
     const warnings: string[] = [];
     if (layers.length === 0)
@@ -1191,6 +1202,14 @@ export function createAeMcpServer(host: PlanHost, options: ServerOptions = {}): 
         layerIds === undefined
           ? "No layers are selected in this comp. Without layerIds, ae_inspect_layers reads the current selection; pass layerIds (ids from ae_inspect_comp) to read specific layers."
           : "No layers are selected in this comp."
+      );
+    if (cut.length > 0)
+      warnings.push(
+        "Some paths of layers " +
+          JSON.stringify(cut) +
+          " have no points here (over " +
+          BATCH_CONTRACT.limits.pathPoints +
+          " points per layer, too deep, or unreadable)."
       );
     if (omitted.length > 0 || size > INSPECT_LAYERS_CHARS)
       warnings.push(

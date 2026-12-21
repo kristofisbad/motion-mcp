@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { encodePng } from "@motion-mcp/visual";
 import {
   BATCH_CONTRACT,
+  shapeExpressionFields,
   LIMITS,
   OWNER_ACTIONS,
   PROPERTY_ALIASES,
@@ -864,15 +865,65 @@ function expressionProperty(
   if (!param) reject("PROPERTY_NOT_FOUND", "Missing effect parameter.");
   return param;
 }
+// Mirrors host.jsx pathPointsSnapshot for shape paths (the fake's masks keep no points).
+function fakePathPoints(layer: FakeLayer): JsonValue {
+  let budget: number = BATCH_CONTRACT.limits.pathPoints;
+  const items: Record<string, JsonValue>[] = [];
+  const visit = (nodes: FakeVectorNode[], path: number[]) => {
+    for (const [index, node] of nodes.entries()) {
+      const vector = [...path, index + 1];
+      if (node.children) visit(node.children, vector);
+      if (!node.shape) continue;
+      const keys = node.shape.keyList;
+      const values = keys ? keys.map((key) => key.value) : [node.shape.geometry!];
+      const total = values.reduce((sum, value) => sum + value.vertices.length, 0);
+      const entry = { vector, expressionEnabled: node.shape.expressionEnabled };
+      if (total > budget) {
+        items.push({ ...entry, omitted: true });
+        continue;
+      }
+      budget -= total;
+      items.push({
+        ...entry,
+        ...(keys
+          ? { keys: keys.map((key) => ({ frame: key.frame, value: key.value })) }
+          : { value: node.shape.geometry })
+      } as unknown as Record<string, JsonValue>);
+    }
+  };
+  if (Array.isArray(layer.vectors)) visit(layer.vectors, []);
+  return { complete: items.every((item) => item.omitted !== true), items };
+}
+function shapeExpressionTarget(
+  layer: FakeLayer,
+  op: Extract<BatchOperation, { op: "setShapeExpression" }>
+): { expressionEnabled: boolean; expression?: string } {
+  const node = vectorGroup(layer, op.vector.slice(0, -1))[op.vector.at(-1)! - 1];
+  if (!node) reject("PROPERTY_NOT_FOUND", "Missing vector item.");
+  if (!(op.property in shapeExpressionFields(node.matchName)))
+    reject("PROPERTY_NOT_FOUND", "No such expression field.");
+  if (op.property.startsWith("highlight") && node.type?.value !== 2)
+    reject("UNSUPPORTED", "Highlight values exist only on a radial gradient.");
+  const property =
+    node.modifier?.params[op.property] ??
+    (op.property === "path"
+      ? node.shape
+      : (node as unknown as Record<string, FakeVectorPaint | undefined>)[op.property]);
+  if (!property) reject("PROPERTY_NOT_FOUND", "Missing shape property.");
+  return property;
+}
 function editExpression(
   layer: FakeLayer,
-  op: Extract<BatchOperation, { op: "setExpression" }>,
+  op: Extract<BatchOperation, { op: "setExpression" | "setShapeExpression" }>,
   tokens: EffectTokens,
   env: FakeExpressionEnv,
   // The host evaluates while applying, never in preflight.
   evaluate: boolean
 ) {
-  const target = expressionProperty(layer, op, tokens);
+  const target: { expressionEnabled: boolean; expression?: string } =
+    op.op === "setShapeExpression"
+      ? shapeExpressionTarget(layer, op)
+      : expressionProperty(layer, op, tokens);
   if (op.expression === null) {
     if (!target.expressionEnabled) reject("INVALID_VALUE", "No expression to remove.");
     target.expressionEnabled = false;
@@ -3413,11 +3464,12 @@ export class FakeAe implements PlanHost {
           op.op === "moveItems" ||
           op.op === "renameItem" ||
           op.op === "importFile" ||
+          op.op === "copyLayers" ||
           op.op === "replaceFootage"
         )
           reject(
             "VALIDATION_FAILED",
-            op.op === "importFile" || op.op === "replaceFootage"
+            op.op === "importFile" || op.op === "replaceFootage" || op.op === "copyLayers"
               ? op.op + " requires a project-targeted plan ({project: true, expectRevision})."
               : "Project housekeeping operations require a project-targeted plan ({project: true, expectRevision})."
           );
@@ -3684,6 +3736,10 @@ export class FakeAe implements PlanHost {
             this.expressionEnv
           );
           if (op.op === "setEffectKeys") for (const key of op.keys) time(key.frame);
+          continue;
+        }
+        if (op.op === "setShapeExpression") {
+          editExpression(model.layer, op, tokens, this.expressionEnv, false);
           continue;
         }
         if (op.op === "setExpression") {
@@ -5602,6 +5658,16 @@ export class FakeAe implements PlanHost {
             if (existing.placeholder)
               reject("UNSUPPORTED", "replaceFootage refuses placeholder footage items.");
           }
+        } else if (op.op === "copyLayers") {
+          const target = "id" in op.comp ? this.comp(op.comp.id) : undefined;
+          for (const source of op.layers) {
+            const layer = this.comp(source.compId).layers.find((entry) => entry.id === source.id);
+            if (!layer) reject("LAYER_NOT_FOUND", "Source layer is missing.");
+            const nested =
+              layer.sourceId === undefined ? undefined : this.comps.get(layer.sourceId);
+            if (nested && target && this.compContainsComp(nested, target.id))
+              reject("UNSUPPORTED", "Cannot copy a precomp layer into a comp it contains.");
+          }
         } else if (op.op === "copyAnimation" || op.op === "copyEffects") {
           this.runFakeCopy(op, null, null, null, preflightKeyBudgets, preflightEffectOps, false);
         } else if (op.op === "recolor") {
@@ -5635,6 +5701,7 @@ export class FakeAe implements PlanHost {
         throw error;
       }
     }
+    const copiedLayers: JsonValue[] = [];
     const compRefs: Record<string, number> = {},
       folderRefs: Record<string, number> = {},
       refs: Record<string, number> = {},
@@ -5958,6 +6025,39 @@ export class FakeAe implements PlanHost {
               usedIn: usedIn.slice(0, 100)
             });
           }
+        } else if (op.op === "copyLayers") {
+          const target = this.comps.get(
+            "ref" in op.comp ? projectRefIds.get(op.comp.ref)! : op.comp.id
+          )!;
+          const copies = new Map<number, FakeLayer>();
+          const pairs = op.layers.map((source) => {
+            const layer = this.comp(source.compId).layers.find((entry) => entry.id === source.id)!;
+            const copy = structuredClone(layer);
+            copy.id = this.nextId++;
+            copy.comment = "AEMotionAgent:v1 task=" + batch.taskId;
+            copies.set(layer.id, copy);
+            created.push(copy.id);
+            changed.push(copy.id);
+            return { source, layer, copy };
+          });
+          for (const { layer, copy } of pairs) {
+            copy.parentId = copies.get(layer.parentId ?? 0)?.id ?? null;
+            const matte = copies.get(layer.trackMatte?.layerId ?? 0);
+            if (matte && layer.trackMatte)
+              copy.trackMatte = { ...layer.trackMatte, layerId: matte.id };
+            else delete copy.trackMatte;
+          }
+          target.layers.unshift(...pairs.map((pair) => pair.copy));
+          copiedLayers.push({
+            operationIndex: index,
+            compId: target.id,
+            layers: pairs.map(({ source, layer, copy }) => ({
+              compId: source.compId,
+              sourceId: source.id,
+              layerId: copy.id,
+              ...(layer.parentId !== null && copy.parentId === null ? { parentDropped: true } : {})
+            }))
+          });
         } else if (op.op === "copyAnimation" || op.op === "copyEffects") {
           const targets = this.runFakeCopy(op, null, null, null, new Map(), { count: 0 }, true);
           for (const t of targets) if (!changed.includes(t.layerId)) changed.push(t.layerId);
@@ -6017,6 +6117,7 @@ export class FakeAe implements PlanHost {
           createdCompRefs: compRefs,
           createdFolderRefs: folderRefs,
           movedLayerIds: {},
+          ...(copiedLayers.length > 0 ? { copiedLayers } : {}),
           ...(copied.length > 0 ? { copied } : {}),
           ...(recolored.length > 0 ? { recolored } : {}),
           ...(createdImages.length > 0 ? { createdImages } : {}),
@@ -6387,11 +6488,12 @@ export class FakeAe implements PlanHost {
           op.op === "moveItems" ||
           op.op === "renameItem" ||
           op.op === "importFile" ||
+          op.op === "copyLayers" ||
           op.op === "replaceFootage"
         ) {
           reject(
             "VALIDATION_FAILED",
-            op.op === "importFile" || op.op === "replaceFootage"
+            op.op === "importFile" || op.op === "replaceFootage" || op.op === "copyLayers"
               ? op.op + " requires a project-targeted plan ({project: true, expectRevision})."
               : "Project housekeeping operations require a project-targeted plan ({project: true, expectRevision})."
           );
@@ -6768,7 +6870,7 @@ export class FakeAe implements PlanHost {
               this.expressionEnv
             );
             if (report) presets.push({ operationIndex: index, ...report });
-          } else if (op.op === "setExpression")
+          } else if (op.op === "setExpression" || op.op === "setShapeExpression")
             editExpression(target, op, tokens, this.expressionEnv, true);
           else if (op.op === "setParent") {
             const newParentId = op.parent === null ? null : layer(op.parent).id;
@@ -7591,6 +7693,8 @@ export class FakeAe implements PlanHost {
                   comp,
                   measureFrame * comp.frameDuration
                 ) as unknown as JsonValue;
+              if ("pathPoints" in request.params && request.params.pathPoints === true)
+                detail.paths = fakePathPoints(layer);
               return detail;
             })
           };

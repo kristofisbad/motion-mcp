@@ -465,6 +465,29 @@ Keys, eases, tangents and roving are copied exactly; expressions only with
 `"expressions": true` when the user enabled them (see below). Inside one comp
 the same ops work in a comp plan with `{id}` layers.
 
+### Copy whole layers into another comp
+
+`copyLayers` (project plans) copies layers with their keys, effects, masks,
+styles, expressions and timing. Copies land on top of the comp in the listed
+order:
+
+```json
+{
+  "op": "copyLayers",
+  "layers": [
+    { "compId": 12, "id": 431 },
+    { "compId": 12, "id": 428 }
+  ],
+  "comp": { "id": 13 }
+}
+```
+
+`comp` can also be the `{ref}` of a comp created earlier in the plan. Parents,
+track mattes and layer parameters of effects follow only when that layer is in
+the same `layers` list, so list them together. The result's `data.copiedLayers`
+maps each `sourceId` to its new `layerId` and names every dropped link and
+failing expression. Inside one comp use `duplicate`.
+
 ### Expressions and presets
 
 Prefer keys, `copyAnimation`, owner actions or an `applyPreset`: they are
@@ -481,6 +504,19 @@ an orbit or pivot, driven by Expression Controls that typed operations create
  "expression": "c = thisComp.layer(\"Pivot\").transform.position;\nr = effect(\"Radius\")(\"Slider\");\nc + [Math.cos(time * 2) * r, Math.sin(time * 2) * r]"}
 {"op": "setExpression", "layer": {"ref": "dot"}, "effect": {"ref": "r"},
  "property": "Slider", "expression": null}
+```
+
+With `vector` (the path from `ae_inspect_layers`) it drives one value of a shape
+layer: `path`, `size`, `position`, `roundness`, star values, fill and stroke
+`color`, `opacity` and `width`, trim `start`, `end` and `offset`, and the numeric
+modifier values. A wrong name is refused with the names that part has. A path
+expression must return a path:
+
+```json
+{"op": "setExpression", "layer": {"id": 431}, "vector": [1, 3], "property": "end",
+ "expression": "thisComp.layer(\"Progress\").effect(\"Amount\")(\"Slider\")"}
+{"op": "setExpression", "layer": {"id": 431}, "vector": [1, 1], "property": "path",
+ "expression": "createPath([[0, 0], [time * 100, 0]], [], [], false)"}
 ```
 
 Plain JavaScript only: no `system`, `eval`, `File`, `app`, `$`, template or regex
@@ -535,7 +571,11 @@ by?: "centers"|"gaps", frame?: int}` line layers up by their on-screen boxes
   holes). `setShapeGeometry {layer, vector, geometry}` patches or keys rect,
   ellipse, polystar, or path geometry (each field takes a static value or 1–60
   `{frame, value, ease}` keys; path morph keys must share vertex count and
-  `closed` flag).
+  `closed` flag). To reuse or adjust an existing path, read its points with
+  `ae_inspect_layers {layerIds, fields: ["paths"]}`: shape and mask paths come
+  in the same `{vertices, inTangents, outTangents, closed}` format, per key when
+  keyed. A path over the point budget is marked `omitted`; never trace a path
+  from a render.
 
 ```json
 {"op": "createShape", "ref": "star", "shape": "star", "points": 5, "outerRadius": 160, "innerRadius": 70, "outerRoundness": 15, "fill": "#F5C542", "position": [960, 540]}

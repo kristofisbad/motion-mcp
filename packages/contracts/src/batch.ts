@@ -102,6 +102,9 @@ export const BATCH_CONTRACT = {
     effectsPerLayer: 16,
     effectOperations: 64,
     inspectEffects: 32,
+    // Path points one layer returns when asked for (ae_inspect_layers fields
+    // paths); every key of a keyed path counts its own points.
+    pathPoints: 512,
     effectParams: 128,
     // Stage 17 item 2 masks: max added per batch, max inspected per layer.
     masksAdded: 32,
@@ -1015,6 +1018,59 @@ export const BATCH_CONTRACT = {
     gradientHighlightAngle: "ADBE Vector Grad HiLite Angle",
     gradientColors: "ADBE Vector Grad Colors"
   },
+  // Shape values setShapeExpression drives, by item matchName; shape modifiers
+  // add their non-enum params. AE 2026 probe: enums (caps, joins, types) take no
+  // expression, star-only and radial-only values only while AE shows them.
+  shapeExpressions: {
+    "ADBE Vector Shape - Rect": {
+      size: "ADBE Vector Rect Size",
+      position: "ADBE Vector Rect Position",
+      roundness: "ADBE Vector Rect Roundness"
+    },
+    "ADBE Vector Shape - Ellipse": {
+      size: "ADBE Vector Ellipse Size",
+      position: "ADBE Vector Ellipse Position"
+    },
+    "ADBE Vector Shape - Star": {
+      points: "ADBE Vector Star Points",
+      position: "ADBE Vector Star Position",
+      rotation: "ADBE Vector Star Rotation",
+      outerRadius: "ADBE Vector Star Outer Radius",
+      innerRadius: "ADBE Vector Star Inner Radius",
+      outerRoundness: "ADBE Vector Star Outer Roundess",
+      innerRoundness: "ADBE Vector Star Inner Roundess"
+    },
+    "ADBE Vector Shape - Group": { path: "ADBE Vector Shape" },
+    "ADBE Vector Filter - Trim": {
+      start: "ADBE Vector Trim Start",
+      end: "ADBE Vector Trim End",
+      offset: "ADBE Vector Trim Offset"
+    },
+    "ADBE Vector Graphic - Fill": {
+      color: "ADBE Vector Fill Color",
+      opacity: "ADBE Vector Fill Opacity"
+    },
+    "ADBE Vector Graphic - Stroke": {
+      color: "ADBE Vector Stroke Color",
+      opacity: "ADBE Vector Stroke Opacity",
+      width: "ADBE Vector Stroke Width"
+    },
+    "ADBE Vector Graphic - G-Fill": {
+      start: "ADBE Vector Grad Start Pt",
+      end: "ADBE Vector Grad End Pt",
+      highlightLength: "ADBE Vector Grad HiLite Length",
+      highlightAngle: "ADBE Vector Grad HiLite Angle",
+      opacity: "ADBE Vector Fill Opacity"
+    },
+    "ADBE Vector Graphic - G-Stroke": {
+      start: "ADBE Vector Grad Start Pt",
+      end: "ADBE Vector Grad End Pt",
+      highlightLength: "ADBE Vector Grad HiLite Length",
+      highlightAngle: "ADBE Vector Grad HiLite Angle",
+      opacity: "ADBE Vector Stroke Opacity",
+      width: "ADBE Vector Stroke Width"
+    }
+  },
   // Stage 17 item 8 (D33): native gradient type enum numbers (1 = linear, 2 = radial).
   gradientTypes: { linear: 1, radial: 2 },
   gradient: {
@@ -1577,6 +1633,14 @@ export const BATCH_CONTRACT = {
       property: "expressionProperty",
       expression: "expressionText"
     },
+    // The same on one shape value (setExpression with vector): property is a
+    // field of the addressed item (shapeExpressions, or a modifier param).
+    setShapeExpression: {
+      layer: "layer",
+      vector: "vectorPath",
+      property: "shapeField",
+      expression: "expressionText"
+    },
     // Stage 9b-4 layer switches. matte null removes the link (type null with it).
     setBlendMode: { layer: "layer", mode: "blendMode" },
     setLayerEnabled: { layer: "layer", enabled: "boolean" },
@@ -1686,6 +1750,8 @@ export const BATCH_CONTRACT = {
       startFrame: "frame",
       above: "optionalLayer"
     },
+    // Field report 2: whole layers into another comp (project plans only).
+    copyLayers: { layers: "sourceLayers", comp: "projectItem" },
     replaceSource: { layer: "layer", item: "projectItemId" },
     replaceFootage: { item: "projectItem", file: "importFile", sequence: "boolean" },
     // Stage 17 item 15 (D35): turn one text or vector footage layer into an
@@ -1720,7 +1786,8 @@ export const BATCH_CONTRACT = {
     "createImage",
     "importFile",
     "placeItem",
-    "replaceFootage"
+    "replaceFootage",
+    "copyLayers"
   ],
   recolorLimits: {
     maxPairs: 32,
@@ -2485,6 +2552,13 @@ export type BatchOperation =
       property: PropertyPath | string;
       expression: string | null;
     }
+  | {
+      op: "setShapeExpression";
+      layer: LayerTarget;
+      vector: VectorPath;
+      property: string;
+      expression: string | null;
+    }
   | { op: "setBlendMode"; layer: LayerTarget; mode: BlendMode }
   // The video switch; hidden layers still serve as mattes and effect layer inputs.
   | { op: "setLayerEnabled"; layer: LayerTarget; enabled: boolean }
@@ -2608,6 +2682,7 @@ export type BatchOperation =
       startFrame: number;
       above: LayerTarget | null;
     }
+  | { op: "copyLayers"; layers: { compId: number; id: number }[]; comp: ProjectItemTarget }
   | { op: "replaceSource"; layer: LayerTarget; item: { id: number } }
   | { op: "replaceFootage"; item: ProjectItemTarget; file: string; sequence: boolean };
 export type ImportAs = (typeof BATCH_CONTRACT.importFile.asValues)[number];
@@ -3448,6 +3523,16 @@ function field(value: unknown, kind: string): boolean {
       );
     case "expressionEffect":
       return value === null || field(value, "effectTarget");
+    case "sourceLayers":
+      return (
+        Array.isArray(value) &&
+        value.length >= 1 &&
+        value.length <= BATCH_CONTRACT.copyLimits.maxTargets &&
+        value.every((item) => copyLayerField(item) && "compId" in item) &&
+        new Set(value.map((item) => item.id)).size === value.length
+      );
+    case "shapeField":
+      return typeof value === "string" && value.length > 0 && value.length <= 64;
     case "expressionProperty":
       return text(value, 256) || propertySpec(value) !== undefined;
     case "expressionText":
@@ -4293,7 +4378,7 @@ export function batchProblem(
     )
       return problem(
         "VALIDATION_FAILED",
-        "Project-scoped batches contain only createComp, createFolder, moveItems, renameItem, importFile, placeItem, replaceFootage, copyAnimation, copyEffects, recolor or createImage (with like).",
+        "Project-scoped batches contain only createComp, createFolder, moveItems, renameItem, importFile, placeItem, replaceFootage, copyLayers, copyAnimation, copyEffects, recolor or createImage (with like).",
         index
       );
     const optionalFields =
@@ -4373,6 +4458,10 @@ export function batchProblem(
             : "Invalid " + key + " for " + op.op + ".",
           index
         );
+    }
+    if (op.op === "setShapeExpression" && typeof op.expression === "string") {
+      const textProblem = expressionTextProblem(op.expression);
+      if (textProblem) return problem("UNSUPPORTED", "setExpression: " + textProblem, index);
     }
     if (op.op === "setExpression") {
       if ((op.effect === null) !== Array.isArray(op.property))
@@ -4908,6 +4997,31 @@ export function batchProblem(
           return problem("INVALID_VALUE", "Two markers in one operation share a frame.", index);
         continue;
       }
+      if (op.op === "copyLayers") {
+        const target = op.comp as ProjectItemTarget;
+        if (batch.compId !== null)
+          return problem(
+            "VALIDATION_FAILED",
+            "copyLayers requires a project-targeted plan ({project: true, expectRevision}); use duplicate inside one comp.",
+            index
+          );
+        if ("ref" in target) {
+          if (!itemRefKinds.has(target.ref))
+            return problem(
+              "VALIDATION_FAILED",
+              "Comp reference must be created before use.",
+              index
+            );
+          if (itemRefKinds.get(target.ref) !== "comp")
+            return problem("INVALID_VALUE", "copyLayers comp must be a composition.", index);
+        } else if ((op.layers as { compId: number }[]).some((layer) => layer.compId === target.id))
+          return problem(
+            "INVALID_VALUE",
+            "copyLayers needs another comp; use duplicate inside one comp.",
+            index
+          );
+        continue;
+      }
       if (op.op === "copyAnimation" || op.op === "copyEffects") {
         const copyIssue = copyOperationProblem(op, batch.compId as number | null, refs, index);
         if (copyIssue) return copyIssue;
@@ -5078,6 +5192,7 @@ export function batchProblem(
           "addStroke",
           "setRoundness",
           "setShapeGeometry",
+          "setShapeExpression",
           "setTrimPaths",
           "addTrimPaths",
           "addShapeModifier",
@@ -5952,4 +6067,20 @@ export function gradientPatchProblem(
   const strokeIssue = strokeCapJoinMiterProblem(value, "setGradient", index);
   if (strokeIssue) return strokeIssue;
   return undefined;
+}
+
+/** The values setExpression can drive on a shape item, as native matchName paths by field. */
+export function shapeExpressionFields(matchName: string): Record<string, readonly string[]> {
+  const fields: Record<string, readonly string[]> = {};
+  const own = (BATCH_CONTRACT.shapeExpressions as Record<string, Record<string, string>>)[
+    matchName
+  ];
+  for (const [name, prop] of Object.entries(own ?? {})) fields[name] = [prop];
+  for (const type of Object.values(BATCH_CONTRACT.shapeModifiers.types))
+    if (type.matchName === matchName)
+      for (const [name, param] of Object.entries(
+        type.params as Record<string, { kind: string; prop: readonly string[] }>
+      ))
+        if (param.kind !== "enum") fields[name] = param.prop;
+  return fields;
 }

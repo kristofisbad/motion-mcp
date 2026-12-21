@@ -885,12 +885,13 @@ writeFileSync(
   exprSource.replace(exprMarker, () => JSON.stringify(expressionsPresetsFixtures)),
   "utf8"
 );
-// RenderPreview drives the host directly (no compiled plan): copy it beside the others.
-writeFileSync(
-  ".local/stage-2/CompiledRenderPreview-SelfTest.jsx",
-  readFileSync("tests/host/RenderPreview-SelfTest.jsx", "utf8"),
-  "utf8"
-);
+// These two drive the host directly (no compiled plan): copy them beside the others.
+for (const name of ["RenderPreview", "FieldReport2"])
+  writeFileSync(
+    ".local/stage-2/Compiled" + name + "-SelfTest.jsx",
+    readFileSync("tests/host/" + name + "-SelfTest.jsx", "utf8"),
+    "utf8"
+  );
 const rfCompContext = planContext();
 rfCompContext.fonts = ["ArialMT", "Verdana"];
 const rfText1 = rfCompContext.layers.find((layer) => layer.type === "text")!;

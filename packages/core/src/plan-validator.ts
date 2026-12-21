@@ -1,5 +1,6 @@
 import {
   BATCH_CONTRACT,
+  shapeExpressionFields,
   LIMITS,
   MACRO_OPERATIONS,
   OWNER_ACTIONS,
@@ -1084,7 +1085,7 @@ export function validatePlan(
           "VALIDATION_FAILED",
           "Project housekeeping operations run only in project-targeted plans."
         );
-      if (op.op === "importFile" || op.op === "replaceFootage")
+      if (op.op === "importFile" || op.op === "replaceFootage" || op.op === "copyLayers")
         reject("VALIDATION_FAILED", op.op + " runs only in project-targeted plans.");
       if (op.op === "replaceSource") {
         // D34 review: 3D layers are allowed — replacing a source does not
@@ -2520,7 +2521,27 @@ export function validatePlan(
       }
       if (op.op === "setExpression") {
         let target: { expressionEnabled: boolean };
-        if (op.effect === undefined) {
+        if (op.vector !== undefined) {
+          const node = contents(model, op.vector.slice(0, -1))[
+            op.vector[op.vector.length - 1]! - 1
+          ];
+          if (!node) reject("PROPERTY_NOT_FOUND", "The inspected vector item does not exist.");
+          const names = Object.keys(shapeExpressionFields(node.matchName));
+          if (!names.includes(op.property))
+            reject(
+              "PROPERTY_NOT_FOUND",
+              names.length === 0
+                ? "This shape item has no value that takes an expression."
+                : "Field '" + op.property + "' takes no expression on this shape item.",
+              names.length === 0 ? undefined : "Fields: " + names.join(", ") + "."
+            );
+          if (op.property.startsWith("highlight") && node.gradientType !== "radial")
+            reject("UNSUPPORTED", "Highlight values exist only on a radial gradient.");
+          const found =
+            node.modifier?.params[op.property] ?? node.paint?.[op.property as PaintField];
+          if (!found) reject("PROPERTY_NOT_FOUND", "The inspected shape property is unavailable.");
+          target = found;
+        } else if (op.effect === undefined) {
           const rawPath = KEY_PROPERTY_ALIASES[op.property as keyof typeof KEY_PROPERTY_ALIASES];
           const path = rawPath.join("/");
           const expressionOption = optionSpec(rawPath);

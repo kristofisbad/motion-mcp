@@ -109,7 +109,8 @@ export const HOST_CONTRACT = {
       params: {
         compId: { type: "id" },
         layerIds: { type: "ids", max: 1000 },
-        measureFrame: { type: "frame" }
+        measureFrame: { type: "frame" },
+        pathPoints: { type: "flag" }
       }
     },
     listFonts: {
@@ -199,7 +200,12 @@ export interface HostParams {
   status: Record<string, never>;
   inspectProject: Record<string, never>;
   inspectComp: { compId?: number };
-  inspectLayers: { compId?: number; layerIds?: number[]; measureFrame?: number };
+  inspectLayers: {
+    compId?: number;
+    layerIds?: number[];
+    measureFrame?: number;
+    pathPoints?: true;
+  };
   listFonts: { offset?: number; limit?: number };
   explainLayers: { compId?: number; offset?: number; limit?: number };
   listComps: { offset?: number; limit?: number };
@@ -445,6 +451,7 @@ export function validateHostRequest(
     if (spec.type === "ids" && !ids(item, spec.max)) return false;
     if (spec.type === "offset" && !integer(item, 0)) return false;
     if (spec.type === "frame" && !integer(item, 0)) return false;
+    if (spec.type === "flag" && item !== true) return false;
     if (spec.type === "limit" && !integer(item, 1, spec.max)) return false;
     if (
       spec.type === "frames" &&

@@ -542,6 +542,9 @@ export type PlanOperation =
       startFrame?: number;
       above?: LayerTarget;
     }
+  // Field report 2: whole layers with effects, keys, masks and styles into another
+  // comp (project plans). The first listed layer ends up on top.
+  | { op: "copyLayers"; layers: { compId: number; id: number }[]; comp: ProjectItemTarget }
   | { op: "replaceSource"; layer: LayerTarget; item: { id: number } }
   | { op: "replaceFootage"; item: ProjectItemTarget; file: string; sequence?: boolean }
   // Comp-target plans only (D24): patch the plan's target comp settings.
@@ -605,11 +608,13 @@ export type PlanOperation =
   // D16: apply an .ffx from an allowed root; effects outside the catalog are removed and refused.
   | { op: "applyPreset"; layer: LayerTarget; file: string }
   // D15 (off unless enabled): property is a Prop alias, or with effect a parameter name or
-  // matchName of that effect. expression null removes the expression.
+  // matchName of that effect, or with vector a field of that shape item (path, end, size...).
+  // expression null removes the expression.
   | {
       op: "setExpression";
       layer: LayerTarget;
       effect?: EffectTarget;
+      vector?: VectorPath;
       property: string;
       expression: string | null;
     }
@@ -1350,6 +1355,14 @@ export function planOperations(
         name: null,
         params: []
       };
+    if (op.op === "setExpression" && op.vector !== undefined)
+      return {
+        op: "setShapeExpression",
+        layer: op.layer,
+        vector: op.vector,
+        property: op.property,
+        expression: op.expression
+      };
     if (op.op === "setExpression")
       return {
         op: op.op,
@@ -1504,6 +1517,7 @@ export function planOperations(
         startFrame: op.startFrame ?? 0,
         above: op.above ?? null
       };
+    if (op.op === "copyLayers") return { op: "copyLayers", layers: op.layers, comp: op.comp };
     if (op.op === "replaceSource") return { op: "replaceSource", layer: op.layer, item: op.item };
     if (op.op === "replaceFootage")
       return {
@@ -2030,6 +2044,7 @@ export function planProblem(
       // Stage 17 item 12 (D34): import and assets.
       importFile: ["ref", "file"],
       placeItem: ["ref", "item"],
+      copyLayers: ["layers", "comp"],
       replaceSource: ["layer", "item"],
       replaceFootage: ["item", "file"]
     };
@@ -2113,7 +2128,7 @@ export function planProblem(
                                               )[op.style as string] ?? [])
                                             ]
                                           : op.op === "setExpression"
-                                            ? ["effect"]
+                                            ? ["effect", "vector"]
                                             : op.op === "setParent"
                                               ? ["keep"]
                                               : op.op === "centerAnchor"
@@ -2248,14 +2263,22 @@ export function planProblem(
         index
       );
     if (op.op === "setExpression") {
+      if (own(op, "effect") && own(op, "vector"))
+        return issue("VALIDATION_FAILED", "setExpression takes effect or vector, not both.", index);
+      if (own(op, "vector") && (typeof op.property !== "string" || op.property.length > 64))
+        return issue(
+          "INVALID_VALUE",
+          "setExpression with vector takes one field name of that shape item, such as path or end.",
+          index
+        );
       if (
-        own(op, "effect")
+        own(op, "effect") || own(op, "vector")
           ? typeof op.property !== "string" || op.property.length === 0 || op.property.length > 256
           : typeof op.property !== "string" || !own(KEY_PROPERTY_ALIASES, op.property)
       )
         return issue(
-          own(op, "effect") ? "INVALID_VALUE" : "PROPERTY_NOT_FOUND",
-          "setExpression property is a transform alias, or with effect a parameter name.",
+          own(op, "effect") || own(op, "vector") ? "INVALID_VALUE" : "PROPERTY_NOT_FOUND",
+          "setExpression property is a transform alias, with effect a parameter name, or with vector a field of that shape item.",
           index
         );
       if (
@@ -4356,12 +4379,13 @@ const operationSchemas = [
       op: { const: "setExpression" },
       layer: targetSchema,
       effect: effectTargetSchema,
+      vector: vectorPathSchema,
       property: stringSchema(256),
       expression: {
         oneOf: [stringSchema(EXPRESSION_CONTRACT.maxLength), { type: "null" }]
       }
     },
-    ["effect"]
+    ["effect", "vector"]
   ),
   objectSchema({
     op: { const: "setBlendMode" },
@@ -4919,6 +4943,19 @@ const operationSchemas = [
     ["comp", "name", "position", "startFrame", "above"]
   ),
   objectSchema({
+    op: { const: "copyLayers" },
+    layers: {
+      type: "array",
+      minItems: 1,
+      maxItems: BATCH_CONTRACT.copyLimits.maxTargets,
+      items: objectSchema({
+        compId: { type: "integer", minimum: 1, maximum: Number.MAX_SAFE_INTEGER },
+        id: { type: "integer", minimum: 1, maximum: Number.MAX_SAFE_INTEGER }
+      })
+    },
+    comp: targetSchema
+  }),
+  objectSchema({
     op: { const: "replaceSource" },
     layer: targetSchema,
     item: targetSchema.oneOf[0]
@@ -5083,6 +5120,7 @@ export const DETAIL_OPERATIONS = [
   "sequenceLayers",
   "importFile",
   "placeItem",
+  "copyLayers",
   "replaceSource",
   "replaceFootage",
   "convertToShapes",
