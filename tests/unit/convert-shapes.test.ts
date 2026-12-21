@@ -87,7 +87,7 @@ test("validatePlan allows inspected footage layers; the host owns the vector che
   );
 });
 
-test("validatePlan refuses other layer kinds, locked and 3D layers", () => {
+test("validatePlan refuses other layer kinds and locked layers", () => {
   for (const type of ["shape", "null", "precomp", "camera", "light"] as const) {
     const av = type !== "camera" && type !== "light";
     const context = contextWith({
@@ -110,8 +110,8 @@ test("validatePlan refuses other layer kinds, locked and 3D layers", () => {
   );
   const threeD = contextWith({ threeD: true });
   assert.equal(
-    validatePlan(editPlan(threeD, [{ op: "convertToShapes", layer: { id: 431 } }]), threeD)?.code,
-    "UNSUPPORTED"
+    validatePlan(editPlan(threeD, [{ op: "convertToShapes", layer: { id: 431 } }]), threeD),
+    undefined
   );
 });
 

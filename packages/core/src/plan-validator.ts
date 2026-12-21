@@ -6,9 +6,10 @@ import {
   PROPERTY_ALIASES,
   KEY_PROPERTY_ALIASES,
   SEPARATED_POSITION_ALIASES,
-  positionLengthProblem,
+  cameraLightEditAllowed,
   propertySpec,
-  threeDEditAllowed,
+  threeDOnly,
+  valueLengthProblem,
   TEXT_DOCUMENT_PATH,
   agentError,
   contextProblem,
@@ -195,8 +196,40 @@ export function effectSlots(state: EffectsState | null): Model["effects"] {
 }
 const SEALED_EFFECTS_MESSAGE =
   "applyPreset adds effects this plan cannot address; apply it last on the layer and inspect it again before editing its effects.";
-const THREE_D_HINT =
-  "On 3D layers only rename, blend mode, enabled, guide, switches, timing, markers, effects, replaceSource, opacity and position [x, y, z] are editable; cameras and lights take only markers and non-AV switches.";
+const CAMERA_LIGHT_HINT =
+  "Cameras and lights take rename, enabled, timing, order, parenting, duplicate, delete, key retiming, separate dimensions, markers, non-AV switches, and position, anchorPoint (the point of interest), rotation, rotationX, rotationY and orientation edits.";
+const THREE_D_ONLY_HINT =
+  "Switch the layer to 3D first: setLayerSwitches {switches: {threeD: true}}, in this plan or an earlier one.";
+function spatialState(state: LayerState): boolean {
+  return state.threeD || state.type === "camera" || state.type === "light";
+}
+// Models AE's 3D switch: on adds Z (0, scale 100) and the 3D rotations; off
+// drops Z and them for good (AE 26.5: switching on again reads Z 0).
+function setThreeD(state: LayerState, on: boolean): void {
+  if (state.threeD === on) return;
+  state.threeD = on;
+  const resize = (value: unknown, z: number) =>
+    Array.isArray(value) ? (on ? [value[0], value[1], z] : value.slice(0, 2)) : value;
+  for (const property of state.properties) {
+    const spec = propertySpec(property.path);
+    if (!spec || !("threeDDimensions" in spec)) continue;
+    const z = property.path[1] === "ADBE Scale" ? 100 : 0;
+    property.value = resize(property.value, z) as PropertyState["value"];
+    for (const key of property.keys) key.value = resize(key.value, z) as typeof key.value;
+  }
+  if (!on) state.properties = state.properties.filter((entry) => !threeDOnly(entry.path));
+  else
+    for (const spec of BATCH_CONTRACT.threeDProperties)
+      state.properties.push({
+        path: [...spec.path],
+        value: spec.dimensions === 1 ? 0 : [0, 0, 0],
+        keys: [],
+        expressionEnabled: false,
+        dimensionsSeparated: false,
+        canVaryOverTime: true,
+        rovingKeys: false
+      });
+}
 function addedEffect(matchName: string, token: string): EffectSlot {
   const effect = EFFECT_CATALOG.effects.find((entry) => entry.matchName === matchName);
   return {
@@ -631,6 +664,9 @@ export function validatePlan(
   // (the normalized inspection reports the leader's dimensionsSeparated flag
   // only; child keys stay native-preflight authority).
   const separatedInPlan = new Set<string>();
+  // Layers whose 3D switch this plan changes; the host copies natively, so
+  // copyAnimation needs their final state first.
+  const switchedInPlan = new Set<LayerState>();
   const syntheticChildren = new Set<string>();
   const ensureSeparatedChild = (model: Model, identity: string, childPath: string[]) => {
     let child = model.state.properties.find(
@@ -661,6 +697,8 @@ export function validatePlan(
     if (position?.dimensionsSeparated) {
       ensureSeparatedChild(model, identity, [...SEPARATED_POSITION_ALIASES.positionX]);
       ensureSeparatedChild(model, identity, [...SEPARATED_POSITION_ALIASES.positionY]);
+      if (spatialState(model.state))
+        ensureSeparatedChild(model, identity, [...SEPARATED_POSITION_ALIASES.positionZ]);
     }
   }
   let layerCount = context.comp.layerCount;
@@ -685,7 +723,7 @@ export function validatePlan(
   function reject(code: AgentError["code"], message: string, hint?: string): never {
     throw new MotionAgentError(agentError(code, message, hint ? { hint } : {}));
   }
-  function resolveTarget(target: LayerTarget, allowThreeD = false): Model {
+  function resolveTarget(target: LayerTarget, allowCameraLight = false): Model {
     const model = models.get(layerIdentity(target));
     if (!model?.alive)
       reject(
@@ -693,12 +731,17 @@ export function validatePlan(
         "The inspected layer is missing or was deleted earlier in the plan."
       );
     if (model.state.locked) reject("LAYER_LOCKED", "The inspected target is locked.");
-    if (
-      !allowThreeD &&
-      (model.state.threeD || model.state.type === "camera" || model.state.type === "light")
-    )
-      reject("UNSUPPORTED", "Only 2D layers are writable.", THREE_D_HINT);
+    if (!allowCameraLight && (model.state.type === "camera" || model.state.type === "light"))
+      reject("UNSUPPORTED", "Cameras and lights do not support this operation.", CAMERA_LIGHT_HINT);
     return model;
+  }
+  function refuseAnimatedThreeDRotation(state: LayerState, op: string): void {
+    for (const entry of state.properties)
+      if (
+        BATCH_CONTRACT.threeDProperties.some((spec) => spec.path[1] === entry.path[1]) &&
+        (entry.keys.length > 0 || entry.expressionEnabled)
+      )
+        reject("UNSUPPORTED", op + " refuses keyed or expression-driven 3D rotation.");
   }
   function resolve(target: LayerTarget): Model {
     return resolveTarget(target);
@@ -927,7 +970,18 @@ export function validatePlan(
           reject("UNSUPPORTED", `Owner action "${op.action}" is not available.`);
         if (++layerCount > LIMITS.inspectLayers)
           reject("LIMIT_EXCEEDED", "Created layers would exceed the comp inspection limit.");
-        op.targets.forEach((target) => resolve(target));
+        for (const target of op.targets) {
+          const card = resolve(target);
+          // A 3D carousel switches its cards to 3D.
+          if (
+            op.action === "autocarousel.create" &&
+            op.params?.mode !== "2D" &&
+            !card.state.threeD
+          ) {
+            setThreeD(card.state, true);
+            switchedInPlan.add(card.state);
+          }
+        }
         if (op.ref !== undefined) {
           const center: [number, number] = [context.comp.width / 2, context.comp.height / 2];
           models.set("ref:" + op.ref, {
@@ -1094,19 +1148,17 @@ export function validatePlan(
               "LAYER_NOT_FOUND",
               "The like layer is missing or was deleted earlier in the plan."
             );
-          if (
-            likeModel.state.threeD ||
-            likeModel.state.type === "camera" ||
-            likeModel.state.type === "light"
-          )
-            reject("UNSUPPORTED", "createImage like refuses 3D layers, cameras and lights.");
+          if (likeModel.state.type === "camera" || likeModel.state.type === "light")
+            reject("UNSUPPORTED", "createImage like refuses cameras and lights.");
           const copiedProps = structuredClone(
             likeModel.state.properties.filter((p) => p.path[0] === "ADBE Transform Group")
           );
           if (op.position !== undefined) {
             const posProp = copiedProps.find((p) => p.path[1] === "ADBE Position");
             if (posProp) {
-              posProp.value = [...op.position];
+              // A 3D like layer keeps its Z: position sets X and Y.
+              const z = Array.isArray(posProp.value) ? posProp.value[2] : undefined;
+              posProp.value = [...op.position, ...(z === undefined ? [] : [z])];
               posProp.keys = [];
               posProp.dimensionsSeparated = false;
               posProp.expressionEnabled = false;
@@ -1136,7 +1188,7 @@ export function validatePlan(
               trackMatte: likeModel.state.trackMatte ? { ...likeModel.state.trackMatte } : null,
               type: "footage",
               locked: false,
-              threeD: false,
+              threeD: likeModel.state.threeD,
               owned: true,
               canSetCollapseTransformation: false,
               timing: structuredClone(likeModel.state.timing),
@@ -1304,8 +1356,19 @@ export function validatePlan(
         )
           reject(
             "UNSUPPORTED",
-            "motionBlur, collapseTransformation, adjustmentLayer, quality and solo require an AV layer."
+            "motionBlur, collapseTransformation, adjustmentLayer, quality, solo and threeD require an AV layer."
           );
+        if (op.switches.threeD !== undefined) {
+          if (model.state.threeD !== op.switches.threeD) switchedInPlan.add(model.state);
+          setThreeD(model.state, op.switches.threeD);
+          if (
+            op.switches.threeD &&
+            model.state.properties.some(
+              (entry) => entry.path[1] === "ADBE Position" && entry.dimensionsSeparated
+            )
+          )
+            ensureSeparatedChild(model, identity, [...SEPARATED_POSITION_ALIASES.positionZ]);
+        }
         if (op.switches.collapseTransformation !== undefined) {
           if (model.state.type === "null" || model.state.canSetCollapseTransformation === false)
             reject("UNSUPPORTED", "This layer does not support collapseTransformation.");
@@ -1349,12 +1412,8 @@ export function validatePlan(
             "LAYER_NOT_FOUND",
             "The source layer is missing or was deleted earlier in the plan."
           );
-        if (
-          sourceModel.state.threeD ||
-          sourceModel.state.type === "camera" ||
-          sourceModel.state.type === "light"
-        )
-          reject("UNSUPPORTED", "Only 2D layers are supported.");
+        if (sourceModel.state.type === "camera" || sourceModel.state.type === "light")
+          reject("UNSUPPORTED", "Copy operations refuse cameras and lights.");
         let selectedFx: string[] = [];
         if (op.op === "copyEffects") {
           if (sealedEffects.has(layerIdentity(toLocal(op.from))))
@@ -1412,10 +1471,30 @@ export function validatePlan(
             const props = op.properties ?? ["ADBE Transform Group"];
             for (const targetModel of targets) {
               if (op.timing === true) targetModel.state.timing = { ...sourceModel.state.timing };
+              if (switchedInPlan.has(sourceModel.state) || switchedInPlan.has(targetModel.state))
+                reject(
+                  "VALIDATION_FAILED",
+                  "The 3D switch changed earlier in this plan; copyAnimation this layer in a later plan."
+                );
               for (const rawPath of props) {
-                const normalized = Object.prototype.hasOwnProperty.call(PROPERTY_ALIASES, rawPath)
-                  ? PROPERTY_ALIASES[rawPath as keyof typeof PROPERTY_ALIASES].join("/")
+                const normalized = Object.prototype.hasOwnProperty.call(
+                  KEY_PROPERTY_ALIASES,
+                  rawPath
+                )
+                  ? KEY_PROPERTY_ALIASES[rawPath as keyof typeof KEY_PROPERTY_ALIASES].join("/")
                   : rawPath;
+                if (sourceModel.state.threeD !== targetModel.state.threeD) {
+                  const spec = propertySpec(normalized.split("/"));
+                  if (
+                    normalized === "ADBE Transform Group" ||
+                    (spec && ("threeDDimensions" in spec || threeDOnly(spec.path)))
+                  )
+                    reject(
+                      "UNSUPPORTED",
+                      "Copying " + rawPath + " between a 2D and a 3D layer would lose or reset Z.",
+                      "Make both layers 2D or both 3D first with setLayerSwitches {threeD}, or copy only rotation and opacity."
+                    );
+                }
                 if (normalized === "ADBE Transform Group") {
                   for (const srcProp of sourceModel.state.properties) {
                     if (srcProp.path[0] !== "ADBE Transform Group") continue;
@@ -1551,6 +1630,7 @@ export function validatePlan(
           const rotation = prop("rotation");
           if (rotation.keys.length > 0 || rotation.expressionEnabled)
             reject("UNSUPPORTED", "fitFont refuses keyed or expression-driven Rotation.");
+          refuseAnimatedThreeDRotation(targetModel.state, "fitFont");
           const position = prop("position");
           if (!position.dimensionsSeparated && position.expressionEnabled)
             reject("UNSUPPORTED", "fitFont refuses expression-driven Position.");
@@ -1607,19 +1687,14 @@ export function validatePlan(
           );
         continue;
       }
-      const inspected = models.get(layerIdentity(op.layer))?.state;
       const model = resolveTarget(
         op.layer,
-        // AE reports cameras and lights as 3D too; they stay read-only here.
-        inspected?.threeD === true &&
-          inspected.type !== "camera" &&
-          inspected.type !== "light" &&
-          threeDEditAllowed(
-            op.op,
-            "property" in op && typeof op.property === "string"
-              ? KEY_PROPERTY_ALIASES[op.property as keyof typeof KEY_PROPERTY_ALIASES]
-              : undefined
-          )
+        cameraLightEditAllowed(
+          op.op,
+          "property" in op && typeof op.property === "string" && !("effect" in op)
+            ? KEY_PROPERTY_ALIASES[op.property as keyof typeof KEY_PROPERTY_ALIASES]
+            : undefined
+        )
       );
       const identity = layerIdentity(op.layer);
       if (op.op === "duplicate") {
@@ -1721,6 +1796,8 @@ export function validatePlan(
               textAnimators: null
             }
           });
+          // AE keeps the source's 3D switch on the created shape layer.
+          setThreeD(models.get("ref:" + op.ref)!.state, model.state.threeD);
         }
         continue;
       }
@@ -1996,7 +2073,7 @@ export function validatePlan(
         continue;
       }
       if (op.op === "setParent") {
-        if (op.parent !== null) resolve(op.parent);
+        if (op.parent !== null) resolveTarget(op.parent, true);
         let ancestor = op.parent === null ? null : layerIdentity(op.parent);
         const visited = new Set<string>([identity]);
         while (ancestor !== null) {
@@ -2027,6 +2104,7 @@ export function validatePlan(
         const rotation = prop("rotation");
         if (rotation.keys.length > 0 || rotation.expressionEnabled)
           reject("UNSUPPORTED", "centerAnchor refuses keyed or expression-driven Rotation.");
+        refuseAnimatedThreeDRotation(model.state, "centerAnchor");
         const position = prop("position");
         if (!position.dimensionsSeparated && position.expressionEnabled)
           reject("UNSUPPORTED", "centerAnchor refuses expression-driven Position.");
@@ -2183,11 +2261,25 @@ export function validatePlan(
       if (op.op === "setExpression") {
         let target: { expressionEnabled: boolean };
         if (op.effect === undefined) {
-          const path = PROPERTY_ALIASES[op.property as keyof typeof PROPERTY_ALIASES].join("/");
+          const path =
+            KEY_PROPERTY_ALIASES[op.property as keyof typeof KEY_PROPERTY_ALIASES].join("/");
+          if (separatedInPlan.has(identity) && op.property.startsWith("position"))
+            reject(
+              "VALIDATION_FAILED",
+              "Position separation changed earlier in this plan; add Position expressions in a later plan."
+            );
           const found = model.state.properties.find((entry) => entry.path.join("/") === path);
-          if (!found) reject("PROPERTY_NOT_FOUND", "The inspected property is unavailable.");
+          if (!found)
+            reject(
+              "PROPERTY_NOT_FOUND",
+              "The inspected property is unavailable.",
+              threeDOnly(path.split("/")) ? THREE_D_ONLY_HINT : undefined
+            );
           if (found.dimensionsSeparated)
-            reject("UNSUPPORTED", "Separated Position takes expressions on its X and Y.");
+            reject(
+              "UNSUPPORTED",
+              "Separated Position takes expressions on positionX/positionY/positionZ."
+            );
           target = found;
         } else {
           if (sealedEffects.has(identity)) reject("UNSUPPORTED", SEALED_EFFECTS_MESSAGE);
@@ -2466,15 +2558,24 @@ export function validatePlan(
         if (op.separate) {
           ensureSeparatedChild(model, identity, [...SEPARATED_POSITION_ALIASES.positionX]);
           ensureSeparatedChild(model, identity, [...SEPARATED_POSITION_ALIASES.positionY]);
+          if (spatialState(model.state))
+            ensureSeparatedChild(model, identity, [...SEPARATED_POSITION_ALIASES.positionZ]);
           separatedInPlan.add(identity);
         } else {
           separatedInPlan.delete(identity);
         }
         continue;
       }
-      if (op.op === "setAutoOrient") continue; // resolve() above applied the 2D/locked checks.
+      if (op.op === "setAutoOrient") {
+        if (op.mode === "towardCamera" && !model.state.threeD)
+          reject("UNSUPPORTED", "Auto-orient towardCamera needs a 3D layer.", THREE_D_ONLY_HINT);
+        continue;
+      }
       const path = KEY_PROPERTY_ALIASES[op.property];
-      const separatedChild = op.property === "positionX" || op.property === "positionY";
+      if (threeDOnly(path) && !spatialState(model.state))
+        reject("UNSUPPORTED", op.property + " needs a 3D layer.", THREE_D_ONLY_HINT);
+      const separatedChild =
+        op.property === "positionX" || op.property === "positionY" || op.property === "positionZ";
       let property: PropertyState | undefined;
       if (separatedChild) {
         // X/Y are writable only while Position is separated, and never in the
@@ -2501,9 +2602,9 @@ export function validatePlan(
             "UNSUPPORTED",
             "The " +
               op.property +
-              (model.state.threeD
-                ? " property of this 3D layer has separated dimensions, which are not writable."
-                : " property has separated dimensions; use positionX/positionY instead.")
+              " property has separated dimensions; use positionX/positionY" +
+              (spatialState(model.state) ? "/positionZ" : "") +
+              " instead."
           );
       }
       if (property.expressionEnabled)
@@ -2520,13 +2621,18 @@ export function validatePlan(
         );
       const spec = propertySpec(path)!;
       const nativeLength =
-        model.state.threeD && "threeDDimensions" in spec ? spec.threeDDimensions : 2;
+        spatialState(model.state) && "threeDDimensions" in spec
+          ? spec.threeDDimensions
+          : spec.dimensions;
       const lengthIssue =
         op.op === "setProperty" || op.op === "setKeyframes"
-          ? positionLengthProblem(
+          ? valueLengthProblem(
               path,
               op.op === "setProperty" ? [op.value] : op.keys.map((key) => key.value),
-              model.state.threeD
+              op.op === "setProperty"
+                ? []
+                : op.keys.flatMap((key) => [key.inTangent, key.outTangent]),
+              spatialState(model.state)
             )
           : undefined;
       if (lengthIssue) reject("INVALID_VALUE", lengthIssue);

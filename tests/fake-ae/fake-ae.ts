@@ -16,9 +16,10 @@ import {
   errorResult,
   footageKindChangeRefused,
   importFileExtension,
-  positionLengthProblem,
+  cameraLightEditAllowed,
   propertySpec,
-  threeDEditAllowed,
+  threeDOnly,
+  valueLengthProblem,
   validateHostRequest,
   wildcardMatches,
   type AgentError,
@@ -61,7 +62,6 @@ import {
   IDENTITY_AFFINE,
   applyAffine,
   alignDeltas,
-  centerAnchorDelta,
   distributeDeltas,
   invertAffine,
   localMatrix2D,
@@ -1458,7 +1458,7 @@ export interface FakeLayer {
   // Enabled/stored layer styles (ADBE Layer Styles).
   styles?: Record<string, Record<string, JsonValue>>;
   // Stage 17 item 4 (D27): auto-orientation mode; absent means AE's default.
-  autoOrient?: "off" | "alongPath";
+  autoOrient?: keyof typeof BATCH_CONTRACT.autoOrient;
   // Layer switches (Stage 9b-4 & Stage 17 item 9); absent means AE's defaults.
   enabled?: boolean;
   guide?: boolean;
@@ -1630,6 +1630,80 @@ function newLayer(
       : {}),
     ...(type === "shape" ? { vectors: [] } : {})
   };
+}
+const cameraOrLight = (layer: FakeLayer) => layer.type === "camera" || layer.type === "light";
+const spatialLayer = (layer: FakeLayer) => layer.threeD || cameraOrLight(layer);
+// AE 26.5's 3D switch: on adds Z (0, scale 100) and the 3D rotations, off drops
+// them for good and resets auto-orientation.
+export function setFakeThreeD(layer: FakeLayer, on: boolean): void {
+  if (layer.threeD === on) return;
+  layer.threeD = on;
+  const separated = layer.properties.find(
+    (entry) => entry.path[1] === "ADBE Position"
+  )?.dimensionsSeparated;
+  for (const property of layer.properties) {
+    const spec = propertySpec(property.path);
+    if (!spec || !("threeDDimensions" in spec)) continue;
+    const z = property.path[1] === "ADBE Scale" ? 100 : 0;
+    const resize = (value: unknown) =>
+      Array.isArray(value) ? (on ? [value[0], value[1], z] : value.slice(0, 2)) : value;
+    property.value = resize(property.value) as FakeProperty["value"];
+    for (const key of property.keys) {
+      key.value = resize(key.value) as typeof key.value;
+      key.key.value = key.value as typeof key.key.value;
+    }
+  }
+  if (!on) {
+    layer.properties = layer.properties.filter((entry) => !threeDOnly(entry.path));
+    delete layer.autoOrient;
+    return;
+  }
+  const add = (name: string, value: number | number[]) =>
+    layer.properties.push({
+      path: ["ADBE Transform Group", name],
+      value: value as FakeProperty["value"],
+      keys: [],
+      expressionEnabled: false,
+      dimensionsSeparated: false,
+      canVaryOverTime: true,
+      rovingKeys: false
+    } as FakeProperty);
+  add("ADBE Rotate X", 0);
+  add("ADBE Rotate Y", 0);
+  add("ADBE Orientation", [0, 0, 0]);
+  if (separated) add("ADBE Position_2", 0);
+}
+type Triple = [number, number, number];
+function rotateAbout(vector: Triple, axis: number, degrees: number): Triple {
+  const rad = (degrees * Math.PI) / 180,
+    a = (axis + 1) % 3,
+    b = (axis + 2) % 3,
+    out: Triple = [...vector];
+  out[a] = Math.cos(rad) * vector[a]! - Math.sin(rad) * vector[b]!;
+  out[b] = Math.sin(rad) * vector[a]! + Math.cos(rad) * vector[b]!;
+  return out;
+}
+// Moves Position (or its separated children) and every key by one offset.
+function shiftFakePosition(layer: FakeLayer, offset: Triple): void {
+  const pos = layer.properties.find((entry) => entry.path[1] === "ADBE Position")!;
+  const shift = (property: FakeProperty | undefined, by: number[]) => {
+    if (!property) return;
+    const moved = (value: unknown) =>
+      Array.isArray(value)
+        ? value.map((entry: number, index) => entry + by[index]!)
+        : (value as number) + by[0]!;
+    property.value = moved(property.value) as FakeProperty["value"];
+    for (const key of property.keys) {
+      key.value = moved(key.value) as typeof key.value;
+      key.key.value = key.value as typeof key.key.value;
+    }
+  };
+  shift(pos, offset);
+  for (const axis of [0, 1, 2])
+    shift(
+      layer.properties.find((entry) => entry.path[1] === "ADBE Position_" + axis),
+      [offset[axis]!]
+    );
 }
 // Native caps/joins are numbers; inspection reports the named values plans use.
 function nativeName(map: Record<string, number>, value: unknown): unknown {
@@ -2536,6 +2610,85 @@ export class FakeAe implements PlanHost {
     const parentMatrix = this.layerMatrix(parent, comp, time, depth + 1);
     return parentMatrix ? multiplyAffine(parentMatrix, local) : null;
   }
+  // A layer-space offset through scale and rotation into the parent's space.
+  private rotatedOffset(layer: FakeLayer, dx: number, dy: number, time: number): Triple {
+    const scale = this.evalProp(layer, "ADBE Scale", time) as number[];
+    const angle = (name: string) => this.evalProp(layer, name, time) as number;
+    let out: Triple = [(dx * scale[0]!) / 100, (dy * scale[1]!) / 100, 0];
+    out = rotateAbout(out, 2, angle("ADBE Rotate Z"));
+    if (!layer.threeD) return out;
+    out = rotateAbout(out, 1, angle("ADBE Rotate Y"));
+    out = rotateAbout(out, 0, angle("ADBE Rotate X"));
+    const orientation = this.evalProp(layer, "ADBE Orientation", time) as number[];
+    out = rotateAbout(out, 2, orientation[2]!);
+    out = rotateAbout(out, 1, orientation[1]!);
+    return rotateAbout(out, 0, orientation[0]!);
+  }
+  // An unparented 3D layer through AE's default camera (zoom = width * 50 / 36).
+  // Other cameras and 3D parents are not modelled.
+  private projectedBox(layer: FakeLayer, comp: FakeComp, time: number): WorldMeasure["box"] | null {
+    const rect = this.layerInkRect(layer);
+    if (!layer.threeD || layer.parentId !== null || !rect) return null;
+    const anchor = this.evalProp(layer, "ADBE Anchor Point", time) as number[];
+    const position = this.evalProp(layer, "ADBE Position", time) as number[];
+    const zoom = (comp.width * 50) / 36;
+    const points = [
+      [rect.left, rect.top],
+      [rect.left + rect.width, rect.top],
+      [rect.left + rect.width, rect.top + rect.height],
+      [rect.left, rect.top + rect.height]
+    ].map(([x, y]) => {
+      const offset = this.rotatedOffset(layer, x! - anchor[0]!, y! - anchor[1]!, time);
+      const factor = zoom / (zoom + position[2]! + offset[2]);
+      return [
+        comp.width / 2 + (position[0]! + offset[0] - comp.width / 2) * factor,
+        comp.height / 2 + (position[1]! + offset[1] - comp.height / 2) * factor
+      ];
+    });
+    const xs = points.map((point) => point[0]!),
+      ys = points.map((point) => point[1]!);
+    const left = Math.min(...xs),
+      top = Math.min(...ys);
+    return [left, top, Math.max(...xs) - left, Math.max(...ys) - top];
+  }
+  private compBox(layer: FakeLayer, comp: FakeComp, time: number): WorldMeasure["box"] | null {
+    if (layer.threeD) return this.projectedBox(layer, comp, time);
+    return this.measureWorld(layer, comp, time)?.box ?? null;
+  }
+  // Moves a 3D layer until the chosen part of its projected box travelled [dx, dy].
+  private moveProjected(
+    layer: FakeLayer,
+    comp: FakeComp,
+    time: number,
+    dx: number,
+    dy: number,
+    edges: [number, number]
+  ): void {
+    const spot = (): [number, number] => {
+      const box = this.projectedBox(layer, comp, time)!;
+      return [box[0] + box[2] * edges[0], box[1] + box[3] * edges[1]];
+    };
+    const start = spot();
+    for (let step = 0; step < 12; step += 1) {
+      const here = spot();
+      const ex = start[0] + dx - here[0],
+        ey = start[1] + dy - here[1];
+      if (Math.abs(ex) < 0.0005 && Math.abs(ey) < 0.0005) return;
+      shiftFakePosition(layer, [1, 0, 0]);
+      const ax = spot();
+      shiftFakePosition(layer, [-1, 1, 0]);
+      const ay = spot();
+      shiftFakePosition(layer, [0, -1, 0]);
+      const a = ax[0] - here[0],
+        b = ay[0] - here[0],
+        c = ax[1] - here[1],
+        d = ay[1] - here[1],
+        det = a * d - b * c;
+      if (Math.abs(det) < 1e-6) break;
+      shiftFakePosition(layer, [(ex * d - ey * b) / det, (ey * a - ex * c) / det, 0]);
+    }
+    reject("UNSUPPORTED", "The 3D layer cannot be placed exactly in this camera view.");
+  }
   private layerInkRect(layer: FakeLayer): Rect2D | null {
     if (layer.type === "null" || layer.type === "camera" || layer.type === "light") return null;
     const custom = (layer as FakeLayer & { sourceRect?: Rect2D }).sourceRect;
@@ -2937,17 +3090,25 @@ export class FakeAe implements PlanHost {
       [...models.values()].map((model) => model.layer),
       animatorTokens
     );
-    function target(target: LayerTarget, threeDAllowed = false): Shadow {
+    function target(target: LayerTarget, cameraLightAllowed = false): Shadow {
       const model = models.get(identity(target));
       if (!model?.alive) reject("LAYER_NOT_FOUND", "Target missing or deleted.");
       if (model.layer.locked) reject("LAYER_LOCKED", "Target is locked.");
-      if (
-        (model.layer.threeD && !threeDAllowed) ||
-        model.layer.type === "camera" ||
-        model.layer.type === "light"
-      )
-        reject("UNSUPPORTED", "Only 2D targets supported.");
+      if (!cameraLightAllowed && cameraOrLight(model.layer))
+        reject("UNSUPPORTED", "Cameras and lights do not support this operation.");
       return model;
+    }
+    // Layers whose 3D switch changed in this batch.
+    const switched = new Set<FakeLayer>();
+    function refuseThreeDPivot(layer: FakeLayer, op: string): void {
+      if (layer.autoOrient === "towardCamera")
+        reject("UNSUPPORTED", op + " refuses layers auto-oriented toward the camera.");
+      for (const entry of layer.properties)
+        if (
+          BATCH_CONTRACT.threeDProperties.some((spec) => spec.path[1] === entry.path[1]) &&
+          (entry.keys.length > 0 || entry.expressionEnabled)
+        )
+          reject("UNSUPPORTED", op + " refuses keyed or expression-driven 3D rotation.");
     }
     function time(frame: number): number {
       const time = frame * comp.frameDuration;
@@ -2966,6 +3127,20 @@ export class FakeAe implements PlanHost {
     for (const [operationIndex, op] of batch.operations.entries()) {
       try {
         if (op.op === "copyAnimation" || op.op === "copyEffects") {
+          if (op.op === "copyAnimation" && switched.size > 0) {
+            const sameComp = (item: CopyLayerTarget) =>
+              !("compId" in item) || item.compId === comp.id;
+            const touched = Array.isArray(op.to) ? [op.from, ...op.to] : null;
+            if (
+              touched === null ||
+              touched.some((item) => {
+                if (!sameComp(item)) return false;
+                const entry = models.get("ref" in item ? "ref:" + item.ref : "id:" + item.id);
+                return entry !== undefined && switched.has(entry.layer);
+              })
+            )
+              reject("VALIDATION_FAILED", "The 3D switch changed earlier in this plan.");
+          }
           this.runFakeCopy(op, comp, models, tokens, keyBudgets, effectOpsState, false);
           continue;
         }
@@ -3003,8 +3178,9 @@ export class FakeAe implements PlanHost {
               reject("UNSUPPORTED", "fitFont refuses keyed or expression-driven Rotation.");
             if (pos!.expressionEnabled)
               reject("UNSUPPORTED", "fitFont refuses expression-driven Position.");
-            if (this.measureWorld(m.layer, comp, time) === null)
-              reject("UNSUPPORTED", "fitFont requires 2D parent hierarchy.");
+            refuseThreeDPivot(m.layer, "fitFont");
+            if (this.compBox(m.layer, comp, time) === null)
+              reject("UNSUPPORTED", "fitFont refuses layers without a measurable box.");
           }
           continue;
         }
@@ -3066,8 +3242,12 @@ export class FakeAe implements PlanHost {
           )
             reject(
               "UNSUPPORTED",
-              "motionBlur, collapseTransformation, adjustmentLayer, quality and solo require an AV layer."
+              "motionBlur, collapseTransformation, adjustmentLayer, quality, solo and threeD require an AV layer."
             );
+          if (op.switches.threeD !== undefined && op.switches.threeD !== m.layer.threeD) {
+            switched.add(m.layer);
+            setFakeThreeD(m.layer, op.switches.threeD);
+          }
           if (op.switches.collapseTransformation !== undefined && !this.canCollapseLayer(m.layer))
             reject("UNSUPPORTED", "This layer does not support collapseTransformation.");
           if (op.switches.locked === false) m.layer.locked = false;
@@ -3130,7 +3310,13 @@ export class FakeAe implements PlanHost {
         if (op.op === "ownerAction") {
           if (!this.ownerActionHandlers.has(op.action))
             reject("UNSUPPORTED", `Owner action "${op.action}" has no fake host handler.`);
-          op.targets.forEach((entry) => target(entry));
+          for (const entry of op.targets) {
+            const card = target(entry).layer;
+            if (op.action === "autocarousel.create" && op.params?.mode !== "2D" && !card.threeD) {
+              switched.add(card);
+              setFakeThreeD(card, true);
+            }
+          }
           if (++layerCount > LIMITS.inspectLayers)
             reject("LIMIT_EXCEEDED", "Comp layer limit exceeded.");
           if (op.ref !== null) {
@@ -3197,12 +3383,8 @@ export class FakeAe implements PlanHost {
             const likeKey = "ref" in op.like ? "ref:" + op.like.ref : "id:" + op.like.id;
             const likeModel = models.get(likeKey);
             if (!likeModel?.alive) reject("LAYER_NOT_FOUND", "Like layer missing or deleted.");
-            if (
-              likeModel.layer.threeD ||
-              likeModel.layer.type === "camera" ||
-              likeModel.layer.type === "light"
-            )
-              reject("UNSUPPORTED", "createImage like refuses 3D layers, cameras and lights.");
+            if (cameraOrLight(likeModel.layer))
+              reject("UNSUPPORTED", "createImage like refuses cameras and lights.");
             if (likeModel.layer.timing.inPoint >= likeModel.layer.timing.outPoint)
               reject("UNSUPPORTED", "createImage like refuses reversed or empty timing.");
           }
@@ -3279,6 +3461,11 @@ export class FakeAe implements PlanHost {
             layer.properties.find((property) => property.path[1] === "ADBE Anchor Point")!.value =
               center;
           if (op.op === "createImage") layer.canSetCollapseTransformation = false;
+          if (op.op === "createImage" && op.like !== null)
+            setFakeThreeD(
+              layer,
+              models.get("ref" in op.like ? "ref:" + op.like.ref : "id:" + op.like.id)!.layer.threeD
+            );
           if (op.op === "createSolid" || op.op === "createAdjustment")
             layer.canSetCollapseTransformation = true;
           if (op.op === "createNull")
@@ -3295,8 +3482,16 @@ export class FakeAe implements PlanHost {
         }
         const model = target(
           op.layer,
-          threeDEditAllowed(op.op, "path" in op ? (op.path as readonly string[]) : undefined) ||
-            (op.op === "applyPreset" && op.keep !== null)
+          cameraLightEditAllowed(
+            op.op,
+            op.op === "setExpression"
+              ? op.effect === null
+                ? (op.property as readonly string[])
+                : undefined
+              : "path" in op
+                ? (op.path as readonly string[])
+                : undefined
+          )
         );
         if (isEffectOp(op)) {
           if (++effectOpsState.count > BATCH_CONTRACT.limits.effectOperations)
@@ -3405,12 +3600,13 @@ export class FakeAe implements PlanHost {
           if (op.ref !== null) {
             const shape = newLayer(0, "shape", [comp.width / 2, comp.height / 2]);
             shape.comment = "AEMotionAgent:v1 task=" + batch.taskId;
+            setFakeThreeD(shape, model.layer.threeD);
             models.set("ref:" + op.ref, { layer: shape, parent: null, alive: true });
           }
           continue;
         }
         if (op.op === "setParent") {
-          if (op.parent !== null) target(op.parent);
+          if (op.parent !== null) target(op.parent, true);
           const visited = new Set([identity(op.layer)]);
           let ancestor = op.parent === null ? null : identity(op.parent);
           while (ancestor !== null) {
@@ -3442,6 +3638,7 @@ export class FakeAe implements PlanHost {
             reject("UNSUPPORTED", "centerAnchor refuses keyed or expression-driven Rotation.");
           if (pos!.expressionEnabled)
             reject("UNSUPPORTED", "centerAnchor refuses expression-driven Position.");
+          refuseThreeDPivot(model.layer, "centerAnchor");
           continue;
         }
         if (op.op === "delete") {
@@ -3554,12 +3751,15 @@ export class FakeAe implements PlanHost {
           pos.dimensionsSeparated = op.separate;
           if (op.separate) {
             // Native AE migrates the leader's keys onto the X/Y children.
-            for (const name of ["ADBE Position_0", "ADBE Position_1"] as const) {
+            for (const [axis, name] of (
+              ["ADBE Position_0", "ADBE Position_1", "ADBE Position_2"] as const
+            ).entries()) {
+              if (axis === 2 && !spatialLayer(model.layer)) continue;
               let child = model.layer.properties.find((p) => p.path[1] === name);
               if (!child) {
                 child = {
                   path: ["ADBE Transform Group", name],
-                  value: Array.isArray(pos.value) ? pos.value[name.endsWith("_0") ? 0 : 1] : 0,
+                  value: Array.isArray(pos.value) ? (pos.value as number[])[axis]! : 0,
                   keys: [],
                   expressionEnabled: pos.expressionEnabled,
                   dimensionsSeparated: false,
@@ -3568,15 +3768,14 @@ export class FakeAe implements PlanHost {
                 };
                 model.layer.properties.push(child);
               }
-              const axis = name.endsWith("_0") ? 0 : 1;
               child.keys = pos.keys.map(
                 (key) =>
                   ({
                     time: key.time,
-                    value: Array.isArray(key.value) ? key.value[axis] : key.value,
+                    value: Array.isArray(key.value) ? (key.value as number[])[axis]! : key.value,
                     key: {
                       ...key.key,
-                      value: Array.isArray(key.value) ? key.value[axis] : key.value
+                      value: Array.isArray(key.value) ? (key.value as number[])[axis]! : key.value
                     }
                   }) as FakeProperty["keys"][number]
               );
@@ -3586,24 +3785,41 @@ export class FakeAe implements PlanHost {
             // Native AE migrates the X/Y children's keys back onto the leader.
             const px = model.layer.properties.find((p) => p.path[1] === "ADBE Position_0");
             const py = model.layer.properties.find((p) => p.path[1] === "ADBE Position_1");
+            const pz = model.layer.properties.find((p) => p.path[1] === "ADBE Position_2");
+            const depth = (index: number) =>
+              pz ? [(pz.keys[index]?.value as number) ?? (pz.value as number)] : [];
             if (px && py) {
               pos.keys = px.keys.map((key, i) => ({
                 time: key.time,
-                value: [key.value as number, py.keys[i] ? (py.keys[i].value as number) : 0],
+                value: [
+                  key.value as number,
+                  py.keys[i] ? (py.keys[i].value as number) : 0,
+                  ...depth(i)
+                ],
                 key: {
                   ...key.key,
-                  value: [key.value as number, py.keys[i] ? (py.keys[i].value as number) : 0]
+                  value: [
+                    key.value as number,
+                    py.keys[i] ? (py.keys[i].value as number) : 0,
+                    ...depth(i)
+                  ]
                 }
               })) as FakeProperty["keys"];
-              pos.value = [px.value as number, py.value as number];
+              pos.value = [
+                px.value as number,
+                py.value as number,
+                ...(pz ? [pz.value as number] : [])
+              ] as FakeProperty["value"];
             }
             model.layer.properties = model.layer.properties.filter(
-              (p) => p.path[1] !== "ADBE Position_0" && p.path[1] !== "ADBE Position_1"
+              (p) => !/^ADBE Position_[012]$/.test(p.path[1]!)
             );
           }
           continue;
         }
         if (op.op === "setAutoOrient") {
+          if (op.mode === "towardCamera" && !model.layer.threeD)
+            reject("UNSUPPORTED", "Auto-orient towardCamera needs a 3D layer.");
           model.layer.autoOrient = op.mode;
           continue;
         }
@@ -3649,9 +3865,11 @@ export class FakeAe implements PlanHost {
         const property = model.layer.properties.find(
           (property) => property.path.join("/") === op.path.join("/")
         );
+        if (threeDOnly(op.path) && !spatialLayer(model.layer))
+          reject("UNSUPPORTED", "This property needs a 3D layer.");
         // D27: the separated X/Y children exist only while Position is separated.
         if (
-          (op.path[1] === "ADBE Position_0" || op.path[1] === "ADBE Position_1") &&
+          /^ADBE Position_[012]$/.test(op.path[1]!) &&
           (!property ||
             !model.layer.properties.find((p) => p.path[1] === "ADBE Position")?.dimensionsSeparated)
         )
@@ -3665,15 +3883,20 @@ export class FakeAe implements PlanHost {
             ? typeof property.value !== "number"
             : !Array.isArray(property.value) ||
               property.value.length !==
-                (model.layer.threeD && "threeDDimensions" in spec ? spec.threeDDimensions : 2)
+                (spatialLayer(model.layer) && "threeDDimensions" in spec
+                  ? spec.threeDDimensions
+                  : spec.dimensions)
         )
           reject("INVALID_VALUE", "Unexpected native dimensions.");
         const lengthIssue =
           op.op === "setProperty" || op.op === "setKeyframes"
-            ? positionLengthProblem(
+            ? valueLengthProblem(
                 op.path,
                 op.op === "setProperty" ? [op.value] : op.keys.map((key) => key.value),
-                model.layer.threeD
+                op.op === "setProperty"
+                  ? []
+                  : op.keys.flatMap((key) => [key.inTangent, key.outTangent]),
+                spatialLayer(model.layer)
               )
             : undefined;
         if (lengthIssue) reject("INVALID_VALUE", lengthIssue);
@@ -3859,13 +4082,23 @@ export class FakeAe implements PlanHost {
     | { kind: "prop"; src: FakeProperty; dst: FakeProperty; path: string }
     | { kind: "fxParam"; src: FakeEffectParam; dst: FakeEffectParam; path: string }
   )[] {
+    const threeDSpec = propertySpec(pathString.split("/"));
+    if (
+      srcLayer.threeD !== dstLayer.threeD &&
+      (pathString === "ADBE Transform Group" ||
+        (threeDSpec && ("threeDDimensions" in threeDSpec || threeDOnly(threeDSpec.path))))
+    )
+      reject("UNSUPPORTED", "Copying these transforms between 2D and 3D would lose or reset Z.");
     const sResolved = this.resolveFakeCopyNode(srcLayer, pathString);
     const dResolved = this.resolveFakeCopyNode(dstLayer, pathString);
     if (sResolved.kind !== dResolved.kind)
       reject("PROPERTY_NOT_FOUND", "Source and target property structure differ.");
     if (sResolved.kind === "transformGroup") {
       const out: { kind: "prop"; src: FakeProperty; dst: FakeProperty; path: string }[] = [];
-      for (const spec of BATCH_CONTRACT.properties) {
+      for (const spec of [
+        ...BATCH_CONTRACT.properties,
+        ...(srcLayer.threeD ? BATCH_CONTRACT.threeDProperties : [])
+      ]) {
         const pName = spec.path.join("/");
         const sP = srcLayer.properties.find((p) => p.path.join("/") === pName);
         const dP = dstLayer.properties.find((p) => p.path.join("/") === pName);
@@ -3963,16 +4196,16 @@ export class FakeAe implements PlanHost {
         const entry = shadowModels.get(key);
         if (!entry?.alive) reject("LAYER_NOT_FOUND", "Layer missing or deleted.");
         if (forWrite && entry.layer.locked) reject("LAYER_LOCKED", "Target is locked.");
-        if (entry.layer.threeD || entry.layer.type === "camera" || entry.layer.type === "light")
-          reject("UNSUPPORTED", "Only 2D layers supported.");
+        if (cameraOrLight(entry.layer))
+          reject("UNSUPPORTED", "Copy operations refuse cameras and lights.");
         return { comp: comp!, layer: entry.layer };
       }
       if ("ref" in target) reject("LAYER_NOT_FOUND", "Unknown layer ref.");
       const found = comp!.layers.find((l) => l.id === target.id);
       if (!found) reject("LAYER_NOT_FOUND", "Layer missing from comp " + comp!.id + ".");
       if (forWrite && found!.locked) reject("LAYER_LOCKED", "Target is locked.");
-      if (found!.threeD || found!.type === "camera" || found!.type === "light")
-        reject("UNSUPPORTED", "Only 2D layers supported.");
+      if (cameraOrLight(found!))
+        reject("UNSUPPORTED", "Copy operations refuse cameras and lights.");
       return { comp: comp!, layer: found! };
     };
     const src = resolveLayerInComp(op.from, false);
@@ -4010,8 +4243,7 @@ export class FakeAe implements PlanHost {
           );
         for (const m of matches) {
           if (m.locked) reject("LAYER_LOCKED", "Matched target is locked.");
-          if (m.threeD || m.type === "camera" || m.type === "light")
-            reject("UNSUPPORTED", "Only 2D targets supported.");
+          if (cameraOrLight(m)) reject("UNSUPPORTED", "Copy operations refuse cameras and lights.");
           dstList.push({ comp: dstComp, layer: m });
           if (dstList.length > BATCH_CONTRACT.copyLimits.maxTargets)
             reject("LIMIT_EXCEEDED", "Pattern matched more than 50 target layers.");
@@ -4785,7 +5017,12 @@ export class FakeAe implements PlanHost {
   ): void {
     const time = op.frame * comp.frameDuration;
     const layers = op.layers.map(resolveLayer);
-    const boxes = layers.map((item) => this.measureWorld(item, comp, time)!.box);
+    const boxes = layers.map((item) => this.compBox(item, comp, time)!);
+    const edges: [number, number] = [0.5, 0.5];
+    if (op.op === "align") {
+      if (op.x === "left" || op.x === "right") edges[0] = op.x === "left" ? 0 : 1;
+      if (op.y === "top" || op.y === "bottom") edges[1] = op.y === "top" ? 0 : 1;
+    } else if (op.by !== "centers") edges[op.axis === "x" ? 0 : 1] = 0;
     const deltas =
       op.op === "align"
         ? alignDeltas(boxes, { to: op.to, x: op.x, y: op.y }, comp)
@@ -4794,14 +5031,8 @@ export class FakeAe implements PlanHost {
       if (!changed.includes(item.id)) changed.push(item.id);
       const [dx, dy] = deltas[index]!;
       if (dx === 0 && dy === 0) continue;
-      const posProp = item.properties.find((p) => p.path[1] === "ADBE Position")!;
-      for (const key of posProp.keys) {
-        const v = key.value as [number, number];
-        key.value = [v[0] + dx, v[1] + dy];
-        key.key.value = [v[0] + dx, v[1] + dy];
-      }
-      const v0 = posProp.value as [number, number];
-      posProp.value = [v0[0] + dx, v0[1] + dy];
+      if (item.threeD) this.moveProjected(item, comp, time, dx, dy, edges);
+      else shiftFakePosition(item, [dx, dy, 0]);
     }
   }
   private runFakeFitFont(
@@ -4814,25 +5045,12 @@ export class FakeAe implements PlanHost {
     const minSize = BATCH_CONTRACT.fitFontLimits.minSize;
     const maxSize = BATCH_CONTRACT.fitFontLimits.maxSize;
     const clampSize = (v: number) => Math.max(minSize, Math.min(maxSize, v));
-    const shiftPos = (layer: FakeLayer, dx: number, dy: number) => {
-      const posProp = layer.properties.find((p) => p.path[1] === "ADBE Position")!;
-      if (posProp.keys.length > 0) {
-        for (const key of posProp.keys) {
-          const v = key.value as [number, number];
-          key.value = [v[0] + dx, v[1] + dy];
-          key.key.value = [v[0] + dx, v[1] + dy];
-        }
-        const v0 = posProp.value as [number, number];
-        posProp.value = [v0[0] + dx, v0[1] + dy];
-      } else {
-        const v = posProp.value as [number, number];
-        posProp.value = [v[0] + dx, v[1] + dy];
-      }
-    };
+    const shiftPos = (layer: FakeLayer, dx: number, dy: number) =>
+      shiftFakePosition(layer, [dx, dy, 0]);
     const states = op.layers.map((target) => {
       const layer = resolveLayer(target);
       const oldRect = this.layerInkRect(layer)!;
-      const oldWorld = this.measureWorld(layer, comp, time)!;
+      const oldWorld = { box: this.compBox(layer, comp, time)! };
       const oldSize = layer.text!.size;
       const origKeySizes = (layer.text!.keys ?? []).map((k) => Number(k.size ?? oldSize));
       return {
@@ -4886,25 +5104,13 @@ export class FakeAe implements PlanHost {
         newRect.left + newRect.width / 2 - (state.oldRect.left + state.oldRect.width / 2);
       const dLocalY =
         newRect.top + newRect.height / 2 - (state.oldRect.top + state.oldRect.height / 2);
-      const scale = state.layer.properties.find((p) => p.path[1] === "ADBE Scale")!.value as [
-        number,
-        number
-      ];
-      const rot = state.layer.properties.find((p) => p.path[1] === "ADBE Rotate Z")!
-        .value as number;
-      const sdx = dLocalX * (scale[0] / 100);
-      const sdy = dLocalY * (scale[1] / 100);
-      const rad = (rot * Math.PI) / 180;
-      const cos = Math.cos(rad);
-      const sin = Math.sin(rad);
-      const dx = -(cos * sdx - sin * sdy);
-      const dy = -(sin * sdx + cos * sdy);
-      if (Math.abs(dx) > 1e-6 || Math.abs(dy) > 1e-6) shiftPos(state.layer, dx, dy);
+      const offset = this.rotatedOffset(state.layer, -dLocalX, -dLocalY, time);
+      if (offset.some((entry) => Math.abs(entry) > 1e-6)) shiftFakePosition(state.layer, offset);
       state.newRect = newRect;
       state.newSize = state.layer.text!.size;
     }
     if (op.respace) {
-      const curWorlds = states.map((s) => this.measureWorld(s.layer, comp, time)!);
+      const curWorlds = states.map((s) => ({ box: this.compBox(s.layer, comp, time)! }));
       const shifts: number[] = [0];
       for (let i = 1; i < states.length; i += 1) {
         shifts[i] =
@@ -4931,7 +5137,9 @@ export class FakeAe implements PlanHost {
         const dx = shifts[i]! - groupOffset;
         if (Math.abs(dx) <= 1e-6) continue;
         const l = states[i]!.layer;
-        if (l.parentId === null) {
+        if (l.threeD) {
+          this.moveProjected(l, comp, time, dx, 0, [0, 0.5]);
+        } else if (l.parentId === null) {
           shiftPos(l, dx, 0);
         } else {
           const parent = comp.layers.find((entry) => entry.id === l.parentId)!;
@@ -5153,8 +5361,8 @@ export class FakeAe implements PlanHost {
           if (!targetComp) reject("COMP_NOT_FOUND", "Like comp not found.");
           const likeLayer = targetComp.layers.find((entry) => entry.id === likeTarget.id);
           if (!likeLayer) reject("LAYER_NOT_FOUND", "Like layer missing from comp.");
-          if (likeLayer.threeD || likeLayer.type === "camera" || likeLayer.type === "light")
-            reject("UNSUPPORTED", "createImage like refuses 3D layers, cameras and lights.");
+          if (cameraOrLight(likeLayer))
+            reject("UNSUPPORTED", "createImage like refuses cameras and lights.");
           if (likeLayer.timing.inPoint >= likeLayer.timing.outPoint)
             reject("UNSUPPORTED", "createImage like refuses reversed or empty timing.");
         } else {
@@ -5658,18 +5866,26 @@ export class FakeAe implements PlanHost {
       op.fit[0] === 0 && likeFootageSize !== null
         ? Math.max(likeFootageSize[0] / newW, likeFootageSize[1] / newH)
         : null;
+    setFakeThreeD(createdLayer, likeLayer.threeD);
     for (const dstProp of createdLayer.properties) {
       const name = dstProp.path[1]!;
       const srcProp = likeLayer.properties.find((p) => p.path[1] === name);
       if (!srcProp) continue;
       if (name === "ADBE Position" && op.position !== null) {
-        dstProp.value = structuredClone(op.position);
+        dstProp.value = [
+          ...op.position,
+          ...(likeLayer.threeD ? [(srcProp.value as number[])[2]!] : [])
+        ] as FakeProperty["value"];
         dstProp.keys = [];
         continue;
       }
       if (name === "ADBE Scale" && op.fit[0] > 0) {
         const fitScale = Math.min(op.fit[0] / newW, op.fit[1] / newH) * 100;
-        dstProp.value = [fitScale, fitScale];
+        dstProp.value = [
+          fitScale,
+          fitScale,
+          ...(likeLayer.threeD ? [100] : [])
+        ] as FakeProperty["value"];
         dstProp.keys = [];
         continue;
       }
@@ -5679,19 +5895,25 @@ export class FakeAe implements PlanHost {
       dstProp.rovingKeys = srcProp.rovingKeys;
       if (name === "ADBE Scale" && coverFactor !== null) {
         const sv = dstProp.value as [number, number];
-        dstProp.value = [sv[0] * coverFactor, sv[1] * coverFactor];
+        dstProp.value = [
+          sv[0] * coverFactor,
+          sv[1] * coverFactor,
+          ...sv.slice(2)
+        ] as FakeProperty["value"];
         for (const k of dstProp.keys) {
           const kv = k.value as [number, number];
-          k.value = [kv[0] * coverFactor, kv[1] * coverFactor];
+          k.value = [kv[0] * coverFactor, kv[1] * coverFactor, ...kv.slice(2)] as typeof k.value;
           k.key.value = [...(k.value as [number, number])];
         }
       } else if (name === "ADBE Anchor Point" && coverFactor !== null && likeFootageSize !== null) {
         const likeCx = likeFootageSize[0] / 2,
           likeCy = likeFootageSize[1] / 2;
-        const mapA = (v: [number, number]): [number, number] => [
-          newW / 2 + (v[0] - likeCx) / coverFactor,
-          newH / 2 + (v[1] - likeCy) / coverFactor
-        ];
+        const mapA = (v: [number, number]) =>
+          [
+            newW / 2 + (v[0] - likeCx) / coverFactor,
+            newH / 2 + (v[1] - likeCy) / coverFactor,
+            ...v.slice(2)
+          ] as [number, number];
         dstProp.value = mapA(dstProp.value as [number, number]);
         for (const k of dstProp.keys) {
           k.value = mapA(k.value as [number, number]);
@@ -5886,6 +6108,7 @@ export class FakeAe implements PlanHost {
           shape.name = source.name + " Outlines";
           shape.comment = "AEMotionAgent:v1 task=" + batch.taskId;
           shape.timing = { ...source.timing };
+          setFakeThreeD(shape, source.threeD);
           comp.layers.splice(comp.layers.indexOf(source), 0, shape);
           source.enabled = false;
           created.push(shape.id);
@@ -6295,33 +6518,16 @@ export class FakeAe implements PlanHost {
           } else if (op.op === "centerAnchor") {
             const rect = this.layerInkRect(target) ?? { left: 0, top: 0, width: 100, height: 100 };
             const anchorProp = target.properties.find((p) => p.path[1] === "ADBE Anchor Point")!;
-            const posProp = target.properties.find((p) => p.path[1] === "ADBE Position")!;
-            const scaleProp = target.properties.find((p) => p.path[1] === "ADBE Scale")!;
-            const rotProp = target.properties.find((p) => p.path[1] === "ADBE Rotate Z")!;
-            const oldAnchor = anchorProp.value as [number, number];
-            const newAnchor: [number, number] = [
-              rect.left + rect.width / 2,
-              rect.top + rect.height / 2
-            ];
-            const [dx, dy] = centerAnchorDelta(
-              oldAnchor,
-              newAnchor,
-              scaleProp.value as [number, number],
-              rotProp.value as number
+            const oldAnchor = anchorProp.value as number[];
+            const newAnchor = [rect.left + rect.width / 2, rect.top + rect.height / 2];
+            const offset = this.rotatedOffset(
+              target,
+              newAnchor[0]! - oldAnchor[0]!,
+              newAnchor[1]! - oldAnchor[1]!,
+              0
             );
-            anchorProp.value = newAnchor;
-            if (posProp.keys.length > 0) {
-              for (const key of posProp.keys) {
-                const v = key.value as [number, number];
-                key.value = [v[0] + dx, v[1] + dy];
-                key.key.value = [v[0] + dx, v[1] + dy];
-              }
-              const v0 = posProp.value as [number, number];
-              posProp.value = [v0[0] + dx, v0[1] + dy];
-            } else {
-              const v = posProp.value as [number, number];
-              posProp.value = [v[0] + dx, v[1] + dy];
-            }
+            anchorProp.value = [...newAnchor, ...oldAnchor.slice(2)] as FakeProperty["value"];
+            shiftFakePosition(target, offset);
           } else if (op.op === "delete") comp.layers.splice(comp.layers.indexOf(target), 1);
           else if (op.op === "setTiming") retime(target, op.timing, comp.frameDuration);
           else if (op.op === "offsetKeys" || op.op === "scaleKeyTiming")
@@ -6336,6 +6542,7 @@ export class FakeAe implements PlanHost {
           else if (op.op === "setLayerSwitches") {
             const sw = op.switches;
             if (sw.locked === false) target.locked = false;
+            if (sw.threeD !== undefined) setFakeThreeD(target, sw.threeD);
             if (sw.shy !== undefined) target.shy = sw.shy;
             if (sw.label !== undefined) target.label = sw.label;
             if (sw.solo !== undefined) target.solo = sw.solo;
@@ -6553,13 +6760,15 @@ export class FakeAe implements PlanHost {
               if (op.separate) {
                 for (const [name, axis] of [
                   ["ADBE Position_0", 0],
-                  ["ADBE Position_1", 1]
+                  ["ADBE Position_1", 1],
+                  ["ADBE Position_2", 2]
                 ] as const) {
+                  if (axis === 2 && !spatialLayer(target)) continue;
                   let child = target.properties.find((p) => p.path[1] === name);
                   if (!child) {
                     child = {
                       path: ["ADBE Transform Group", name],
-                      value: Array.isArray(pos.value) ? pos.value[axis] : 0,
+                      value: Array.isArray(pos.value) ? (pos.value as number[])[axis]! : 0,
                       keys: [],
                       expressionEnabled: pos.expressionEnabled,
                       dimensionsSeparated: false,
@@ -6572,10 +6781,14 @@ export class FakeAe implements PlanHost {
                     (key) =>
                       ({
                         time: key.time,
-                        value: Array.isArray(key.value) ? key.value[axis] : key.value,
+                        value: Array.isArray(key.value)
+                          ? (key.value as number[])[axis]!
+                          : key.value,
                         key: {
                           ...key.key,
-                          value: Array.isArray(key.value) ? key.value[axis] : key.value
+                          value: Array.isArray(key.value)
+                            ? (key.value as number[])[axis]!
+                            : key.value
                         }
                       }) as FakeProperty["keys"][number]
                   );
@@ -6585,19 +6798,34 @@ export class FakeAe implements PlanHost {
                 // Native AE migrates the X/Y children's keys back onto the leader.
                 const px = target.properties.find((p) => p.path[1] === "ADBE Position_0");
                 const py = target.properties.find((p) => p.path[1] === "ADBE Position_1");
+                const pz = target.properties.find((p) => p.path[1] === "ADBE Position_2");
+                const depth = (index: number) =>
+                  pz ? [(pz.keys[index]?.value as number) ?? (pz.value as number)] : [];
                 if (px && py) {
                   pos.keys = px.keys.map((key, i) => ({
                     time: key.time,
-                    value: [key.value as number, py.keys[i] ? (py.keys[i].value as number) : 0],
+                    value: [
+                      key.value as number,
+                      py.keys[i] ? (py.keys[i].value as number) : 0,
+                      ...depth(i)
+                    ],
                     key: {
                       ...key.key,
-                      value: [key.value as number, py.keys[i] ? (py.keys[i].value as number) : 0]
+                      value: [
+                        key.value as number,
+                        py.keys[i] ? (py.keys[i].value as number) : 0,
+                        ...depth(i)
+                      ]
                     }
                   })) as FakeProperty["keys"];
-                  pos.value = [px.value as number, py.value as number];
+                  pos.value = [
+                    px.value as number,
+                    py.value as number,
+                    ...(pz ? [pz.value as number] : [])
+                  ] as FakeProperty["value"];
                 }
                 target.properties = target.properties.filter(
-                  (p) => p.path[1] !== "ADBE Position_0" && p.path[1] !== "ADBE Position_1"
+                  (p) => !/^ADBE Position_[012]$/.test(p.path[1]!)
                 );
               }
             }

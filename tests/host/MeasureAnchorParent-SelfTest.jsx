@@ -270,18 +270,19 @@
       "Keyed shape world box unchanged within 0.5 px at frames 0 and 15"
     );
 
-    // 4. centerAnchor refusals: 3D, keyed anchor, expression anchor, keyed scale, keyed rotation.
+    // 4. centerAnchor refusals: keyed 3D rotation, keyed anchor, expression anchor, keyed scale, keyed rotation.
+    threeDLayer.property("ADBE Transform Group").property("ADBE Rotate Y").setValueAtTime(0, 10);
     raw = apply(comp, {
       schemaVersion: 1,
       taskId: "map_refuse_3d",
-      summary: "Refuse 3D centerAnchor",
+      summary: "Refuse keyed 3D rotation",
       compId: comp.id,
       expectRevision: "",
       operations: [{ op: "centerAnchor", layer: { id: threeDLayer.id }, frame: 0 }]
     });
     check(
       raw.indexOf('"code":"UNSUPPORTED"') >= 0 && raw.indexOf('"partialChanges":false') >= 0,
-      "centerAnchor refuses 3D layer"
+      "centerAnchor refuses keyed 3D rotation"
     );
 
     refuseLayer = comp.layers.addShape();

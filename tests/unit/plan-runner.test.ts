@@ -463,7 +463,7 @@ test("fixture preparation uses the real compiler and writes only ignored trusted
       "utf8"
     );
     assert.ok(!threeD.includes("/* @THREE_D_PLANS@ */ []"));
-    for (const name of ["threeDStatic", "threeDKeys"])
+    for (const name of ["threeDStatic", "threeDKeys", "threeDTransform", "threeDFlip"])
       assert.ok(threeD.includes('"name":"' + name + '"'), name);
     assert.match(threeD, /"value":\[300,200,-450\]/);
     const textAnimators = await readFile(

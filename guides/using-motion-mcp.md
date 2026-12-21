@@ -72,16 +72,26 @@ items, keyable).
 - Positions are comp pixels with the origin top-left; the center is
   `[width / 2, height / 2]`. Scale is percent `[100, 100]`; rotation is
   degrees; opacity is 0–100.
-- 3D layers (`threeD: true` in the inspection): `position` is `[x, y, z]`, in
-  `setProperty` and `setKeyframes`; read the current values first, because a
-  two-value position is refused. Rename, blend mode, enabled, guide, switches,
-  timing, markers, effects, `replaceSource` and opacity also work. Everything
-  else refuses (scale, rotation, anchor, parenting, duplicate, layout, text and
-  shape edits, separated Position), and plans cannot turn the 3D switch on.
+- Turn a layer 3D with `setLayerSwitches {"switches": {"threeD": true}}`; later
+  operations of the same plan can already use Z. Every layer operation works on
+  3D layers. Their `position`, `anchorPoint` and `scale` are `[x, y, z]` (a
+  two-value write is refused, so Z is never lost; read the current values
+  first) and they add `rotationX`, `rotationY` (degrees, `rotation` is Z) and
+  `orientation` `[x, y, z]`. Turning `threeD` off drops Z and those rotations
+  for good.
+- Card flip: switch `threeD` on, then key `rotationY` 0 to 180 with
+  `setKeyframes`. Animate turns with `rotationX`/`rotationY`: `orientation`
+  takes the shortest way and wraps at 360.
+- Existing cameras and lights can be moved, rotated, renamed, retimed,
+  reordered, parented and duplicated; their `anchorPoint` is the point of
+  interest. Plans cannot create them or change lens, light or material options.
+- `copyAnimation` of anchor, position, scale or the whole transform needs both
+  layers 2D or both 3D.
 - Moving a layer in Z changes its screen position and size. To keep the
   layout, scale its XY offset from the camera axis by (distance + z) / distance.
 - Colors are `"#RRGGBB"`.
-- Properties: `anchorPoint`, `position`, `scale`, `rotation`, `opacity`.
+- Properties: `anchorPoint`, `position`, `scale`, `rotation`, `opacity`, the 3D
+  ones above, and `positionX`/`positionY`/`positionZ` once separated.
 - Ease: `linear`, `hold`, `ease`, `easeIn`, `easeOut`, or `custom` with explicit
   `incoming`/`outgoing` speed and influence. Names follow AE and describe one
   key: `easeOut` eases _leaving_ that key (slow start), `easeIn` eases
@@ -355,8 +365,8 @@ keys: [{frame, value, ease?}]}` replaces keys (all `path` keys in one call
   footage) into an editable shape layer with AE's own Layer > Create command:
   `{"op": "convertToShapes", "layer": {"id": 501}, "ref": "shapes"}`. The result
   reports `{createdLayerId, sourceLayerId}` and `ref` names the new shape layer
-  for later ops. The source layer stays with its video switch off. Locked, 3D
-  and other layer kinds refuse.
+  for later ops. The source layer stays with its video switch off. Locked and
+  other layer kinds refuse.
 
 ### Place existing comps (Figma to AE screens)
 
@@ -470,8 +480,9 @@ by?: "centers"|"gaps", frame?: int}` line layers up by their on-screen boxes
   (measured at `frame`, default 0). `to: "selection"` aligns to the union box
   of the listed layers (2+); `distribute` keeps the two outermost layers and
   spaces the rest evenly. Keyed Position keeps its animation (every key
-  moves). Refuses parented, 3D and null layers and expression or separated
-  Position; created layers (`{ref}`) are fine.
+  moves). 3D layers are measured through the active camera and move in X/Y.
+  Refuses parented and null layers and expression or separated Position;
+  created layers (`{ref}`) are fine.
 
 ```json
 {"op": "recolor", "map": {"#DA3743": "#1E6BFF"}, "comps": [12, 14], "skipComps": [19]}
@@ -535,4 +546,4 @@ ease}` keys. Gradient colour stops (`colors`) are not scriptable and refuse
 - Never claim the project was saved; this tool never saves, closes or replaces
   the user's project.
 - If a request needs something not in `ae_capabilities` (expressions,
-  third-party effects, most 3D work), say so instead of approximating it.
+  third-party effects, new cameras or lights), say so instead of approximating it.

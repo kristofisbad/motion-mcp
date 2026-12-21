@@ -355,7 +355,7 @@ test("centerAnchor contracts, validator refusals, FakeAe static/keyed compensati
     "INVALID_VALUE"
   );
 
-  // Refusals: keyed anchor, expression anchor, keyed scale, keyed rotation, 3D layer
+  // Refusals: keyed anchor, expression anchor, keyed scale, keyed rotation, keyed 3D rotation
   for (const [label, mutate] of [
     [
       "keyed anchor",
@@ -389,9 +389,14 @@ test("centerAnchor contracts, validator refusals, FakeAe static/keyed compensati
         })
     ],
     [
-      "3D layer",
+      "keyed 3D rotation",
       (c: typeof context) => {
         c.layers[0]!.threeD = true;
+        c.layers[0]!.properties.push({
+          ...structuredClone(c.layers[0]!.properties[3]!),
+          path: ["ADBE Transform Group", "ADBE Rotate Y"],
+          keys: [{ timeSeconds: 0, value: 0 }]
+        });
       }
     ]
   ] as const) {

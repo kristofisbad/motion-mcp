@@ -106,10 +106,21 @@ export type PropertyAlias = keyof typeof PROPERTY_ALIASES;
 // layer's Position is separated (setSeparateDimensions).
 export const SEPARATED_POSITION_ALIASES = {
   positionX: BATCH_CONTRACT.separatedProperties[0].path,
-  positionY: BATCH_CONTRACT.separatedProperties[1].path
+  positionY: BATCH_CONTRACT.separatedProperties[1].path,
+  positionZ: BATCH_CONTRACT.separatedProperties[2].path
 } as const;
 export type SeparatedPositionAlias = keyof typeof SEPARATED_POSITION_ALIASES;
-export const KEY_PROPERTY_ALIASES = { ...PROPERTY_ALIASES, ...SEPARATED_POSITION_ALIASES } as const;
+// Only on 3D layers, cameras and lights (rotation is their Z rotation).
+export const THREE_D_ALIASES = {
+  rotationX: BATCH_CONTRACT.threeDProperties[0].path,
+  rotationY: BATCH_CONTRACT.threeDProperties[1].path,
+  orientation: BATCH_CONTRACT.threeDProperties[2].path
+} as const;
+export const KEY_PROPERTY_ALIASES = {
+  ...PROPERTY_ALIASES,
+  ...SEPARATED_POSITION_ALIASES,
+  ...THREE_D_ALIASES
+} as const;
 export type KeyPropertyAlias = keyof typeof KEY_PROPERTY_ALIASES;
 export const NAMED_EASE_CLASSES = ["linear", "hold", "ease", "easeIn", "easeOut"] as const;
 export const EASE_CLASSES = [...NAMED_EASE_CLASSES, "custom"] as const;
@@ -142,8 +153,8 @@ export type PlanKey = {
   value: PropertyValue;
 } & PlanEase & {
     spatial?: SpatialMode;
-    inTangent?: Pair;
-    outTangent?: Pair;
+    inTangent?: Pair | [number, number, number];
+    outTangent?: Pair | [number, number, number];
   };
 export interface PlanColorKey {
   frame: number;
@@ -1055,8 +1066,12 @@ export function temporalKey(key: PlanKey, path: PropertyPath): BatchKey {
       ? {}
       : {
           spatial: key.spatial,
-          ...(key.inTangent === undefined ? {} : { inTangent: [...key.inTangent] as Pair }),
-          ...(key.outTangent === undefined ? {} : { outTangent: [...key.outTangent] as Pair })
+          ...(key.inTangent === undefined
+            ? {}
+            : { inTangent: [...key.inTangent] as typeof key.inTangent }),
+          ...(key.outTangent === undefined
+            ? {}
+            : { outTangent: [...key.outTangent] as typeof key.outTangent })
         })
   };
 }
@@ -1246,7 +1261,9 @@ export function planOperations(
         layer: op.layer,
         effect: op.effect ?? null,
         property:
-          op.effect === undefined ? PROPERTY_ALIASES[op.property as PropertyAlias] : op.property,
+          op.effect === undefined
+            ? KEY_PROPERTY_ALIASES[op.property as KeyPropertyAlias]
+            : op.property,
         expression: op.expression
       };
     if (op.op === "setEffectParams")
@@ -1557,7 +1574,9 @@ export function planOperations(
     if (op.op === "copyAnimation") {
       const rawProps = op.properties ?? ["ADBE Transform Group"];
       const properties = rawProps.map((prop) =>
-        own(PROPERTY_ALIASES, prop) ? PROPERTY_ALIASES[prop as PropertyAlias].join("/") : prop
+        own(KEY_PROPERTY_ALIASES, prop)
+          ? KEY_PROPERTY_ALIASES[prop as KeyPropertyAlias].join("/")
+          : prop
       );
       return {
         op: "copyAnimation",
@@ -2102,7 +2121,7 @@ export function planProblem(
       if (
         own(op, "effect")
           ? typeof op.property !== "string" || op.property.length === 0 || op.property.length > 256
-          : typeof op.property !== "string" || !own(PROPERTY_ALIASES, op.property)
+          : typeof op.property !== "string" || !own(KEY_PROPERTY_ALIASES, op.property)
       )
         return issue(
           own(op, "effect") ? "INVALID_VALUE" : "PROPERTY_NOT_FOUND",
@@ -2374,6 +2393,7 @@ export function planProblem(
         (own(sw, "solo") && typeof sw.solo !== "boolean") ||
         (own(sw, "collapseTransformation") && typeof sw.collapseTransformation !== "boolean") ||
         (own(sw, "adjustmentLayer") && typeof sw.adjustmentLayer !== "boolean") ||
+        (own(sw, "threeD") && typeof sw.threeD !== "boolean") ||
         (own(sw, "quality") &&
           !(typeof sw.quality === "string" && own(BATCH_CONTRACT.layerQualities, sw.quality))) ||
         (own(sw, "label") &&
@@ -2386,7 +2406,7 @@ export function planProblem(
       )
         return issue(
           "INVALID_VALUE",
-          "setLayerSwitches switches must be a nonempty patch of motionBlur, shy, locked, solo, collapseTransformation, adjustmentLayer, quality (best|draft|wireframe) or label (0-16).",
+          "setLayerSwitches switches must be a nonempty patch of motionBlur, shy, locked, solo, collapseTransformation, adjustmentLayer, threeD, quality (best|draft|wireframe) or label (0-16).",
           index
         );
     }
@@ -2944,7 +2964,7 @@ export function planProblem(
             );
           const tangent = (t: unknown) =>
             Array.isArray(t) &&
-            t.length === 2 &&
+            (t.length === 2 || t.length === 3) &&
             t.every(
               (part) =>
                 typeof part === "number" &&
@@ -2955,13 +2975,13 @@ export function planProblem(
           if (own(key, "inTangent") && !tangent(key.inTangent))
             return issue(
               "INVALID_VALUE",
-              "inTangent must be [x, y] within -100000..100000.",
+              "inTangent must be [x, y] (3D layers also [x, y, z]) within -100000..100000.",
               index
             );
           if (own(key, "outTangent") && !tangent(key.outTangent))
             return issue(
               "INVALID_VALUE",
-              "outTangent must be [x, y] within -100000..100000.",
+              "outTangent must be [x, y] (3D layers also [x, y, z]) within -100000..100000.",
               index
             );
         }
@@ -3016,7 +3036,11 @@ export function planProblem(
       op.op === "setAutoOrient" &&
       (typeof op.mode !== "string" || !own(BATCH_CONTRACT.autoOrient, op.mode))
     )
-      return issue("INVALID_VALUE", 'setAutoOrient mode must be "off" or "alongPath".', index);
+      return issue(
+        "INVALID_VALUE",
+        'setAutoOrient mode must be "off", "alongPath" or "towardCamera" (3D layers).',
+        index
+      );
   }
   // Stage 17 item 3 (D24): at most one setCompSettings per plan, and a patch
   // changing frameRate or durationFrames must be the plan's only operation
@@ -3285,7 +3309,7 @@ const valueSchema = {
   oneOf: [
     { type: "number", minimum: -1000000, maximum: 1000000 },
     vectorSchema(2, -1000000, 1000000),
-    // [x, y, z]: position on 3D layers only.
+    // [x, y, z]: 3D layers only (position, anchorPoint, scale, orientation).
     vectorSchema(3, -1000000, 1000000)
   ]
 };
@@ -3295,8 +3319,8 @@ const keyPropertySchema = { type: "string", enum: Object.keys(KEY_PROPERTY_ALIAS
 // D27: per-key spatial interpolation fields (position/anchorPoint only).
 const spatialKeyFields = {
   spatial: { enum: [...BATCH_CONTRACT.spatialModes] },
-  inTangent: vectorSchema(2, -100000, 100000),
-  outTangent: vectorSchema(2, -100000, 100000)
+  inTangent: { oneOf: [vectorSchema(2, -100000, 100000), vectorSchema(3, -100000, 100000)] },
+  outTangent: { oneOf: [vectorSchema(2, -100000, 100000), vectorSchema(3, -100000, 100000)] }
 };
 const nameSchema = stringSchema(256);
 const itemNameSchema = {
@@ -4111,6 +4135,7 @@ const operationSchemas = [
         solo: { type: "boolean" },
         collapseTransformation: { type: "boolean" },
         adjustmentLayer: { type: "boolean" },
+        threeD: { type: "boolean" },
         quality: { type: "string", enum: Object.keys(BATCH_CONTRACT.layerQualities) },
         label: { type: "integer", minimum: 0, maximum: BATCH_CONTRACT.layerSwitches.labelMax }
       },

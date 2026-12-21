@@ -376,7 +376,7 @@ export function previewOverridesProblem(
     )
       return "Each override needs layer (id), property (matchName path) and value.";
     const path = entry.property as string[];
-    const spec = BATCH_CONTRACT.properties.find(
+    const spec = [...BATCH_CONTRACT.properties, ...BATCH_CONTRACT.threeDProperties].find(
       (item) => path.length === 2 && item.path[0] === path[0] && item.path[1] === path[1]
     );
     const bound = BATCH_CONTRACT.effects.valueBound;
@@ -389,7 +389,7 @@ export function previewOverridesProblem(
       ok =
         spec.dimensions === 1
           ? finiteIn(entry.value, spec.min, spec.max)
-          : point(spec.max, [spec.dimensions]);
+          : point(spec.max, "threeDDimensions" in spec ? [2, 3] : [spec.dimensions]);
     else if (path.length === 3 && path[0] === BATCH_CONTRACT.effects.parade)
       ok =
         /^[1-9][0-9]?$/.test(path[1]!) &&

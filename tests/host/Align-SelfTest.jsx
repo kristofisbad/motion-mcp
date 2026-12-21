@@ -509,13 +509,6 @@
       b.locked = false;
     });
     writeFixture(function () {
-      b.threeDLayer = true;
-    });
-    refused([align([a, b], "comp", "left", "top")], "UNSUPPORTED", "3D layer", [a, b]);
-    writeFixture(function () {
-      b.threeDLayer = false;
-    });
-    writeFixture(function () {
       c.parent = a;
     });
     refused([align([a, c], "comp", "left", "top")], "UNSUPPORTED", "parented layer", [a, c]);

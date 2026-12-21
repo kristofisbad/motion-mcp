@@ -281,9 +281,6 @@ test("fake-AE and Node validator refuse the same native states before any change
   layerOf(refs.b!).locked = true;
   await attempt("LAYER_LOCKED", "locked");
   layerOf(refs.b!).locked = false;
-  layerOf(refs.b!).threeD = true;
-  await attempt("UNSUPPORTED", "threeD");
-  layerOf(refs.b!).threeD = false;
   layerOf(refs.c!).parentId = refs.a!;
   await attempt("UNSUPPORTED", "parented");
   layerOf(refs.c!).parentId = null;
@@ -525,8 +522,9 @@ test("ES3 refuses the same states as Node and changes nothing", () => {
   f.evaluate(`${layer(ids[1]!)}.locked = true;`);
   expectRefusal("LAYER_LOCKED", "locked");
   f.evaluate(`${layer(ids[1]!)}.locked = false;`);
+  // A 3D layer AE cannot project is refused before any write.
   f.evaluate(`${layer(ids[1]!)}.threeDLayer = true;`);
-  expectRefusal("UNSUPPORTED", "3D");
+  expectRefusal("UNSUPPORTED", "3D without projection");
   f.evaluate(`${layer(ids[1]!)}.threeDLayer = false;`);
   f.evaluate(`${layer(ids[2]!)}.parent = ${layer(ids[0]!)};`);
   expectRefusal("UNSUPPORTED", "parented");

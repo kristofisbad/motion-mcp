@@ -10,7 +10,7 @@ import {
   type HostBatch,
   type PlanOperation
 } from "@motion-mcp/contracts";
-import { compilePlan, validatePlan } from "@motion-mcp/core";
+import { compilePlan, setExpressionsOverride, validatePlan } from "@motion-mcp/core";
 import { editPlan, planContext, transformControlPlans } from "../fixtures/plans";
 
 const layer = { id: 431 };
@@ -111,7 +111,7 @@ test("setKeyEase / setSeparateDimensions / setAutoOrient structural refusals", (
   assert.equal(planProblem(badOrient)?.code, "INVALID_VALUE");
 });
 
-test("positionX/positionY are accepted aliases for the four key ops only", () => {
+test("positionX/positionY are accepted aliases for the four key ops and setExpression", () => {
   const context = planContext();
   for (const op of ["setProperty", "setKeyframes", "removeKeyframes", "setKeyEase"] as const) {
     const base =
@@ -124,11 +124,20 @@ test("positionX/positionY are accepted aliases for the four key ops only", () =>
             : { op, layer, property: "positionX", ease: "linear" };
     assert.equal(planProblem(editPlan(context, [base as PlanOperation])), undefined, op);
   }
-  // setExpression keeps the five transform aliases only.
-  const expr = editPlan(context, [
-    { op: "setExpression", layer, property: "positionX", expression: "value" } as never
-  ]);
-  assert.notEqual(planProblem(expr), undefined);
+  const expression = (property: string) =>
+    editPlan(context, [{ op: "setExpression", layer, property, expression: "value" } as never]);
+  assert.equal(planProblem(expression("positionX")), undefined);
+  // The separated children exist only while Position is separated.
+  setExpressionsOverride(true);
+  try {
+    assert.equal(validatePlan(expression("positionX"), context)?.code, "PROPERTY_NOT_FOUND");
+    const separated = structuredClone(context);
+    separated.layers[0]!.properties[1]!.dimensionsSeparated = true;
+    assert.equal(validatePlan(expression("positionX"), separated), undefined);
+  } finally {
+    setExpressionsOverride(undefined);
+  }
+  assert.notEqual(planProblem(expression("positionW")), undefined);
 });
 
 // ---- compiler ----
@@ -453,7 +462,7 @@ test("validatePlan positionX/positionY rules and same-plan separation", () => {
   assert.equal(validatePlan(alone, context), undefined);
 });
 
-test("validatePlan refuses D27 ops on locked, 3D and expression-driven targets", () => {
+test("validatePlan refuses D27 ops on locked and expression-driven targets and allows 3D", () => {
   const locked = planContext();
   locked.layers[0]!.locked = true;
   for (const op of [
@@ -467,9 +476,15 @@ test("validatePlan refuses D27 ops on locked, 3D and expression-driven targets",
   threeD.layers[0]!.threeD = true;
   for (const op of [
     { op: "setSeparateDimensions", layer, separate: true },
-    { op: "setAutoOrient", layer, mode: "alongPath" }
+    { op: "setAutoOrient", layer, mode: "towardCamera" }
   ] as PlanOperation[])
-    assert.equal(validatePlan(editPlan(threeD, [op]), threeD)?.code, "UNSUPPORTED", op.op);
+    assert.equal(validatePlan(editPlan(threeD, [op]), threeD), undefined, op.op);
+  const flat = planContext();
+  assert.equal(
+    validatePlan(editPlan(flat, [{ op: "setAutoOrient", layer, mode: "towardCamera" }]), flat)
+      ?.code,
+    "UNSUPPORTED"
+  );
 
   const expressed = planContext();
   expressed.layers[0]!.properties[1]!.expressionEnabled = true; // position

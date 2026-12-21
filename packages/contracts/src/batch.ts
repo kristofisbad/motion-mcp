@@ -296,9 +296,17 @@ export const BATCH_CONTRACT = {
       "collapseTransformation",
       "adjustmentLayer",
       "quality",
-      "label"
+      "label",
+      "threeD"
     ],
-    avOnly: ["motionBlur", "collapseTransformation", "adjustmentLayer", "quality", "solo"],
+    avOnly: [
+      "motionBlur",
+      "collapseTransformation",
+      "adjustmentLayer",
+      "quality",
+      "solo",
+      "threeD"
+    ],
     labelMax: 16
   },
   // Stage 17 item 3 (D24): setCompSettings patches the plan's target comp.
@@ -389,10 +397,13 @@ export const BATCH_CONTRACT = {
     coloramaEffect: "APC Colorama",
     coloramaStops: { min: 2, max: 64 }
   },
+  // threeDDimensions: the value length on 3D layers, cameras and lights; core
+  // and host match every value to the layer, so Z is never reset silently.
   properties: [
     {
       path: ["ADBE Transform Group", "ADBE Anchor Point"],
       dimensions: 2,
+      threeDDimensions: 3,
       temporalDimensions: 1,
       min: -100000,
       max: 100000,
@@ -401,7 +412,6 @@ export const BATCH_CONTRACT = {
     {
       path: ["ADBE Transform Group", "ADBE Position"],
       dimensions: 2,
-      // [x, y, z] on a 3D layer; core and host match the length to the layer.
       threeDDimensions: 3,
       temporalDimensions: 1,
       min: -100000,
@@ -412,6 +422,7 @@ export const BATCH_CONTRACT = {
     {
       path: ["ADBE Transform Group", "ADBE Scale"],
       dimensions: 2,
+      threeDDimensions: 3,
       temporalDimensions: 3,
       min: -10000,
       max: 10000,
@@ -453,35 +464,78 @@ export const BATCH_CONTRACT = {
       min: -100000,
       max: 100000,
       spatial: true
+    },
+    {
+      path: ["ADBE Transform Group", "ADBE Position_2"],
+      dimensions: 1,
+      temporalDimensions: 1,
+      min: -100000,
+      max: 100000,
+      spatial: true
     }
   ],
-  // Edits allowed on 3D AV layers: nothing here reads or writes 2D geometry.
-  // Property edits are limited to these paths; every other operation refuses.
-  threeDLayers: {
+  // Exist only on 3D layers, cameras and lights; AE hides them on 2D layers and
+  // refuses writes. AE stores orientation wrapped to 0-360 degrees.
+  threeDProperties: [
+    {
+      path: ["ADBE Transform Group", "ADBE Rotate X"],
+      dimensions: 1,
+      temporalDimensions: 1,
+      min: -360000,
+      max: 360000,
+      spatial: false
+    },
+    {
+      path: ["ADBE Transform Group", "ADBE Rotate Y"],
+      dimensions: 1,
+      temporalDimensions: 1,
+      min: -360000,
+      max: 360000,
+      spatial: false
+    },
+    {
+      path: ["ADBE Transform Group", "ADBE Orientation"],
+      dimensions: 3,
+      temporalDimensions: 1,
+      min: -360,
+      max: 360,
+      spatial: false
+    }
+  ],
+  // Edits allowed on existing cameras and lights (besides markers and the
+  // non-AV switches). Scale and Opacity exist there only as hidden properties.
+  cameraLight: {
     operations: [
       "rename",
-      "setBlendMode",
       "setLayerEnabled",
-      "setGuideLayer",
       "setTiming",
-      "addEffect",
-      "setEffectParams",
-      "setEffectKeys",
-      "removeEffect",
-      "setEffectEnabled",
-      "setEffectOrder"
+      "setOrder",
+      "setParent",
+      "duplicate",
+      "delete",
+      "offsetKeys",
+      "scaleKeyTiming",
+      "setSeparateDimensions"
     ],
-    propertyOperations: ["setProperty", "setKeyframes", "removeKeyframes", "setKeyEase"],
-    properties: [
-      ["ADBE Transform Group", "ADBE Position"],
-      ["ADBE Transform Group", "ADBE Opacity"]
-    ]
+    propertyOperations: [
+      "setProperty",
+      "setKeyframes",
+      "removeKeyframes",
+      "setKeyEase",
+      "setExpression"
+    ],
+    hiddenProperties: ["ADBE Scale", "ADBE Opacity"]
   },
   // Per-key spatial interpolation modes for setKeyframes keys (D27).
   spatialModes: ["linear", "bezier", "auto", "continuous"],
   // setAutoOrient modes mapped to AE's AutoOrientType enum keys (D27; AE 26.5
   // numbers: NO_AUTO_ORIENT 4212, ALONG_PATH 4213).
-  autoOrient: { off: "NO_AUTO_ORIENT", alongPath: "ALONG_PATH" },
+  // towardCamera needs a 3D layer: on a 2D one AE opens a modal warning.
+  autoOrient: {
+    off: "NO_AUTO_ORIENT",
+    alongPath: "ALONG_PATH",
+    towardCamera: "CAMERA_OR_POINT_OF_INTEREST"
+  },
   // MatchNames verified by Stage 0 source harnesses and the guarded AE 26.5
   // geometry probe (including the native spelling of Outer Roundess).
   shapes: {
@@ -1554,6 +1608,7 @@ export interface BatchMarker {
 }
 export type PropertyPath =
   | (typeof BATCH_CONTRACT.properties)[number]["path"]
+  | (typeof BATCH_CONTRACT.threeDProperties)[number]["path"]
   | (typeof BATCH_CONTRACT.separatedProperties)[number]["path"];
 // The triple is Position on a 3D layer.
 export type PropertyValue = number | Pair | [number, number, number];
@@ -1621,8 +1676,8 @@ export type EffectKey = { frame: number; value: EffectValue } & EaseSpec;
 export type SpatialMode = (typeof BATCH_CONTRACT.spatialModes)[number];
 export interface BatchKeySpatial {
   spatial?: SpatialMode;
-  inTangent?: Pair;
-  outTangent?: Pair;
+  inTangent?: Pair | [number, number, number];
+  outTangent?: Pair | [number, number, number];
 }
 export interface BatchColorKey {
   frame: number;
@@ -2161,6 +2216,7 @@ export interface LayerSwitchesPatch {
   locked?: boolean;
   solo?: boolean;
   collapseTransformation?: boolean;
+  threeD?: boolean;
   adjustmentLayer?: boolean;
   quality?: LayerQuality;
   label?: number;
@@ -2246,6 +2302,10 @@ function vector(value: unknown, dimensions: number, min: number, max: number): b
     Array.from(value).every((item) => number(item, min, max))
   );
 }
+// Spatial tangents: [x, y], or [x, y, z] on 3D layers.
+function tangent(value: unknown, min: number, max: number): boolean {
+  return vector(value, 2, min, max) || vector(value, 3, min, max);
+}
 function text(value: unknown, max: number): value is string {
   return (
     typeof value === "string" && value.length >= 1 && value.length <= max && !/[\x00]/.test(value)
@@ -2267,7 +2327,9 @@ function ref(value: unknown): value is string {
   );
 }
 export type PropertySpec =
-  (typeof BATCH_CONTRACT.properties)[number] | (typeof BATCH_CONTRACT.separatedProperties)[number];
+  | (typeof BATCH_CONTRACT.properties)[number]
+  | (typeof BATCH_CONTRACT.separatedProperties)[number]
+  | (typeof BATCH_CONTRACT.threeDProperties)[number];
 export function propertySpec(path: unknown): PropertySpec | undefined {
   if (!Array.isArray(path) || path.length !== 2) return undefined;
   return (
@@ -2275,6 +2337,9 @@ export function propertySpec(path: unknown): PropertySpec | undefined {
       (spec) => spec.path[0] === path[0] && spec.path[1] === path[1]
     ) ??
     BATCH_CONTRACT.separatedProperties.find(
+      (spec) => spec.path[0] === path[0] && spec.path[1] === path[1]
+    ) ??
+    BATCH_CONTRACT.threeDProperties.find(
       (spec) => spec.path[0] === path[0] && spec.path[1] === path[1]
     )
   );
@@ -2285,31 +2350,44 @@ function valueMatches(value: unknown, spec: PropertySpec): boolean {
     : vector(value, spec.dimensions, spec.min, spec.max) ||
         ("threeDDimensions" in spec && vector(value, spec.threeDDimensions, spec.min, spec.max));
 }
-// Whether an operation may edit a 3D AV layer. path: the matchName path of a
-// property operation, undefined for every other operation.
-export function threeDEditAllowed(op: string, path?: readonly string[]): boolean {
-  const { operations, propertyOperations, properties } = BATCH_CONTRACT.threeDLayers;
+// Whether an operation may edit a camera or light. path: the matchName path of
+// a transform property operation, undefined for every other operation.
+export function cameraLightEditAllowed(op: string, path?: readonly string[]): boolean {
+  const { operations, propertyOperations, hiddenProperties } = BATCH_CONTRACT.cameraLight;
   if ((operations as readonly string[]).includes(op)) return true;
   return (
     path !== undefined &&
     (propertyOperations as readonly string[]).includes(op) &&
-    properties.some((entry) => entry.join("/") === path.join("/"))
+    propertySpec(path) !== undefined &&
+    !(hiddenProperties as readonly string[]).includes(path[1]!)
   );
 }
-// Refusal text when Position values do not have the layer's own length: a
-// 2-element write on a 3D layer would silently reset its Z.
-export function positionLengthProblem(
+// Transform properties AE only offers on 3D layers, cameras and lights.
+export function threeDOnly(path: readonly string[]): boolean {
+  return (
+    path[1] === "ADBE Position_2" ||
+    BATCH_CONTRACT.threeDProperties.some((spec) => spec.path[1] === path[1])
+  );
+}
+// Refusal text when transform values or spatial tangents do not have the
+// layer's own length, or undefined.
+export function valueLengthProblem(
   path: readonly string[],
   values: readonly unknown[],
+  tangents: readonly unknown[],
   threeD: boolean
 ): string | undefined {
   const spec = propertySpec(path);
   if (!spec || !("threeDDimensions" in spec)) return undefined;
   const length = threeD ? spec.threeDDimensions : spec.dimensions;
-  if (values.every((value) => Array.isArray(value) && value.length === length)) return undefined;
-  return threeD
-    ? "The layer is 3D: its position values are [x, y, z] (ae_inspect_layers shows the current ones)."
-    : "The layer is 2D: its position values are [x, y].";
+  const name = path[1]!.replace("ADBE ", "").toLowerCase();
+  if (values.some((value) => !Array.isArray(value) || value.length !== length))
+    return threeD
+      ? `The layer is 3D: its ${name} values are [x, y, z] (ae_inspect_layers shows the current ones).`
+      : `The layer is 2D: its ${name} values are [x, y].`;
+  if (!threeD && tangents.some((tangent) => Array.isArray(tangent) && tangent.length !== 2))
+    return "The layer is 2D: its key tangents are [x, y].";
+  return undefined;
 }
 export function presetFile(value: unknown): value is string {
   if (typeof value !== "string" || value.length === 0 || value.includes("\0")) return false;
@@ -2610,6 +2688,7 @@ function field(value: unknown, kind: string): boolean {
         (!own(value, "collapseTransformation") ||
           typeof value.collapseTransformation === "boolean") &&
         (!own(value, "adjustmentLayer") || typeof value.adjustmentLayer === "boolean") &&
+        (!own(value, "threeD") || typeof value.threeD === "boolean") &&
         (!own(value, "quality") ||
           (typeof value.quality === "string" &&
             own(BATCH_CONTRACT.layerQualities, value.quality))) &&
@@ -2659,8 +2738,8 @@ function field(value: unknown, kind: string): boolean {
                 temporalArray(key.outgoing))) &&
             (!own(key, "spatial") ||
               (BATCH_CONTRACT.spatialModes as readonly string[]).includes(key.spatial as string)) &&
-            (!own(key, "inTangent") || vector(key.inTangent, 2, -100000, 100000)) &&
-            (!own(key, "outTangent") || vector(key.outTangent, 2, -100000, 100000)) &&
+            (!own(key, "inTangent") || tangent(key.inTangent, -100000, 100000)) &&
+            (!own(key, "outTangent") || tangent(key.outTangent, -100000, 100000)) &&
             (i === 0 || key.frame > value[i - 1].frame)
         )
       );
@@ -4506,10 +4585,10 @@ export function batchProblem(
           if (own(key, "inTangent") || own(key, "outTangent")) {
             if (key.spatial !== "bezier")
               return 'Key tangents need spatial: "bezier" (linear zeroes them, auto/continuous derive them).';
-            if (!vector(key.inTangent ?? [0, 0], 2, spec.min, spec.max))
-              return "inTangent must be [x, y] within the property range.";
-            if (!vector(key.outTangent ?? [0, 0], 2, spec.min, spec.max))
-              return "outTangent must be [x, y] within the property range.";
+            if (!tangent(key.inTangent ?? [0, 0], spec.min, spec.max))
+              return "inTangent must be [x, y] (3D layers also [x, y, z]) within the property range.";
+            if (!tangent(key.outTangent ?? [0, 0], spec.min, spec.max))
+              return "outTangent must be [x, y] (3D layers also [x, y, z]) within the property range.";
           }
           return undefined;
         };

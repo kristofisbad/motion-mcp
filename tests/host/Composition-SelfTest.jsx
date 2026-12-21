@@ -531,7 +531,6 @@
       [[{ id: users.Matted.id }], "UNSUPPORTED"],
       [[{ id: users.Matte.id }], "UNSUPPORTED"],
       [[{ id: users.Locked.id }], "LAYER_LOCKED"],
-      [[{ id: users.Depth.id }], "UNSUPPORTED"],
       [[{ id: 2147483646 }], "LAYER_NOT_FOUND"],
       [[{ id: users.Lone.id }, { id: users.Lone.id }], "INVALID_VALUE"]
     ];

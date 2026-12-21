@@ -27,7 +27,7 @@ function unsupported(layer: ExplainedLayer): string[] {
   // setLayerSwitches (shy, locked, label) still works on these layers.
   if (layer.type === "camera" || layer.type === "light")
     notes.push("camera or light layer (switches only)");
-  if (layer.threeD) notes.push("3D layer (no anchor, scale, rotation or layout edits)");
+  if (layer.threeD) notes.push("3D layer (values are [x, y, z])");
   if (layer.locked) notes.push("locked (unlock with setLayerSwitches first)");
   if (layer.expressions.length > 0) notes.push("expressions (read-only)");
   // Catalog effects are editable (Stage 9b); others can only be removed, toggled or moved.

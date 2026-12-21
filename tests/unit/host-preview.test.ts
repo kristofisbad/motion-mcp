@@ -143,7 +143,7 @@ test("ES3 renderPreview checks frames before beginUndoGroup and restores selecti
   assert.equal(runInContext("pComp.selected", vm), true);
 });
 
-test("ES3 renderPreview refuses 3D layers on 2D transform overrides before duplicating", () => {
+test("ES3 renderPreview refuses a two-value position on a 3D layer before duplicating", () => {
   const vm = createContext({});
   runInContext(nativeStub, vm);
   runInContext(hostSource(), vm);
@@ -190,6 +190,6 @@ test("ES3 renderPreview refuses 3D layers on 2D transform overrides before dupli
     ) as string
   ) as HostResult;
   assert.equal(result.status, "error");
-  assert.equal(result.error?.code, "UNSUPPORTED");
+  assert.equal(result.error?.code, "INVALID_VALUE");
   assert.equal(runInContext("undoBegins", vm), 0);
 });

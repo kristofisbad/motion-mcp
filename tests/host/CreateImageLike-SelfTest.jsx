@@ -219,7 +219,9 @@
       createdItems[createdItems.length] = targetSolid.source.id;
       if (
         targetSolid.source.parentFolder &&
-        targetSolid.source.parentFolder !== app.project.rootFolder
+        targetSolid.source.parentFolder !== app.project.rootFolder &&
+        // A solids folder that existed before this run is not ours to remove.
+        ("," + originalIds + ",").indexOf("," + targetSolid.source.parentFolder.id + ",") < 0
       )
         createdFolders[createdFolders.length] = targetSolid.source.parentFolder.id;
       targetSolid.startTime = 5 / 30;
@@ -239,6 +241,15 @@
       posProp.setTemporalEaseAtKey(2, [new KeyframeEase(0, 60)], [new KeyframeEase(0, 33)]);
       threeDSolid = compA.layers.addSolid([0.5, 0.2, 0.2], "ThreeDSolid", 200, 200, 1, 3);
       threeDSolid.threeDLayer = true;
+      threeDSolid
+        .property("ADBE Transform Group")
+        .property("ADBE Position")
+        .setValue([200, 150, -250]);
+      threeDSolid.property("ADBE Transform Group").property("ADBE Rotate Y").setValue(25);
+      threeDSolid
+        .property("ADBE Transform Group")
+        .property("ADBE Orientation")
+        .setValue([5, 10, 15]);
       createdItems[createdItems.length] = threeDSolid.source.id;
 
       compB = app.project.items.addComp("CreateImageLike B " + nonce, 1280, 720, 1, 2, 30);
@@ -305,15 +316,26 @@
     }
     check(selectedIds(compA) === String(sentinelA.id), "selection restored in comp A");
 
-    // 2. Comp-targeted createImage like on 3D layer must refuse UNSUPPORTED
+    // 2. Comp-targeted createImage like on a 3D layer keeps the 3D switch, Z and rotations
     raw = call("inspectComp", { compId: compA.id });
     batch = findFixture("compLike");
     batch.compId = compA.id;
     batch.expectRevision = readString(raw, "revision");
     batch.operations[0].file = tempPng.fsName;
     batch.operations[0].like = { id: threeDSolid.id };
-    refused = call("applyBatch", { batch: batch });
-    check(readString(refused, "code") === "UNSUPPORTED", "3D like refused UNSUPPORTED: " + refused);
+    raw = call("applyBatch", { batch: batch });
+    recordCreated(raw);
+    check(readString(raw, "status") === "ok", "3D like applied: " + raw);
+    imgLayer = app.project.layerByID(readRef(raw, "depthA"));
+    check(
+      !!imgLayer &&
+        imgLayer.threeDLayer === true &&
+        imgLayer.property("ADBE Transform Group").property("ADBE Position").value.join(",") ===
+          "200,150,-250" &&
+        near(imgLayer.property("ADBE Transform Group").property("ADBE Rotate Y").value, 25) &&
+        near(imgLayer.property("ADBE Transform Group").property("ADBE Orientation").value[2], 15),
+      "3D like copied Z and rotations"
+    );
 
     // 3. Project-targeted createImage like: {compId, id} across comp B
     selectOnly(compB, sentinelB);

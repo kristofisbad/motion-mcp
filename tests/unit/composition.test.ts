@@ -204,7 +204,6 @@ for (const [label, operations, code, index] of [
   ["a child without its parent", [precompose([{ id: 501 }])], "UNSUPPORTED", 0],
   ["a parent without its child", [precompose([{ id: 500 }])], "UNSUPPORTED", 0],
   ["a locked layer", [precompose([{ id: 503 }])], "LAYER_LOCKED", 0],
-  ["a 3D layer", [precompose([{ id: 504 }])], "UNSUPPORTED", 0],
   ["a missing layer", [precompose([{ id: 999 }])], "LAYER_NOT_FOUND", 0],
   [
     "a moved layer afterwards",

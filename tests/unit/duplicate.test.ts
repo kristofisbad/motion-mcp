@@ -120,36 +120,49 @@ test("duplication is published by the shared schema and counts against creation 
     100
   );
 });
-for (const [field, value, code] of [
-  ["locked", true, "LAYER_LOCKED"],
-  ["threeD", true, "UNSUPPORTED"],
-  ["type", "camera", "UNSUPPORTED"],
-  ["type", "light", "UNSUPPORTED"]
-] as const)
-  test("semantic/native duplication refuses unsupported source " + field + "=" + value, () => {
+test("semantic/native duplication refuses a locked source", () => {
+  const context = planContext();
+  context.layers[0]!.locked = true;
+  const issue = validatePlan(editPlan(context, [card, copy]), context);
+  assert.equal(issue?.code, "LAYER_LOCKED");
+  assert.equal(issue?.operationIndex, 1);
+  const f = native();
+  f.evaluate("user.locked=true");
+  const result = f.apply([
+    { op: "rename", layer: { id: 431 }, name: "Must not run" },
+    { op: "duplicate", layer: { id: 431 }, ref: "copy", name: "Copy" }
+  ]);
+  assert.equal(result.error?.code, "LAYER_LOCKED");
+  assert.equal(f.evaluate("events.length"), 0);
+});
+for (const type of ["camera", "light"] as const)
+  test("semantic/native duplication copies a " + type + " but refuses its opacity", () => {
     const context = planContext();
-    Object.assign(
-      context.layers[0]!,
-      { [field]: value },
-      field === "type" ? { effects: null, maskItems: null, textAnimators: null } : {}
-    );
-    const issue = validatePlan(editPlan(context, [card, copy]), context);
-    assert.equal(issue?.code, code);
-    assert.equal(issue?.operationIndex, 1);
+    Object.assign(context.layers[0]!, {
+      type,
+      effects: null,
+      maskItems: null,
+      textAnimators: null
+    });
+    assert.equal(validatePlan(editPlan(context, [copy]), context), undefined);
+    const opacity = { op: "setProperty", layer: { id: 431 }, property: "opacity", value: 1 };
+    assert.equal(validatePlan(editPlan(context, [opacity as never]), context)?.code, "UNSUPPORTED");
     const f = native();
     f.evaluate(
-      field === "type"
-        ? "Object.setPrototypeOf(user," +
-            (value === "camera" ? "CameraLayer" : "LightLayer") +
-            ".prototype)"
-        : "user." + (field === "threeD" ? "threeDLayer" : field) + "=" + value
+      `Object.setPrototypeOf(user,${type === "camera" ? "CameraLayer" : "LightLayer"}.prototype)`
     );
-    const result = f.apply([
-      { op: "rename", layer: { id: 431 }, name: "Must not run" },
-      { op: "duplicate", layer: { id: 431 }, ref: "copy", name: "Copy" }
+    const refused = f.apply([
+      {
+        op: "setProperty",
+        layer: { id: 431 },
+        path: ["ADBE Transform Group", "ADBE Opacity"],
+        value: 1
+      }
     ]);
-    assert.equal(result.error?.code, code);
+    assert.equal(refused.error?.code, "UNSUPPORTED");
     assert.equal(f.evaluate("events.length"), 0);
+    const result = f.apply([{ op: "duplicate", layer: { id: 431 }, ref: "copy", name: "Copy" }]);
+    assert.equal(result.status, "ok", result.error?.message);
   });
 for (const feature of ["expressionEnabled", "dimensionsSeparated", "rovingKeys"] as const)
   test("copy preserves inspected " + feature + " but later property edits still refuse", () => {

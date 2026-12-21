@@ -2045,6 +2045,16 @@ export function threeDContext(): PlanContext {
   for (const property of layer.properties)
     if (["ADBE Position", "ADBE Anchor Point", "ADBE Scale"].includes(property.path[1]!))
       property.value = [100, 100, 100];
+  for (const [name, value] of [
+    ["ADBE Rotate X", 0],
+    ["ADBE Rotate Y", 0],
+    ["ADBE Orientation", [0, 0, 0]]
+  ] as const)
+    layer.properties.push({
+      ...structuredClone(layer.properties[3]!),
+      path: ["ADBE Transform Group", name],
+      value: typeof value === "number" ? value : [...value]
+    });
   return context;
 }
 export function threeDPlans(context: PlanContext): Record<string, EditPlan> {
@@ -2073,6 +2083,47 @@ export function threeDPlans(context: PlanContext): Record<string, EditPlan> {
       },
       { op: "removeKeyframes", layer, property: "position", frames: [30] },
       { op: "setKeyEase", layer, property: "position", frames: [20], ease: "ease" }
+    ]),
+    threeDTransform: editPlan(context, [
+      { op: "setProperty", layer, property: "anchorPoint", value: [10, 20, 30] },
+      { op: "setProperty", layer, property: "scale", value: [50, 60, 70] },
+      { op: "setProperty", layer, property: "rotation", value: 15 },
+      { op: "setProperty", layer, property: "rotationX", value: -20 },
+      { op: "setProperty", layer, property: "orientation", value: [10, 20, 30] },
+      {
+        op: "setKeyframes",
+        layer,
+        property: "position",
+        replace: true,
+        keys: [
+          {
+            frame: 0,
+            value: [0, 0, 0],
+            ease: "ease",
+            spatial: "bezier",
+            outTangent: [50, 0, -40]
+          },
+          { frame: 30, value: [400, 0, 300], ease: "ease", spatial: "linear" }
+        ]
+      }
     ])
   };
+}
+// A 2D layer switched to 3D and flipped in one plan.
+export function threeDFlipPlan(context: PlanContext): EditPlan {
+  const layer = { id: 431 };
+  return editPlan(context, [
+    { op: "setLayerSwitches", layer, switches: { threeD: true } },
+    {
+      op: "setKeyframes",
+      layer,
+      property: "rotationY",
+      keys: [
+        { frame: 0, value: 0, ease: "ease" },
+        { frame: 30, value: 180, ease: "ease" }
+      ]
+    },
+    { op: "setProperty", layer, property: "anchorPoint", value: [0, 0, 5] },
+    { op: "setAutoOrient", layer, mode: "towardCamera" }
+  ]);
 }

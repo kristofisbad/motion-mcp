@@ -1,5 +1,6 @@
-// Trusted Node-compiled 3D-layer DATA through the built host: the edits that
-// need no 2D geometry, [x, y, z] Position (static and keyed) and the refusals.
+// Trusted Node-compiled 3D-layer DATA through the built host: [x, y, z] values,
+// the 3D switch and rotations, geometry through a camera, cameras and lights,
+// and the refusals.
 (function () {
   var runner = $.global.AE_SELFTEST,
     fixtures = /* @THREE_D_PLANS@ */ [],
@@ -18,6 +19,7 @@
     main,
     plain,
     camera,
+    light,
     fd,
     i;
   function require(ok, label) {
@@ -166,7 +168,7 @@
       runner.unattended &&
       app.project &&
       /^2[67]\./.test(app.version), "Guarded existing AE 2026 or 2027 required");
-    require(fixtures.length === 2, "Generate the two trusted 3D layer fixtures first");
+    require(fixtures.length === 4, "Generate the four trusted 3D layer fixtures first");
     originalIds = ids();
     originalQueue = app.project.renderQueue.numItems;
     $.evalFile(new File(root + "/dist/ae-panel/jsx/host.jsx"));
@@ -274,32 +276,352 @@
       path: ["ADBE Transform Group", "ADBE Position"],
       value: [1, 2, 3]
     });
-    refused("3D rotation", "UNSUPPORTED", {
+    refused("Y rotation on a 2D layer", "UNSUPPORTED", {
       op: "setProperty",
-      layer: { id: main.id },
-      path: ["ADBE Transform Group", "ADBE Rotate Z"],
+      layer: { id: plain.id },
+      path: ["ADBE Transform Group", "ADBE Rotate Y"],
       value: 10
     });
-    refused("3D separate dimensions", "UNSUPPORTED", {
-      op: "setSeparateDimensions",
-      layer: { id: main.id },
-      separate: true
+    // AE answers this one with a modal; the host must refuse it first.
+    refused("towardCamera on a 2D layer", "UNSUPPORTED", {
+      op: "setAutoOrient",
+      layer: { id: plain.id },
+      mode: "towardCamera"
     });
-    refused("a user preset on a 3D layer", "UNSUPPORTED", {
-      op: "applyPreset",
-      layer: { id: main.id },
-      file: Folder.appPackage.fsName + "\\Presets\\Synthetics\\CD Back.ffx",
-      keep: null,
-      expressions: false,
-      effectRef: null,
-      name: null,
-      params: []
-    });
-    refused("camera rename", "UNSUPPORTED", {
-      op: "rename",
+    refused("camera opacity", "UNSUPPORTED", {
+      op: "setProperty",
       layer: { id: camera.id },
-      name: "No"
+      path: ["ADBE Transform Group", "ADBE Opacity"],
+      value: 10
     });
+    refused("camera 3D switch", "UNSUPPORTED", {
+      op: "setLayerSwitches",
+      layer: { id: camera.id },
+      switches: { threeD: true }
+    });
+
+    // 5. Every transform value on a 3D layer, with [x, y, z] key tangents.
+    write(function () {
+      while (pos.numKeys > 0) pos.removeKey(1);
+    });
+    raw = apply("threeDTransform", main);
+    check(ok(raw), "threeDTransform applied: " + errPart(raw));
+    check(
+      vecNear(transform(main, "ADBE Anchor Point").value, [10, 20, 30]) &&
+        vecNear(transform(main, "ADBE Scale").value, [50, 60, 70]) &&
+        near(transform(main, "ADBE Rotate Z").value, 15) &&
+        near(transform(main, "ADBE Rotate X").value, -20) &&
+        vecNear(transform(main, "ADBE Orientation").value, [10, 20, 30]),
+      "3D anchor, scale, rotations and orientation readback"
+    );
+    check(
+      pos.numKeys === 2 && vecNear(pos.keyOutSpatialTangent(1), [50, 0, -40]),
+      "[x, y, z] key tangent readback"
+    );
+
+    // 6. One plan switches a 2D layer to 3D, flips it and faces the camera.
+    raw = apply("threeDFlip", plain);
+    check(ok(raw), "threeDFlip applied: " + errPart(raw));
+    check(
+      plain.threeDLayer === true &&
+        transform(plain, "ADBE Rotate Y").numKeys === 2 &&
+        near(transform(plain, "ADBE Rotate Y").keyValue(2), 180) &&
+        vecNear(transform(plain, "ADBE Anchor Point").value, [0, 0, 5]) &&
+        plain.autoOrient === AutoOrientType.CAMERA_OR_POINT_OF_INTEREST,
+      "switch, flip keys, anchor Z and camera orientation readback"
+    );
+    raw = handwritten([
+      { op: "setLayerSwitches", layer: { id: plain.id }, switches: { threeD: false } }
+    ]);
+    check(ok(raw) && plain.threeDLayer === false, "3D switched off: " + errPart(raw));
+
+    // 7. Geometry through the camera.
+    var tilted, title, box, center, moved, time, k;
+    function corners(layer, atTime) {
+      var rect = layer.sourceRectAtTime(atTime, false),
+        list = [
+          [rect.left, rect.top],
+          [rect.left + rect.width, rect.top],
+          [rect.left + rect.width, rect.top + rect.height],
+          [rect.left, rect.top + rect.height]
+        ],
+        was = comp.time,
+        out = [],
+        q;
+      comp.time = atTime;
+      for (q = 0; q < 4; q += 1) out[q] = layer.sourcePointToComp(list[q]);
+      comp.time = was;
+      return out;
+    }
+    function bounds(layer, atTime) {
+      var points = corners(layer, atTime),
+        out = [points[0][0], points[0][1], points[0][0], points[0][1]],
+        q;
+      for (q = 1; q < 4; q += 1) {
+        out[0] = Math.min(out[0], points[q][0]);
+        out[1] = Math.min(out[1], points[q][1]);
+        out[2] = Math.max(out[2], points[q][0]);
+        out[3] = Math.max(out[3], points[q][1]);
+      }
+      return out;
+    }
+    function drift(a, b) {
+      var worst = 0,
+        q;
+      for (q = 0; q < 4; q += 1)
+        worst = Math.max(worst, Math.abs(a[q][0] - b[q][0]), Math.abs(a[q][1] - b[q][1]));
+      return worst;
+    }
+    write(function () {
+      var group, rectangle;
+      transform(camera, "ADBE Position").setValue([1300, 200, -2000]);
+      tilted = comp.layers.addShape();
+      tilted.comment = owner;
+      group = tilted.property("ADBE Root Vectors Group").addProperty("ADBE Vector Group");
+      rectangle = group.property("ADBE Vectors Group").addProperty("ADBE Vector Shape - Rect");
+      rectangle.property("ADBE Vector Rect Size").setValue([300, 160]);
+      rectangle.property("ADBE Vector Rect Position").setValue([90, 40]);
+      group.property("ADBE Vectors Group").addProperty("ADBE Vector Graphic - Fill");
+      tilted.threeDLayer = true;
+      transform(tilted, "ADBE Position").setValueAtTime(0, [700, 400, 500]);
+      transform(tilted, "ADBE Position").setValueAtTime(20 * fd, [900, 500, 100]);
+      transform(tilted, "ADBE Scale").setValue([120, 80, 100]);
+      transform(tilted, "ADBE Rotate X").setValue(15);
+      transform(tilted, "ADBE Rotate Y").setValue(35);
+      transform(tilted, "ADBE Rotate Z").setValue(10);
+      transform(tilted, "ADBE Orientation").setValue([20, 340, 30]);
+    });
+    time = 10 * fd;
+    k = comp.time;
+    before = corners(tilted, time);
+    moved = tilted.sourceRectAtTime(time, false);
+    check(near(moved.width, 300) && near(moved.height, 160), "the tilted shape has a real box");
+    raw = handwritten([{ op: "centerAnchor", layer: { id: tilted.id }, frame: 10 }]);
+    check(ok(raw), "3D centerAnchor applied: " + errPart(raw));
+    moved = drift(before, corners(tilted, time));
+    check(moved < 0.01, "3D centerAnchor keeps the layer in place, drift " + moved);
+    check(
+      vecNear(transform(tilted, "ADBE Anchor Point").value, [90, 40, 0]),
+      "3D anchor is the content centre"
+    );
+    raw = handwritten([
+      {
+        op: "align",
+        layers: [{ id: tilted.id }],
+        to: "comp",
+        x: "right",
+        y: "center",
+        frame: 10
+      }
+    ]);
+    check(ok(raw), "3D align applied: " + errPart(raw));
+    box = bounds(tilted, time);
+    center = (box[1] + box[3]) / 2;
+    check(
+      Math.abs(box[2] - 1920) < 0.05 && Math.abs(center - 540) < 0.05,
+      "projected right edge and centre aligned, got " + box.join(",")
+    );
+    check(
+      near(
+        transform(tilted, "ADBE Position").keyValue(1)[2] -
+          transform(tilted, "ADBE Position").keyValue(2)[2],
+        400
+      ),
+      "align keeps the Z animation"
+    );
+    check(near(comp.time, k), "comp time restored");
+    // 8. fitFont on a rotated 3D text layer keeps its on-screen centre.
+    write(function () {
+      title = comp.layers.addText("Depth title");
+      title.comment = owner;
+      title.threeDLayer = true;
+      transform(title, "ADBE Position").setValue([800, 600, 300]);
+      transform(title, "ADBE Rotate Y").setValue(30);
+      transform(title, "ADBE Rotate X").setValue(-10);
+    });
+    function middle(layer) {
+      var rect = layer.sourceRectAtTime(0, false),
+        was = comp.time,
+        point;
+      comp.time = 0;
+      point = layer.sourcePointToComp([rect.left + rect.width / 2, rect.top + rect.height / 2]);
+      comp.time = was;
+      return point;
+    }
+    before = middle(title);
+    raw = handwritten([
+      {
+        op: "fitFont",
+        layers: [{ id: title.id }],
+        font: "Arial-BoldMT",
+        keep: "size",
+        respace: false,
+        frame: 0
+      }
+    ]);
+    check(ok(raw), "3D fitFont applied: " + errPart(raw));
+    moved = middle(title);
+    check(
+      Math.abs(moved[0] - before[0]) < 0.05 && Math.abs(moved[1] - before[1]) < 0.05,
+      "3D fitFont keeps the centre, " + before.join(",") + " -> " + moved.join(",")
+    );
+
+    // 9. Separated Z, its expression, and copies between 3D layers.
+    raw = handwritten([{ op: "setSeparateDimensions", layer: { id: title.id }, separate: true }]);
+    check(ok(raw), "3D separation applied: " + errPart(raw));
+    raw = handwritten([
+      {
+        op: "setKeyframes",
+        layer: { id: title.id },
+        path: ["ADBE Transform Group", "ADBE Position_2"],
+        keys: [
+          { frame: 0, value: 300, interpolation: "linear" },
+          { frame: 20, value: -200, interpolation: "linear" }
+        ],
+        replace: false
+      },
+      {
+        op: "setExpression",
+        layer: { id: title.id },
+        effect: null,
+        property: ["ADBE Transform Group", "ADBE Position_0"],
+        expression: "value + 5"
+      }
+    ]);
+    check(ok(raw), "separated Z keys and X expression applied: " + errPart(raw));
+    check(
+      transform(title, "ADBE Position_2").numKeys === 2 &&
+        near(transform(title, "ADBE Position_2").keyValue(2), -200) &&
+        near(
+          transform(title, "ADBE Position_0").valueAtTime(0, false),
+          transform(title, "ADBE Position_0").valueAtTime(0, true) + 5
+        ),
+      "separated Z keys and X expression readback"
+    );
+    raw = handwritten([
+      {
+        op: "copyAnimation",
+        from: { id: tilted.id },
+        to: [{ id: main.id }],
+        properties: ["ADBE Transform Group"],
+        timing: false,
+        expressions: false
+      }
+    ]);
+    check(ok(raw), "3D transform copy applied: " + errPart(raw));
+    check(
+      near(transform(main, "ADBE Rotate Y").value, 35) &&
+        vecNear(transform(main, "ADBE Orientation").value, [20, 340, 30]) &&
+        near(
+          transform(main, "ADBE Position").keyValue(2)[2],
+          transform(tilted, "ADBE Position").keyValue(2)[2]
+        ),
+      "copied 3D rotations and Z readback"
+    );
+    before = revision(comp);
+    refused("transform copy from 3D to 2D", "UNSUPPORTED", {
+      op: "copyAnimation",
+      from: { id: tilted.id },
+      to: [{ id: plain.id }],
+      properties: ["ADBE Transform Group/ADBE Position"],
+      timing: false,
+      expressions: false
+    });
+
+    // 10. Existing cameras and lights.
+    write(function () {
+      light = comp.layers.addLight("3D fixture light", [960, 540]);
+      light.comment = owner;
+      light.lightType = LightType.POINT;
+    });
+    raw = handwritten([
+      { op: "rename", layer: { id: camera.id }, name: "Main camera" },
+      {
+        op: "setKeyframes",
+        layer: { id: camera.id },
+        path: ["ADBE Transform Group", "ADBE Position"],
+        keys: [
+          { frame: 0, value: [960, 540, -2000], interpolation: "linear" },
+          { frame: 30, value: [1200, 540, -1200], interpolation: "linear" }
+        ],
+        replace: false
+      },
+      {
+        op: "setProperty",
+        layer: { id: camera.id },
+        path: ["ADBE Transform Group", "ADBE Anchor Point"],
+        value: [960, 500, 20]
+      },
+      {
+        op: "setProperty",
+        layer: { id: camera.id },
+        path: ["ADBE Transform Group", "ADBE Rotate Y"],
+        value: 4
+      },
+      {
+        op: "setProperty",
+        layer: { id: light.id },
+        path: ["ADBE Transform Group", "ADBE Position"],
+        value: [100, 200, -300]
+      },
+      { op: "setParent", layer: { id: light.id }, parent: { id: camera.id }, keep: "world" },
+      { op: "duplicate", layer: { id: camera.id }, ref: "spare", name: "Spare camera" },
+      { op: "setLayerEnabled", layer: { ref: "spare" }, enabled: false },
+      { op: "setOrder", layer: { id: light.id }, index: 1 }
+    ]);
+    check(ok(raw), "camera and light edits applied: " + errPart(raw));
+    check(
+      camera.name === "Main camera" &&
+        transform(camera, "ADBE Position").numKeys === 2 &&
+        near(transform(camera, "ADBE Position").keyValue(2)[2], -1200) &&
+        vecNear(transform(camera, "ADBE Anchor Point").value, [960, 500, 20]) &&
+        near(transform(camera, "ADBE Rotate Y").value, 4),
+      "camera readback"
+    );
+    check(
+      light.parent !== null &&
+        light.parent.id === camera.id &&
+        light.index === 1 &&
+        comp.layer("Spare camera") instanceof CameraLayer &&
+        comp.layer("Spare camera").enabled === false,
+      "light parent and order, duplicated camera readback"
+    );
+    write(function () {
+      light.parent = null;
+      light.lightType = LightType.AMBIENT;
+    });
+    before = revision(comp);
+    refused("position of an ambient light", "UNSUPPORTED", {
+      op: "setProperty",
+      layer: { id: light.id },
+      path: ["ADBE Transform Group", "ADBE Position"],
+      value: [1, 2, 3]
+    });
+    raw = handwritten([
+      { op: "duplicate", layer: { id: plain.id }, ref: "holder", name: "Holder" },
+      { op: "setLayerSwitches", layer: { ref: "holder" }, switches: { threeD: true } },
+      { op: "setParent", layer: { id: title.id }, parent: { ref: "holder" }, keep: "world" },
+      { op: "setParent", layer: { id: title.id }, parent: null, keep: "world" },
+      { op: "delete", layer: { ref: "holder" } }
+    ]);
+    check(ok(raw), "a new copy switched to 3D, parented and removed: " + errPart(raw));
+    raw = handwritten([
+      { op: "precompose", layers: [{ id: title.id }], ref: "group", name: "Depth group" }
+    ]);
+    check(ok(raw), "3D precompose applied: " + errPart(raw));
+    write(function () {
+      var source = comp.layer("Depth group").source;
+      check(source.layer(1).threeDLayer === true, "the precomposed layer stays 3D");
+      source.comment = owner;
+      scratch[scratch.length] = source;
+    });
+    raw = call("inspectLayers", { compId: comp.id, layerIds: [camera.id, tilted.id] });
+    check(
+      ok(raw) &&
+        raw.split('"ADBE Orientation"').length === 3 &&
+        raw.split('"ADBE Rotate X"').length === 3,
+      "inspection reports the 3D properties: " + raw.substr(0, 200)
+    );
   } catch (error) {
     failed += 1;
     lines[lines.length] = errorText(error) + (error.line ? " line " + error.line : "");

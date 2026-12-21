@@ -13,6 +13,7 @@ import {
   timingPlans,
   retimePlans,
   threeDContext,
+  threeDFlipPlan,
   threeDPlans,
   transformControlPlans,
   vectorStylePlans,
@@ -321,6 +322,11 @@ const threeDBatches = Object.entries(threeDPlans(threeDFixture)).map(([name, pla
   name,
   batch: compilePlan(plan, threeDFixture).batch
 }));
+const flipFixture = planContext();
+threeDBatches.push({
+  name: "threeDFlip",
+  batch: compilePlan(threeDFlipPlan(flipFixture), flipFixture).batch
+});
 const threeDSource = readFileSync("tests/host/ThreeDLayers-SelfTest.jsx", "utf8"),
   threeDMarker = "/* @THREE_D_PLANS@ */ []";
 if (threeDSource.split(threeDMarker).length !== 2)

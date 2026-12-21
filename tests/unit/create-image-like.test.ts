@@ -8,13 +8,8 @@ import {
   type EditPlan,
   type HostBatch
 } from "@motion-mcp/contracts";
-import {
-  applyPlan,
-  capturePlanContext,
-  captureProjectContext,
-  validatePlan
-} from "@motion-mcp/core";
-import { FakeAe } from "../fake-ae/fake-ae";
+import { applyPlan, capturePlanContext, captureProjectContext } from "@motion-mcp/core";
+import { FakeAe, setFakeThreeD } from "../fake-ae/fake-ae";
 import { hostSource } from "../fixtures/host-source";
 import { nativeStub } from "../fixtures/native-stub";
 
@@ -394,7 +389,7 @@ test("createImage like scales to cover footage like's source and reports scale a
   );
 });
 
-test("createImage like refuses 3D layers in validator and fake host", async () => {
+test("createImage like keeps the 3D switch and Z of a 3D layer", async () => {
   const ae = new FakeAe();
   const compId = ae.activeCompId!;
   const comp = ae.comps.get(compId)!;
@@ -416,15 +411,28 @@ test("createImage like refuses 3D layers in validator and fake host", async () =
   );
   assert.equal(created.status, "ok");
   const layerId = (created.data as { createdRefs: Record<string, number> }).createdRefs.s3d!;
-  comp.layers.find((l) => l.id === layerId)!.threeD = true;
+  const source = comp.layers.find((l) => l.id === layerId)!;
+  setFakeThreeD(source, true);
+  source.properties.find((p) => p.path[1] === "ADBE Position")!.value = [400, 300, -250] as never;
+  source.properties.find((p) => p.path[1] === "ADBE Rotate Y")!.value = 30;
   const ctx = await capturePlanContext(ae, compId);
-  const err = validatePlan(
+  const placed = await applyPlan(
+    ae,
     makeCompPlan(compId, ctx.revision, [
-      { op: "createImage", ref: "depth", file: IMG, like: { id: layerId } }
+      { op: "createImage", ref: "depth", file: IMG, like: { id: layerId }, position: [10, 20] },
+      { op: "setProperty", layer: { ref: "depth" }, property: "rotationX", value: 12 }
     ]),
-    ctx
+    ctx,
+    { requestId: "req-3d-like" }
   );
-  assert.equal(err?.code, "UNSUPPORTED");
+  assert.equal(placed.status, "ok", placed.error?.message);
+  const copyId = (placed.data as { createdRefs: Record<string, number> }).createdRefs.depth!;
+  const copied = comp.layers.find((l) => l.id === copyId)!;
+  const value = (name: string) => copied.properties.find((p) => p.path[1] === name)!.value;
+  assert.equal(copied.threeD, true);
+  assert.deepEqual(value("ADBE Position"), [10, 20, -250]);
+  assert.equal(value("ADBE Rotate Y"), 30);
+  assert.equal(value("ADBE Rotate X"), 12);
 });
 
 test("project-targeted createImage with like: {compId, id} places images across multiple comps in one undo group", async () => {

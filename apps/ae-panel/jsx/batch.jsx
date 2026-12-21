@@ -174,6 +174,10 @@ function writeSpec(path) {
     spec = contract.batch.separatedProperties[i];
     if (path[0] === spec.path[0] && path[1] === spec.path[1]) return spec;
   }
+  for (i = 0; i < contract.batch.threeDProperties.length; i += 1) {
+    spec = contract.batch.threeDProperties[i];
+    if (path[0] === spec.path[0] && path[1] === spec.path[1]) return spec;
+  }
   return null;
 }
 function writeValueMatches(value, spec) {
@@ -184,23 +188,46 @@ function writeValueMatches(value, spec) {
       vectorMatches(value, spec.threeDDimensions, spec.min, spec.max))
   );
 }
-// Whether an operation may edit a 3D AV layer (contract.batch.threeDLayers).
-// addEffect with an Output Cycle compiles to applyPreset with a keep list; a
-// plan's own applyPreset on a 3D layer (keep null) can carry transform keys.
-function threeDEditAllowed(op) {
-  var rules = contract.batch.threeDLayers,
-    i;
+function cameraOrLight(layer) {
+  return layer instanceof CameraLayer || layer instanceof LightLayer;
+}
+// 3D transforms: values are [x, y, z] and the X/Y rotations exist.
+function spatialLayer(layer) {
+  return !!layer.threeDLayer || cameraOrLight(layer);
+}
+// Whether an operation may edit a camera or light (contract.batch.cameraLight).
+function cameraLightEditAllowed(op) {
+  var rules = contract.batch.cameraLight,
+    path = op.path;
   if (listed(rules.operations, op.op)) return true;
-  if (op.op === "applyPreset") return op.keep !== null;
-  if (!listed(rules.propertyOperations, op.op)) return false;
-  for (i = 0; i < rules.properties.length; i += 1)
-    if (rules.properties[i].join("/") === op.path.join("/")) return true;
+  if (op.op === "setExpression") {
+    if (op.effect !== null) return false;
+    path = op.property;
+  }
+  return (
+    listed(rules.propertyOperations, op.op) &&
+    writeSpec(path) !== null &&
+    !listed(rules.hiddenProperties, path[1])
+  );
+}
+// Transform properties AE only offers on 3D layers, cameras and lights.
+function threeDOnly(path) {
+  var i;
+  if (path[1] === "ADBE Position_2") return true;
+  for (i = 0; i < contract.batch.threeDProperties.length; i += 1)
+    if (contract.batch.threeDProperties[i].path[1] === path[1]) return true;
   return false;
 }
-// A 2-element Position write on a 3D layer would silently reset its Z.
-function checkPositionLength(op, layer) {
+function requireThreeDPath(path, threeD) {
+  if (!threeD && threeDOnly(path))
+    fail(
+      "UNSUPPORTED",
+      "This property needs a 3D layer; switch threeD on with setLayerSwitches first."
+    );
+}
+// A 2-element write on a 3D layer would silently reset its Z.
+function checkValueLength(op, threeD) {
   var spec = writeSpec(op.path),
-    threeD = !!(layer && layer.threeDLayer),
     size,
     i;
   if (!own(spec, "threeDDimensions")) return;
@@ -209,13 +236,22 @@ function checkPositionLength(op, layer) {
     if (op.value.length === size) return;
   } else if (op.op === "setKeyframes") {
     for (i = 0; i < op.keys.length && op.keys[i].value.length === size; i += 1);
-    if (i === op.keys.length) return;
+    if (i === op.keys.length) {
+      if (threeD) return;
+      for (i = 0; i < op.keys.length; i += 1)
+        if (
+          (own(op.keys[i], "inTangent") && op.keys[i].inTangent.length !== 2) ||
+          (own(op.keys[i], "outTangent") && op.keys[i].outTangent.length !== 2)
+        )
+          fail("INVALID_VALUE", "The layer is 2D: its key tangents are [x, y].");
+      return;
+    }
   } else return;
   fail(
     "INVALID_VALUE",
     threeD
-      ? "The layer is 3D: its position values are [x, y, z]."
-      : "The layer is 2D: its position values are [x, y]."
+      ? "The layer is 3D: these values are [x, y, z]."
+      : "The layer is 2D: these values are [x, y]."
   );
 }
 // Stage 9b effect values: number, checkbox boolean, "#RRGGBB", 2D/3D point,
@@ -1620,6 +1656,7 @@ function validLayerSwitches(value) {
   if (own(value, "collapseTransformation") && typeof value.collapseTransformation !== "boolean")
     return false;
   if (own(value, "adjustmentLayer") && typeof value.adjustmentLayer !== "boolean") return false;
+  if (own(value, "threeD") && typeof value.threeD !== "boolean") return false;
   if (
     own(value, "quality") &&
     (typeof value.quality !== "string" || !own(contract.batch.layerQualities, value.quality))
@@ -2157,6 +2194,9 @@ function validBatchEaseFields(ease) {
   );
 }
 // D27: spatial mode validity for a key, checked against the property spec.
+function tangentMatches(value, spec) {
+  return vectorMatches(value, 2, spec.min, spec.max) || vectorMatches(value, 3, spec.min, spec.max);
+}
 function spatialProblem(key, spec) {
   if (!own(key, "spatial") && !own(key, "inTangent") && !own(key, "outTangent")) return "";
   if (!spec.spatial) return "Spatial key fields need a spatial property (position or anchorPoint).";
@@ -2165,10 +2205,10 @@ function spatialProblem(key, spec) {
   if (own(key, "inTangent") || own(key, "outTangent")) {
     if (key.spatial !== "bezier")
       return 'Key tangents need spatial: "bezier" (linear zeroes them, auto/continuous derive them).';
-    if (own(key, "inTangent") && !vectorMatches(key.inTangent, 2, spec.min, spec.max))
-      return "inTangent must be [x, y] within the property range.";
-    if (own(key, "outTangent") && !vectorMatches(key.outTangent, 2, spec.min, spec.max))
-      return "outTangent must be [x, y] within the property range.";
+    if (own(key, "inTangent") && !tangentMatches(key.inTangent, spec))
+      return "inTangent must be [x, y] (3D layers also [x, y, z]) within the property range.";
+    if (own(key, "outTangent") && !tangentMatches(key.outTangent, spec))
+      return "outTangent must be [x, y] (3D layers also [x, y, z]) within the property range.";
   }
   return "";
 }
@@ -3305,8 +3345,7 @@ function installedFont(name) {
     }
   fail("FONT_MISSING", "The requested PostScript font is not installed.");
 }
-// anyKind: true accepts every layer, "threeD" accepts 3D AV layers but not
-// cameras and lights, anything falsy accepts 2D layers only.
+// anyKind: true also accepts cameras and lights.
 function targetLayer(comp, target, anyKind, ignoreLock) {
   var layer;
   if (typeof project().layerByID !== "function")
@@ -3315,13 +3354,8 @@ function targetLayer(comp, target, anyKind, ignoreLock) {
   if (!layer || !layer.containingComp || layer.containingComp.id !== comp.id)
     fail("LAYER_NOT_FOUND", "A target layer is missing from the requested comp.");
   if (!ignoreLock && layer.locked) fail("LAYER_LOCKED", "The target layer is locked.");
-  if (
-    anyKind !== true &&
-    ((layer.threeDLayer && anyKind !== "threeD") ||
-      layer instanceof CameraLayer ||
-      layer instanceof LightLayer)
-  )
-    fail("UNSUPPORTED", "Writes support 2D layers only.");
+  if (anyKind !== true && cameraOrLight(layer))
+    fail("UNSUPPORTED", "Cameras and lights do not support this operation.");
   return layer;
 }
 // Markers. The ownership parameter is the only thing that identifies the
@@ -3480,7 +3514,11 @@ function targetProperty(layer, path, animated, expressionCleared) {
   // D27: the separated X/Y children are writable only while Position is
   // separated; check before resolving, because the children do not exist as
   // native properties while joined.
-  if (path[1] === "ADBE Position_0" || path[1] === "ADBE Position_1") {
+  if (
+    path[1] === "ADBE Position_0" ||
+    path[1] === "ADBE Position_1" ||
+    path[1] === "ADBE Position_2"
+  ) {
     leader = layer.property(path[0]);
     if (leader) leader = leader.property("ADBE Position");
     if (!leader || !leader.isSeparationLeader || !leader.dimensionsSeparated)
@@ -3492,11 +3530,14 @@ function targetProperty(layer, path, animated, expressionCleared) {
   for (i = 0; i < path.length && property; i += 1) property = property.property(path[i]);
   if (!property) fail("PROPERTY_NOT_FOUND", "The target property does not exist.");
   if (property.isSeparationLeader && property.dimensionsSeparated)
-    fail("UNSUPPORTED", "Separated Position is unsupported; use positionX/positionY.");
+    fail("UNSUPPORTED", "Separated Position is unsupported; use positionX/positionY/positionZ.");
   if (property.expressionEnabled && expressionCleared !== true)
     fail("UNSUPPORTED", "Expression-driven properties are not writable.");
   if (typeof property.setValue !== "function")
     fail("PROPERTY_NOT_FOUND", "The target property is not writable.");
+  // For example the Position of an ambient light.
+  if (cameraOrLight(layer) && property.canSetExpression === false)
+    fail("UNSUPPORTED", "After Effects hides this property on this camera or light.");
   if (animated && !property.canVaryOverTime)
     fail("PROPERTY_NOT_ANIMATABLE", "The target property cannot be animated.");
   value = propertyValue(property.value, spec.dimensions);
@@ -4702,8 +4743,7 @@ function resolveCopySource(from, defaultComp, targetsMap, originsMap, deletedMap
   layer = project().layerByID(from.id);
   if (!layer || !layer.containingComp || layer.containingComp.id !== srcComp.id)
     fail("LAYER_NOT_FOUND", "Source layer is missing from comp " + srcComp.id + ".");
-  if (layer.threeDLayer || layer instanceof CameraLayer || layer instanceof LightLayer)
-    fail("UNSUPPORTED", "Copy operations support 2D layers only.");
+  if (cameraOrLight(layer)) fail("UNSUPPORTED", "Copy operations refuse cameras and lights.");
   return { comp: srcComp, layer: layer, refIdentity: null, fromOrigin: false };
 }
 function resolveCopyTargets(
@@ -4817,12 +4857,8 @@ function resolveCopyTargets(
         candLocked = !!lockedMap["$id:" + candidate.id];
       if (candLocked)
         fail("LAYER_LOCKED", 'Matched target layer "' + candidate.name + '" is locked.');
-      if (
-        candidate.threeDLayer ||
-        candidate instanceof CameraLayer ||
-        candidate instanceof LightLayer
-      )
-        fail("UNSUPPORTED", "Writes support 2D layers only.");
+      if (cameraOrLight(candidate))
+        fail("UNSUPPORTED", "Copy operations refuse cameras and lights.");
       if (defaultComp && dstComp.id === defaultComp.id)
         targetsMap["$id:" + candidate.id] = candidate;
       resolved[resolved.length] = { comp: dstComp, layer: candidate, refIdentity: null };
@@ -4931,7 +4967,19 @@ function stubShapePropertyNames(matchName) {
   return [];
 }
 function collectCopyPairs(srcLayer, dstLayer, pathString, out) {
-  var srcTf, dstTf, srcPos, dstPos, srcSep, dstSep, tfNames, i, sNode, dNode;
+  var srcTf, dstTf, srcPos, dstPos, srcSep, dstSep, tfNames, i, sNode, dNode, threeDSpec, parts;
+  parts = pathString.split("/");
+  threeDSpec = writeSpec(parts);
+  if (!!srcLayer.threeDLayer !== !!dstLayer.threeDLayer) {
+    if (
+      pathString === "ADBE Transform Group" ||
+      (threeDSpec && (own(threeDSpec, "threeDDimensions") || threeDOnly(parts)))
+    )
+      fail(
+        "UNSUPPORTED",
+        "Copying these transforms between a 2D and a 3D layer would lose or reset Z."
+      );
+  } else if (threeDSpec) requireThreeDPath(parts, !!srcLayer.threeDLayer);
   if (pathString === "ADBE Transform Group") {
     srcTf = srcLayer.property("ADBE Transform Group");
     dstTf = dstLayer.property("ADBE Transform Group");
@@ -4959,6 +5007,10 @@ function collectCopyPairs(srcLayer, dstLayer, pathString, out) {
         "ADBE Rotate Z",
         "ADBE Opacity"
       ];
+    if (srcLayer.threeDLayer) {
+      tfNames = tfNames.concat(["ADBE Rotate X", "ADBE Rotate Y", "ADBE Orientation"]);
+      if (srcSep) tfNames[tfNames.length] = "ADBE Position_2";
+    }
     for (i = 0; i < tfNames.length; i += 1) {
       sNode = srcTf.property(tfNames[i]);
       dNode = dstTf.property(tfNames[i]);
@@ -5289,8 +5341,12 @@ var PLACEMENT_PATHS = [
   "ADBE Transform Group/ADBE Position",
   "ADBE Transform Group/ADBE Position_0",
   "ADBE Transform Group/ADBE Position_1",
+  "ADBE Transform Group/ADBE Position_2",
   "ADBE Transform Group/ADBE Scale",
-  "ADBE Transform Group/ADBE Rotate Z"
+  "ADBE Transform Group/ADBE Rotate Z",
+  "ADBE Transform Group/ADBE Rotate X",
+  "ADBE Transform Group/ADBE Rotate Y",
+  "ADBE Transform Group/ADBE Orientation"
 ];
 function hasCopiedPlacement(copiedProps, layerKey) {
   var k;
@@ -6110,7 +6166,7 @@ function preflightSeparateDimensions(op, layer, identity, separatedInPlan) {
     separatedNow = !!pos.dimensionsSeparated;
     // While separated, the X/Y children carry their own expressions.
     if (separatedNow)
-      for (j = 0; j < 2; j += 1) {
+      for (j = 0; j < 3; j += 1) {
         child = layer.property("ADBE Transform Group").property("ADBE Position_" + j);
         if (child && child.expressionEnabled)
           fail("UNSUPPORTED", "Expression-driven Position is not separable.");
@@ -6128,7 +6184,10 @@ function applySetSeparateDimensions(layer, op) {
   if (!!pos.dimensionsSeparated !== !!op.separate)
     fail("HOST_EXCEPTION", "Native separated-dimensions readback did not match the request.");
 }
-function preflightAutoOrient(op, layer) {
+function preflightAutoOrient(op, threeD) {
+  // On a 2D layer AE opens a modal warning instead of throwing.
+  if (op.mode === "towardCamera" && !threeD)
+    fail("UNSUPPORTED", "Auto-orient towardCamera needs a 3D layer.");
   if (typeof AutoOrientType === "undefined")
     fail("UNSUPPORTED", "Native auto-orientation is unavailable in this build.");
   if (typeof AutoOrientType[contract.batch.autoOrient[op.mode]] === "undefined")
@@ -6272,7 +6331,12 @@ function preflightBatch(batch) {
     separatedInPlan = {},
     // Field report 2: rename expression guard state (lazy scan, modeled names,
     // result warnings).
-    renameGuard = { scan: null, names: {}, warnings: [], budgetWarned: false };
+    renameGuard = { scan: null, names: {}, warnings: [], budgetWarned: false },
+    // Layers whose 3D switch this batch changes or defines: identity -> boolean.
+    threeDState = {},
+    threeDSwitched = {},
+    // Layers whose auto-orientation this batch sets: identity -> toward camera.
+    cameraFacing = {};
   batchRefAliases = {};
   if (stateRevision(comp) !== batch.expectRevision)
     fail("STALE_STATE", "The project or comp changed since inspection. Inspect again.");
@@ -6303,6 +6367,31 @@ function preflightBatch(batch) {
     if (origins[identity]) return origins[identity];
     if (identity.indexOf("$id:") === 0 && targets[identity]) return targets[identity];
     return null;
+  }
+  function isThreeD(identity, layer) {
+    if (own(threeDState, identity)) return threeDState[identity];
+    return !!layer && spatialLayer(layer);
+  }
+  // Facing the camera, AE turns the layer itself, so the pivot offset that
+  // centerAnchor and fitFont compute from the rotations would be wrong.
+  function refuseCameraFacing(target, name) {
+    var identity = targetIdentity(target),
+      layer = own(target, "id") ? project().layerByID(target.id) : null,
+      facing = false;
+    if (own(cameraFacing, identity)) facing = cameraFacing[identity];
+    else if (layer && layer.threeDLayer && typeof AutoOrientType !== "undefined")
+      facing =
+        layer.autoOrient === AutoOrientType[contract.batch.autoOrient.towardCamera] &&
+        typeof layer.autoOrient !== "undefined";
+    if (facing) fail("UNSUPPORTED", name + " refuses layers auto-oriented toward the camera.");
+  }
+  function refuseSwitchedCopy(target) {
+    if (own(target, "compId") && target.compId !== comp.id) return;
+    if (own(threeDSwitched, targetIdentity(target)))
+      fail(
+        "VALIDATION_FAILED",
+        "The 3D switch changed earlier in this plan; copyAnimation this layer in a later plan."
+      );
   }
   function resolve(target, anyKind) {
     var identity = targetIdentity(target),
@@ -6348,8 +6437,11 @@ function preflightBatch(batch) {
           fail("UNSUPPORTED", "Native shape creation is unavailable.");
         if (op.op === "createImage") {
           preflightImage(op);
-          if (op.like !== null)
-            preflightImageLike(op, comp, targets, origins, deleted, compSelections);
+          if (op.like !== null) {
+            layer = preflightImageLike(op, comp, targets, origins, deleted, compSelections).layer;
+            if (op.ref !== null)
+              threeDState["$ref:" + op.ref] = isThreeD(targetIdentity(op.like), layer);
+          }
         }
         if (op.op === "placeComp") {
           if (typeof comp.layers.add !== "function")
@@ -6517,7 +6609,19 @@ function preflightBatch(batch) {
         // the plan's earlier operations applied.
         if (op.action === "autocarousel.create" && !AC_FFX_ROOT)
           fail("UNSUPPORTED", AC_FFX_MISSING);
-        for (j = 0; j < op.targets.length; j += 1) resolve(op.targets[j]);
+        for (j = 0; j < op.targets.length; j += 1) {
+          layer = resolve(op.targets[j]);
+          // A 3D carousel switches its cards to 3D.
+          identity = targetIdentity(op.targets[j]);
+          if (
+            op.action === "autocarousel.create" &&
+            !(op.params && op.params.mode === "2D") &&
+            !isThreeD(identity, layer)
+          ) {
+            threeDState[identity] = true;
+            threeDSwitched[identity] = true;
+          }
+        }
         layerCount += 1;
         if (layerCount > contract.limits.inspectLayers)
           fail("LIMIT_EXCEEDED", "Created layers would exceed the comp state-fencing limit.");
@@ -6649,8 +6753,18 @@ function preflightBatch(batch) {
             if (own(op.switches, contract.batch.layerSwitches.avOnly[j]))
               fail(
                 "UNSUPPORTED",
-                "motionBlur, collapseTransformation, adjustmentLayer, quality and solo require an AV layer."
+                "motionBlur, collapseTransformation, adjustmentLayer, quality, solo and threeD require an AV layer."
               );
+        }
+        if (own(op.switches, "threeD")) {
+          if (layer && layer.hasVideo === false)
+            fail("UNSUPPORTED", "Audio-only layers have no 3D switch.");
+          if (isThreeD(identity, layer) !== op.switches.threeD) {
+            threeDSwitched[identity] = true;
+            // AE resets auto-orientation when the switch goes off.
+            if (!op.switches.threeD) cameraFacing[identity] = false;
+          }
+          threeDState[identity] = op.switches.threeD;
         }
         if (
           own(op.switches, "quality") &&
@@ -6748,6 +6862,16 @@ function preflightBatch(batch) {
         continue;
       }
       if (op.op === "copyAnimation") {
+        refuseSwitchedCopy(op.from);
+        if (op.to instanceof Array)
+          for (j = 0; j < op.to.length; j += 1) refuseSwitchedCopy(op.to[j]);
+        else
+          for (key in threeDSwitched)
+            if (own(threeDSwitched, key))
+              fail(
+                "VALIDATION_FAILED",
+                "The 3D switch changed earlier in this plan; copyAnimation by name pattern in a later plan."
+              );
         runCopyAnimation(
           op,
           comp,
@@ -6816,6 +6940,7 @@ function preflightBatch(batch) {
           fail("INVALID_VALUE", "fitFont frame must be inside the comp duration.");
         fonts["$op:" + i] = installedFont(op.font);
         for (j = 0; j < op.layers.length; j += 1) {
+          refuseCameraFacing(op.layers[j], "fitFont");
           if (hasCopiedPlacement(copiedProps, targetIdentity(op.layers[j])))
             fail(
               "VALIDATION_FAILED",
@@ -6835,7 +6960,7 @@ function preflightBatch(batch) {
         continue;
       }
       identity = targetIdentity(op.layer);
-      layer = resolve(op.layer, threeDEditAllowed(op) ? "threeD" : false);
+      layer = resolve(op.layer, cameraLightEditAllowed(op));
       if (op.op === "offsetKeys" || op.op === "scaleKeyTiming") {
         if (op.properties && op.properties.length > 0) {
           for (j = 0; j < op.properties.length; j += 1) {
@@ -6961,6 +7086,7 @@ function preflightBatch(batch) {
           lockedState["$ref:" + op.ref] = false;
           graph["$ref:" + op.ref] = graph[identity];
           createdTypes["$ref:" + op.ref] = "createShape";
+          threeDState["$ref:" + op.ref] = isThreeD(identity, layer);
           vectorModels["$ref:" + op.ref] = null;
           effectModels["$ref:" + op.ref] = [];
           maskModels["$ref:" + op.ref] = [];
@@ -7021,7 +7147,8 @@ function preflightBatch(batch) {
           !layer && op.effect === null && own(origins, identity) ? origins[identity] : layer,
           op.effect === null ? null : effectModels[identity],
           expressionModels,
-          identity
+          identity,
+          isThreeD(identity, layer)
         );
         continue;
       }
@@ -7087,6 +7214,9 @@ function preflightBatch(batch) {
         graph[cloneIdentity] = graph[identity];
         if (own(mattes, identity)) mattes[cloneIdentity] = mattes[identity];
         createdTypes[cloneIdentity] = createdTypes[identity];
+        threeDState[cloneIdentity] = isThreeD(identity, layer);
+        if (own(threeDSwitched, identity)) threeDSwitched[cloneIdentity] = true;
+        if (own(cameraFacing, identity)) cameraFacing[cloneIdentity] = cameraFacing[identity];
         if (layer instanceof TextLayer) createdTypes[cloneIdentity] = "createText";
         if (own(textLengths, identity)) textLengths[cloneIdentity] = textLengths[identity];
         if (own(textKeyed, identity)) textKeyed[cloneIdentity] = true;
@@ -7164,7 +7294,7 @@ function preflightBatch(batch) {
           fail("UNSUPPORTED", "Native local-preserving parenting is unavailable.");
         parent = null;
         if (op.parent !== null) {
-          resolve(op.parent);
+          resolve(op.parent, true);
           parent = targetIdentity(op.parent);
         }
         ancestor = parent;
@@ -7186,6 +7316,7 @@ function preflightBatch(batch) {
             "VALIDATION_FAILED",
             "Cannot run centerAnchor on a layer written by copyAnimation in the same plan; split into a later plan."
           );
+        refuseCameraFacing(op.layer, "centerAnchor");
         preflightCenterAnchor(layer, identity, models, expressionModels);
         continue;
       }
@@ -7374,7 +7505,8 @@ function preflightBatch(batch) {
         continue;
       }
       if (op.op === "setAutoOrient") {
-        preflightAutoOrient(op, layer, identity);
+        preflightAutoOrient(op, isThreeD(identity, layer));
+        cameraFacing[identity] = op.mode === "towardCamera";
         continue;
       }
       property = null;
@@ -7384,7 +7516,8 @@ function preflightBatch(batch) {
         own(separatedInPlan, identity) &&
         (op.path[1] === "ADBE Position" ||
           op.path[1] === "ADBE Position_0" ||
-          op.path[1] === "ADBE Position_1")
+          op.path[1] === "ADBE Position_1" ||
+          op.path[1] === "ADBE Position_2")
       )
         fail(
           "VALIDATION_FAILED",
@@ -7398,6 +7531,7 @@ function preflightBatch(batch) {
       if (own(expressionModels, identity + "/" + op.path.join("/")))
         if (expressionModels[identity + "/" + op.path.join("/")])
           fail("UNSUPPORTED", "Expression-driven properties are not writable.");
+      requireThreeDPath(op.path, isThreeD(identity, layer));
       if (layer)
         property = targetProperty(
           layer,
@@ -7405,7 +7539,7 @@ function preflightBatch(batch) {
           op.op !== "setProperty",
           expressionModels[identity + "/" + op.path.join("/")] === false
         );
-      checkPositionLength(op, layer);
+      checkValueLength(op, isThreeD(identity, layer));
       timing = timingModels[identity];
       identity += "/" + op.path.join("/");
       if (!own(models, identity)) {
@@ -8228,11 +8362,13 @@ function preflightImageLike(op, defaultComp, targetsMap, originsMap, deletedMap,
   tf = src.property("ADBE Transform Group");
   if (!tf) fail("PROPERTY_NOT_FOUND", "The like layer has no Transform Group.");
   names = ["ADBE Anchor Point", "ADBE Scale", "ADBE Rotate Z", "ADBE Opacity"];
+  if (src.threeDLayer) names = names.concat(["ADBE Rotate X", "ADBE Rotate Y", "ADBE Orientation"]);
   if (op.position === null) {
     pos = tf.property("ADBE Position");
     if (pos && pos.dimensionsSeparated) {
       names[names.length] = "ADBE Position_0";
       names[names.length] = "ADBE Position_1";
+      if (src.threeDLayer) names[names.length] = "ADBE Position_2";
     } else {
       names[names.length] = "ADBE Position";
     }
@@ -8359,6 +8495,7 @@ function configureBatchImageLike(layer, likeLayer, op, opIndex) {
       invFactor: 1 / coverFactor
     };
   }
+  if (likeLayer.threeDLayer) layer.threeDLayer = true;
   copyLikeTransformProp(
     srcTf.property("ADBE Anchor Point"),
     dstTf.property("ADBE Anchor Point"),
@@ -8366,7 +8503,14 @@ function configureBatchImageLike(layer, likeLayer, op, opIndex) {
     anchorInfo
   );
   if (op.position !== null) {
-    dstPos.setValue(op.position);
+    // A 3D like layer keeps its Z: position sets X and Y.
+    if (likeLayer.threeDLayer)
+      dstPos.setValue([
+        op.position[0],
+        op.position[1],
+        srcPos.dimensionsSeparated ? srcTf.property("ADBE Position_2").value : srcPos.value[2]
+      ]);
+    else dstPos.setValue(op.position);
   } else if (srcPos && srcPos.dimensionsSeparated) {
     dstPos.dimensionsSeparated = true;
     copyLikeTransformProp(
@@ -8381,12 +8525,21 @@ function configureBatchImageLike(layer, likeLayer, op, opIndex) {
       null,
       null
     );
+    if (likeLayer.threeDLayer)
+      copyLikeTransformProp(
+        srcTf.property("ADBE Position_2"),
+        dstTf.property("ADBE Position_2"),
+        null,
+        null
+      );
   } else {
     copyLikeTransformProp(srcPos, dstPos, null, null);
   }
   if (op.fit[0] > 0) {
     fitScale = Math.min(op.fit[0] / layer.source.width, op.fit[1] / layer.source.height) * 100;
-    dstTf.property("ADBE Scale").setValue([fitScale, fitScale]);
+    dstTf
+      .property("ADBE Scale")
+      .setValue(layer.threeDLayer ? [fitScale, fitScale, 100] : [fitScale, fitScale]);
   } else if (coverFactor !== null) {
     copyLikeTransformProp(
       srcTf.property("ADBE Scale"),
@@ -8403,6 +8556,26 @@ function configureBatchImageLike(layer, likeLayer, op, opIndex) {
     null,
     null
   );
+  if (likeLayer.threeDLayer) {
+    copyLikeTransformProp(
+      srcTf.property("ADBE Rotate X"),
+      dstTf.property("ADBE Rotate X"),
+      null,
+      null
+    );
+    copyLikeTransformProp(
+      srcTf.property("ADBE Rotate Y"),
+      dstTf.property("ADBE Rotate Y"),
+      null,
+      null
+    );
+    copyLikeTransformProp(
+      srcTf.property("ADBE Orientation"),
+      dstTf.property("ADBE Orientation"),
+      null,
+      null
+    );
+  }
   copyLikeTransformProp(srcTf.property("ADBE Opacity"), dstTf.property("ADBE Opacity"), null, null);
   scaleProp = dstTf.property("ADBE Scale");
   reportedScale = scaleProp.numKeys > 0 ? scaleProp.keyValue(1) : scaleProp.value;
@@ -10819,7 +10992,7 @@ function expressionTarget(op, layer, tokens) {
 function checkExpressionTarget(property) {
   if (!property) fail("PROPERTY_NOT_FOUND", "The expression target property does not exist.");
   if (property.isSeparationLeader && property.dimensionsSeparated)
-    fail("UNSUPPORTED", "Separated Position takes expressions on its X and Y.");
+    fail("UNSUPPORTED", "Separated Position takes expressions on positionX/positionY/positionZ.");
   if (!property.canSetExpression) fail("UNSUPPORTED", "The property cannot take an expression.");
 }
 function expressionErrorText(property, thrown) {
@@ -10869,14 +11042,16 @@ function applySetExpression(op, layer, tokens, comp) {
   property.expression = op.expression;
   evaluateExpressionOrRemove(property, layer, comp, "setExpression");
 }
-function preflightExpression(op, layer, slots, expressionModels, identity) {
+function preflightExpression(op, layer, slots, expressionModels, identity, threeD) {
   var key, property, index, slot, effect, model;
   if (op.expression !== null) requireExpressionEngine();
   if (op.effect === null) {
     key = identity + "/" + op.property.join("/");
+    requireThreeDPath(op.property, threeD);
     if (layer) {
       property = expressionTarget(op, layer, null);
-      checkExpressionTarget(property);
+      // Still hidden natively when this batch switches the layer to 3D first.
+      if (!threeDOnly(op.property) || spatialLayer(layer)) checkExpressionTarget(property);
     }
   } else {
     if (slots.sealed) fail("UNSUPPORTED", sealedEffectsMessage());
@@ -11550,6 +11725,52 @@ function nativeEase(descriptors) {
 function cancelRequested(requestId) {
   return new File(Folder.temp.fsName + "/ae-motion-agent-cancel/" + requestId).exists;
 }
+var THREE_D_ROTATION_PATHS = [
+  "ADBE Transform Group/ADBE Rotate X",
+  "ADBE Transform Group/ADBE Rotate Y",
+  "ADBE Transform Group/ADBE Orientation"
+];
+function refuseAnimatedThreeDRotation(layer, group, name) {
+  var i, property;
+  if (!layer.threeDLayer) return;
+  for (i = 0; i < contract.batch.threeDProperties.length; i += 1) {
+    property = group.property(contract.batch.threeDProperties[i].path[1]);
+    if (property && (property.numKeys > 0 || property.expressionEnabled))
+      fail("UNSUPPORTED", name + " refuses keyed or expression-driven 3D rotation.");
+  }
+}
+function expressionDrivenZ(layer, group) {
+  var pz = layer.threeDLayer ? group.property("ADBE Position_2") : null;
+  return !!(pz && pz.expressionEnabled);
+}
+// Turns [x, y, z] about one axis (0 x, 1 y, 2 z) by degrees.
+function rotateAbout(vector, axis, degrees) {
+  var rad = (degrees * Math.PI) / 180,
+    cos = Math.cos(rad),
+    sin = Math.sin(rad),
+    a = (axis + 1) % 3,
+    b = (axis + 2) % 3,
+    out = vector.slice(0);
+  out[a] = cos * vector[a] - sin * vector[b];
+  out[b] = sin * vector[a] + cos * vector[b];
+  return out;
+}
+// A layer-space offset through the layer's scale and rotations, in its parent's
+// space. AE 26.5: orientation X*Y*Z, then rotation X*Y*Z (Z acts first).
+function rotatedOffset(layer, dx, dy) {
+  var group = layer.property("ADBE Transform Group"),
+    scale = group.property("ADBE Scale").value,
+    out = [dx * (scale[0] / 100), dy * (scale[1] / 100), 0],
+    orientation;
+  out = rotateAbout(out, 2, group.property("ADBE Rotate Z").value);
+  if (!layer.threeDLayer) return out;
+  out = rotateAbout(out, 1, group.property("ADBE Rotate Y").value);
+  out = rotateAbout(out, 0, group.property("ADBE Rotate X").value);
+  orientation = group.property("ADBE Orientation").value;
+  out = rotateAbout(out, 2, orientation[2]);
+  out = rotateAbout(out, 1, orientation[1]);
+  return rotateAbout(out, 0, orientation[0]);
+}
 function preflightCenterAnchor(layer, identity, models, expressionModels) {
   var group,
     anchorProp,
@@ -11562,15 +11783,16 @@ function preflightCenterAnchor(layer, identity, models, expressionModels) {
       "ADBE Transform Group/ADBE Anchor Point",
       "ADBE Transform Group/ADBE Scale",
       "ADBE Transform Group/ADBE Rotate Z"
-    ],
+    ].concat(THREE_D_ROTATION_PATHS),
     exprPaths = [
       "ADBE Transform Group/ADBE Anchor Point",
       "ADBE Transform Group/ADBE Scale",
       "ADBE Transform Group/ADBE Rotate Z",
       "ADBE Transform Group/ADBE Position",
       "ADBE Transform Group/ADBE Position_0",
-      "ADBE Transform Group/ADBE Position_1"
-    ],
+      "ADBE Transform Group/ADBE Position_1",
+      "ADBE Transform Group/ADBE Position_2"
+    ].concat(THREE_D_ROTATION_PATHS),
     k,
     mkey;
   for (k = 0; k < checkPaths.length; k += 1) {
@@ -11602,11 +11824,12 @@ function preflightCenterAnchor(layer, identity, models, expressionModels) {
     fail("UNSUPPORTED", "centerAnchor refuses keyed or expression-driven Scale.");
   if (rotProp.numKeys > 0 || rotProp.expressionEnabled)
     fail("UNSUPPORTED", "centerAnchor refuses keyed or expression-driven Rotation.");
+  refuseAnimatedThreeDRotation(layer, group, "centerAnchor");
   if (posProp.dimensionsSeparated) {
     px = group.property("ADBE Position_0");
     py = group.property("ADBE Position_1");
     if (!px || !py) fail("PROPERTY_NOT_FOUND", "Separated Position properties are unavailable.");
-    if (px.expressionEnabled || py.expressionEnabled)
+    if (px.expressionEnabled || py.expressionEnabled || expressionDrivenZ(layer, group))
       fail("UNSUPPORTED", "centerAnchor refuses expression-driven Position.");
   } else if (posProp.expressionEnabled) {
     fail("UNSUPPORTED", "centerAnchor refuses expression-driven Position.");
@@ -11642,33 +11865,130 @@ function applySetParent(layer, op, context, result) {
     layer.parent = parent;
   }
 }
-function shiftLayerPosition(layer, dx, dy) {
+function shiftPropertyValues(property, offset) {
+  var k;
+  function moved(value) {
+    var out, i;
+    if (!(value instanceof Array)) return value + offset[0];
+    out = value.slice(0);
+    for (i = 0; i < out.length; i += 1) out[i] += offset[i];
+    return out;
+  }
+  if (property.numKeys > 0)
+    for (k = 1; k <= property.numKeys; k += 1)
+      property.setValueAtKey(k, moved(property.keyValue(k)));
+  else property.setValue(moved(property.value));
+}
+// dz only moves 3D layers.
+function shiftLayerPosition(layer, dx, dy, dz) {
   var group = layer.property("ADBE Transform Group"),
     posProp = group.property("ADBE Position"),
-    k,
-    val,
-    px,
-    py;
+    depth = layer.threeDLayer && dz ? dz : 0;
   if (posProp.dimensionsSeparated) {
-    px = group.property("ADBE Position_0");
-    py = group.property("ADBE Position_1");
-    if (px.numKeys > 0) {
-      for (k = 1; k <= px.numKeys; k += 1) px.setValueAtKey(k, px.keyValue(k) + dx);
-    } else px.setValue(px.value + dx);
-    if (py.numKeys > 0) {
-      for (k = 1; k <= py.numKeys; k += 1) py.setValueAtKey(k, py.keyValue(k) + dy);
-    } else py.setValue(py.value + dy);
-  } else if (posProp.numKeys > 0) {
-    for (k = 1; k <= posProp.numKeys; k += 1) {
-      val = posProp.keyValue(k);
-      if (val.length >= 3) posProp.setValueAtKey(k, [val[0] + dx, val[1] + dy, val[2]]);
-      else posProp.setValueAtKey(k, [val[0] + dx, val[1] + dy]);
+    shiftPropertyValues(group.property("ADBE Position_0"), [dx]);
+    shiftPropertyValues(group.property("ADBE Position_1"), [dy]);
+    if (depth !== 0) shiftPropertyValues(group.property("ADBE Position_2"), [depth]);
+  } else shiftPropertyValues(posProp, [dx, dy, depth]);
+}
+// 3D layers (or 2D layers under a 3D parent) as seen in the comp, through the
+// active camera. AE projects only at the current comp time, so it moves there
+// and back.
+function projectedBox(layer, comp, time) {
+  var rect = layerInkRect(layer, time),
+    before = comp.time,
+    box = null,
+    corners,
+    k,
+    point;
+  if (!rect || typeof layer.sourcePointToComp !== "function") return null;
+  corners = [rect[0], rect[1], rect[2], rect[1], rect[2], rect[3], rect[0], rect[3]];
+  try {
+    if (before !== time) comp.time = time;
+    for (k = 0; k < 8; k += 2) {
+      point = layer.sourcePointToComp([corners[k], corners[k + 1]]);
+      if (!point || !isFinite(point[0]) || !isFinite(point[1])) return null;
+      if (!box) box = [point[0], point[1], point[0], point[1]];
+      else
+        box = [
+          Math.min(box[0], point[0]),
+          Math.min(box[1], point[1]),
+          Math.max(box[2], point[0]),
+          Math.max(box[3], point[1])
+        ];
     }
-  } else {
-    val = posProp.value;
-    if (val.length >= 3) posProp.setValue([val[0] + dx, val[1] + dy, val[2]]);
-    else posProp.setValue([val[0] + dx, val[1] + dy]);
+  } finally {
+    if (comp.time !== before) comp.time = before;
   }
+  return [box[0], box[1], box[2] - box[0], box[3] - box[1]];
+}
+// Whether the layer or a parent is 3D: its comp box needs projection.
+function hasThreeDLink(layer) {
+  var cursor = layer,
+    depth = 0;
+  while (cursor && depth <= contract.limits.inspectLayers) {
+    if (spatialLayer(cursor)) return true;
+    cursor = cursor.parent;
+    depth += 1;
+  }
+  return false;
+}
+function layerCompBox(layer, comp, time) {
+  var world;
+  if (hasThreeDLink(layer)) return projectedBox(layer, comp, time);
+  world = measureLayerWorld(layer, time);
+  return world ? world.box : null;
+}
+// Preflight form of layerCompBox: never moves the comp time.
+function measurableLayer(layer, time) {
+  if (hasThreeDLink(layer))
+    return layerInkRect(layer, time) !== null && typeof layer.sourcePointToComp === "function";
+  return measureLayerWorld(layer, time) !== null;
+}
+// Moves a projected layer by [dx, dy] comp pixels in its parent's X/Y plane, Z
+// kept. edges: which part of the box travels exactly that far, per axis (0 the
+// left/top edge, 0.5 the centre, 1 the right/bottom edge). Perspective makes
+// the move nonlinear, so it is measured and corrected.
+function moveProjectedLayer(layer, comp, time, dx, dy, edges, name) {
+  var box = projectedBox(layer, comp, time),
+    goal,
+    here,
+    alongX,
+    alongY,
+    errorX,
+    errorY,
+    det,
+    step;
+  function spot() {
+    var b = projectedBox(layer, comp, time);
+    if (!b) fail("UNSUPPORTED", name + " cannot measure this 3D layer through the camera.");
+    return [b[0] + b[2] * edges[0], b[1] + b[3] * edges[1]];
+  }
+  if (!box) fail("UNSUPPORTED", name + " cannot measure this 3D layer through the camera.");
+  goal = [box[0] + box[2] * edges[0] + dx, box[1] + box[3] * edges[1] + dy];
+  for (step = 0; step < 12; step += 1) {
+    here = spot();
+    errorX = goal[0] - here[0];
+    errorY = goal[1] - here[1];
+    if (Math.abs(errorX) < 0.005 && Math.abs(errorY) < 0.005) return;
+    shiftLayerPosition(layer, 1, 0);
+    alongX = spot();
+    shiftLayerPosition(layer, -1, 1);
+    alongY = spot();
+    shiftLayerPosition(layer, 0, -1);
+    alongX = [alongX[0] - here[0], alongX[1] - here[1]];
+    alongY = [alongY[0] - here[0], alongY[1] - here[1]];
+    det = alongX[0] * alongY[1] - alongY[0] * alongX[1];
+    if (Math.abs(det) < 0.000001) break;
+    shiftLayerPosition(
+      layer,
+      (errorX * alongY[1] - errorY * alongY[0]) / det,
+      (errorY * alongX[0] - errorX * alongX[1]) / det
+    );
+  }
+  fail(
+    "UNSUPPORTED",
+    name + ' cannot place 3D layer "' + layer.name + '" exactly in this camera view.'
+  );
 }
 // Align and distribute (D26). layoutDeltas is the one copy of the math in the
 // host; packages/core/src/geometry.ts (alignDeltas, distributeDeltas) mirrors it.
@@ -11770,7 +12090,8 @@ function preflightLayout(op, comp, resolve, graph, createdTypes, origins, expres
     positionPaths = [
       "ADBE Transform Group/ADBE Position",
       "ADBE Transform Group/ADBE Position_0",
-      "ADBE Transform Group/ADBE Position_1"
+      "ADBE Transform Group/ADBE Position_1",
+      "ADBE Transform Group/ADBE Position_2"
     ],
     i,
     k,
@@ -11810,8 +12131,8 @@ function preflightLayout(op, comp, resolve, graph, createdTypes, origins, expres
       fail("UNSUPPORTED", op.op + " refuses separated Position dimensions.");
     if (posProp.expressionEnabled)
       fail("UNSUPPORTED", op.op + " refuses expression-driven Position.");
-    if (layer && measureLayerWorld(layer, time) === null)
-      fail("UNSUPPORTED", op.op + " refuses layers without a measurable 2D box.");
+    if (layer && !measurableLayer(layer, time))
+      fail("UNSUPPORTED", op.op + " refuses layers without a measurable box.");
   }
 }
 function applyLayout(op, comp, targetsMap, changedLayerIds) {
@@ -11820,58 +12141,47 @@ function applyLayout(op, comp, targetsMap, changedLayerIds) {
     boxes = [],
     i,
     layer,
-    world,
+    edges = [0.5, 0.5],
     deltas;
   for (i = 0; i < op.layers.length; i += 1) {
     layer = targetsMap[targetIdentity(op.layers[i])];
     if (!layer) fail("LAYER_NOT_FOUND", "A layout target is missing.");
-    world = measureLayerWorld(layer, time);
-    if (!world) fail("UNSUPPORTED", op.op + " refuses layers without a measurable 2D box.");
     layers[i] = layer;
-    boxes[i] = world.box;
+    boxes[i] = layerCompBox(layer, comp, time);
+    if (!boxes[i]) fail("UNSUPPORTED", op.op + " refuses layers without a measurable box.");
   }
+  if (op.op === "align") {
+    if (op.x === "left") edges[0] = 0;
+    else if (op.x === "right") edges[0] = 1;
+    if (op.y === "top") edges[1] = 0;
+    else if (op.y === "bottom") edges[1] = 1;
+  } else if (op.by !== "centers") edges[op.axis === "x" ? 0 : 1] = 0;
   deltas = layoutDeltas(op, boxes, comp);
   for (i = 0; i < layers.length; i += 1) {
     uniqueId(changedLayerIds, layers[i].id);
-    if (deltas[i][0] !== 0 || deltas[i][1] !== 0)
-      shiftLayerPosition(layers[i], deltas[i][0], deltas[i][1]);
+    if (deltas[i][0] === 0 && deltas[i][1] === 0) continue;
+    if (hasThreeDLink(layers[i]))
+      moveProjectedLayer(layers[i], comp, time, deltas[i][0], deltas[i][1], edges, op.op);
+    else shiftLayerPosition(layers[i], deltas[i][0], deltas[i][1]);
   }
 }
 function applyCenterAnchor(layer, op, comp) {
   var time = op.frame * comp.frameDuration,
-    group = layer.property("ADBE Transform Group"),
-    anchorProp = group.property("ADBE Anchor Point"),
-    scaleProp = group.property("ADBE Scale"),
-    rotProp = group.property("ADBE Rotate Z"),
+    anchorProp = layer.property("ADBE Transform Group").property("ADBE Anchor Point"),
     rect,
     oldAnchor,
     newAnchor,
-    scale,
-    rot,
-    rad,
-    cos,
-    sin,
-    sdx,
-    sdy,
-    dx,
-    dy;
+    offset;
   if (typeof layer.sourceRectAtTime === "function") rect = layer.sourceRectAtTime(time, false);
   else if (layer.source)
     rect = { left: 0, top: 0, width: layer.source.width, height: layer.source.height };
   else fail("UNSUPPORTED", "Layer has no measurable source rectangle.");
   oldAnchor = anchorProp.value;
   newAnchor = [rect.left + rect.width / 2, rect.top + rect.height / 2];
-  scale = scaleProp.value;
-  rot = rotProp.value;
-  sdx = (newAnchor[0] - oldAnchor[0]) * (scale[0] / 100);
-  sdy = (newAnchor[1] - oldAnchor[1]) * (scale[1] / 100);
-  rad = (rot * Math.PI) / 180;
-  cos = Math.cos(rad);
-  sin = Math.sin(rad);
-  dx = cos * sdx - sin * sdy;
-  dy = sin * sdx + cos * sdy;
+  offset = rotatedOffset(layer, newAnchor[0] - oldAnchor[0], newAnchor[1] - oldAnchor[1]);
+  if (layer.threeDLayer) newAnchor[2] = oldAnchor[2];
   anchorProp.setValue(newAnchor);
-  shiftLayerPosition(layer, dx, dy);
+  shiftLayerPosition(layer, offset[0], offset[1], offset[2]);
 }
 function hexByte8(n) {
   var digits = "0123456789ABCDEF";
@@ -12483,15 +12793,18 @@ function preflightFitFont(
     posProp,
     px,
     py,
-    checkPaths = ["ADBE Transform Group/ADBE Scale", "ADBE Transform Group/ADBE Rotate Z"],
+    checkPaths = ["ADBE Transform Group/ADBE Scale", "ADBE Transform Group/ADBE Rotate Z"].concat(
+      THREE_D_ROTATION_PATHS
+    ),
     exprPaths = [
       "ADBE Transform Group/ADBE Anchor Point",
       "ADBE Transform Group/ADBE Scale",
       "ADBE Transform Group/ADBE Rotate Z",
       "ADBE Transform Group/ADBE Position",
       "ADBE Transform Group/ADBE Position_0",
-      "ADBE Transform Group/ADBE Position_1"
-    ],
+      "ADBE Transform Group/ADBE Position_1",
+      "ADBE Transform Group/ADBE Position_2"
+    ].concat(THREE_D_ROTATION_PATHS),
     mkey;
   if (op.respace === true && op.layers.length < 2)
     fail("INVALID_VALUE", "fitFont with respace: true requires at least 2 layers.");
@@ -12530,7 +12843,6 @@ function preflightFitFont(
     if (lockedMap && own(lockedMap, ident)) {
       if (lockedMap[ident]) fail("LAYER_LOCKED", "Target layer is locked.");
     } else if (layer.locked) fail("LAYER_LOCKED", "Target layer is locked.");
-    if (layer.threeDLayer) fail("UNSUPPORTED", "Only 2D layers are writable.");
     source = layer.property(path[0]);
     if (source) source = source.property(path[1]);
     if (!source || typeof source.setValue !== "function")
@@ -12555,17 +12867,18 @@ function preflightFitFont(
       fail("UNSUPPORTED", "fitFont refuses keyed or expression-driven Scale.");
     if (rotProp.numKeys > 0 || rotProp.expressionEnabled)
       fail("UNSUPPORTED", "fitFont refuses keyed or expression-driven Rotation.");
+    refuseAnimatedThreeDRotation(layer, group, "fitFont");
     if (posProp.dimensionsSeparated) {
       px = group.property("ADBE Position_0");
       py = group.property("ADBE Position_1");
       if (!px || !py) fail("PROPERTY_NOT_FOUND", "Separated Position properties are unavailable.");
-      if (px.expressionEnabled || py.expressionEnabled)
+      if (px.expressionEnabled || py.expressionEnabled || expressionDrivenZ(layer, group))
         fail("UNSUPPORTED", "fitFont refuses expression-driven Position.");
     } else if (posProp.expressionEnabled) {
       fail("UNSUPPORTED", "fitFont refuses expression-driven Position.");
     }
-    if (measureLayerWorld(layer, time) === null)
-      fail("UNSUPPORTED", "fitFont requires 2D parent hierarchy.");
+    if (!measurableLayer(layer, time))
+      fail("UNSUPPORTED", "fitFont refuses layers without a measurable box.");
   }
 }
 function applyFitFont(op, comp, targetsMap, fontObj, changedLayerIds) {
@@ -12582,7 +12895,7 @@ function applyFitFont(op, comp, targetsMap, fontObj, changedLayerIds) {
     source,
     origName,
     oldRect,
-    oldWorld,
+    oldBox,
     origSizes,
     oldSize,
     ratio1,
@@ -12590,19 +12903,11 @@ function applyFitFont(op, comp, targetsMap, fontObj, changedLayerIds) {
     rect1,
     rect2,
     newRect,
-    group,
-    scale,
-    rot,
-    rad,
-    cos,
-    sin,
     dLocalX,
     dLocalY,
-    sdx,
-    sdy,
+    offset,
     dx,
-    dy,
-    curWorlds,
+    curBoxes,
     shifts,
     oldGroupCenter,
     newGroupCenter,
@@ -12641,8 +12946,8 @@ function applyFitFont(op, comp, targetsMap, fontObj, changedLayerIds) {
     source = layer.property(path[0]).property(path[1]);
     origName = layer.name;
     oldRect = layer.sourceRectAtTime(time, false);
-    oldWorld = measureLayerWorld(layer, time);
-    if (!oldWorld) fail("UNSUPPORTED", "fitFont requires 2D parent hierarchy.");
+    oldBox = layerCompBox(layer, comp, time);
+    if (!oldBox) fail("UNSUPPORTED", "fitFont refuses layers without a measurable box.");
     origSizes = [];
     if (source.numKeys > 0) {
       for (k = 1; k <= source.numKeys; k += 1) origSizes[k - 1] = source.keyValue(k).fontSize;
@@ -12656,15 +12961,14 @@ function applyFitFont(op, comp, targetsMap, fontObj, changedLayerIds) {
       source: source,
       origName: origName,
       oldRect: oldRect,
-      oldWorld: oldWorld,
+      oldBox: oldBox,
       origSizes: origSizes,
       oldSize: oldSize
     };
   }
   if (op.respace) {
     for (i = 1; i < states.length; i += 1) {
-      oldGaps[i] =
-        states[i].oldWorld.box[0] - (states[i - 1].oldWorld.box[0] + states[i - 1].oldWorld.box[2]);
+      oldGaps[i] = states[i].oldBox[0] - (states[i - 1].oldBox[0] + states[i - 1].oldBox[2]);
     }
   }
   // 2. Swap font, fit width (2 iterations if keep === "width"), and compensate visual centre
@@ -12693,46 +12997,39 @@ function applyFitFont(op, comp, targetsMap, fontObj, changedLayerIds) {
     newRect = layer.sourceRectAtTime(time, false);
     dLocalX = newRect.left + newRect.width / 2 - (oldRect.left + oldRect.width / 2);
     dLocalY = newRect.top + newRect.height / 2 - (oldRect.top + oldRect.height / 2);
-    group = layer.property("ADBE Transform Group");
-    scale = group.property("ADBE Scale").value;
-    rot = group.property("ADBE Rotate Z").value;
-    sdx = dLocalX * (scale[0] / 100);
-    sdy = dLocalY * (scale[1] / 100);
-    rad = (rot * Math.PI) / 180;
-    cos = Math.cos(rad);
-    sin = Math.sin(rad);
-    dx = -(cos * sdx - sin * sdy);
-    dy = -(sin * sdx + cos * sdy);
-    if (Math.abs(dx) > 0.000001 || Math.abs(dy) > 0.000001) shiftLayerPosition(layer, dx, dy);
+    offset = rotatedOffset(layer, -dLocalX, -dLocalY);
+    if (
+      Math.abs(offset[0]) > 0.000001 ||
+      Math.abs(offset[1]) > 0.000001 ||
+      Math.abs(offset[2]) > 0.000001
+    )
+      shiftLayerPosition(layer, offset[0], offset[1], offset[2]);
     states[i].newRect = newRect;
     states[i].newSize =
       source.numKeys > 0 ? source.valueAtTime(time, true).fontSize : source.value.fontSize;
   }
   // 3. Optional respace: preserve horizontal gaps between consecutive world ink boxes
   if (op.respace) {
-    curWorlds = [];
+    curBoxes = [];
     shifts = [];
     for (i = 0; i < states.length; i += 1) {
-      curWorlds[i] = measureLayerWorld(states[i].layer, time);
+      curBoxes[i] = layerCompBox(states[i].layer, comp, time);
+      if (!curBoxes[i]) fail("UNSUPPORTED", "fitFont cannot measure the respaced layers.");
       shifts[i] = 0;
     }
     for (i = 1; i < states.length; i += 1) {
       shifts[i] =
-        curWorlds[i - 1].box[0] +
-        curWorlds[i - 1].box[2] +
-        shifts[i - 1] +
-        oldGaps[i] -
-        curWorlds[i].box[0];
+        curBoxes[i - 1][0] + curBoxes[i - 1][2] + shifts[i - 1] + oldGaps[i] - curBoxes[i][0];
     }
     oldGroupCenter =
-      (states[0].oldWorld.box[0] +
-        (states[states.length - 1].oldWorld.box[0] + states[states.length - 1].oldWorld.box[2])) /
+      (states[0].oldBox[0] +
+        (states[states.length - 1].oldBox[0] + states[states.length - 1].oldBox[2])) /
       2;
     newGroupCenter =
-      (curWorlds[0].box[0] +
+      (curBoxes[0][0] +
         shifts[0] +
-        (curWorlds[states.length - 1].box[0] +
-          curWorlds[states.length - 1].box[2] +
+        (curBoxes[states.length - 1][0] +
+          curBoxes[states.length - 1][2] +
           shifts[states.length - 1])) /
       2;
     groupOffset = newGroupCenter - oldGroupCenter;
@@ -12740,7 +13037,9 @@ function applyFitFont(op, comp, targetsMap, fontObj, changedLayerIds) {
       dx = shifts[i] - groupOffset;
       if (Math.abs(dx) <= 0.000001) continue;
       layer = states[i].layer;
-      if (!layer.parent) {
+      if (hasThreeDLink(layer)) {
+        moveProjectedLayer(layer, comp, time, dx, 0, [0, 0.5], "fitFont");
+      } else if (!layer.parent) {
         shiftLayerPosition(layer, dx, 0);
       } else {
         parentMat = layerMatrix(layer.parent, time, 0);
@@ -12913,6 +13212,11 @@ function applyLayerSwitches(layer, op) {
     fail("UNSUPPORTED", "This layer does not support collapseTransformation.");
   // Unlock first so other switches in the same operation can write cleanly.
   if (own(sw, "locked") && sw.locked === false) layer.locked = false;
+  if (own(sw, "threeD")) {
+    layer.threeDLayer = sw.threeD;
+    if (layer.threeDLayer !== sw.threeD)
+      fail("HOST_EXCEPTION", "After Effects did not change the 3D switch.");
+  }
   if (own(sw, "shy")) layer.shy = sw.shy;
   if (own(sw, "label")) layer.label = sw.label;
   if (own(sw, "solo")) layer.solo = sw.solo;

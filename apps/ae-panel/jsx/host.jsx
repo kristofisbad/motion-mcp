@@ -554,8 +554,9 @@
       path[path.length - 1] === "ADBE Scale"
     ) {
       dimensions = 2;
-      if (layer.threeDLayer) dimensions = 3;
+      if (spatialLayer(layer)) dimensions = 3;
     }
+    if (path[path.length - 1] === "ADBE Orientation") dimensions = 3;
     try {
       value = propertyValue(property.value, dimensions);
     } catch (readError) {
@@ -1402,6 +1403,12 @@
       snapshot = propertySnapshot(layer, readPaths[i], comp);
       if (snapshot) properties[properties.length] = snapshot;
     }
+    // AE keeps these on 2D layers too, but hidden and unwritable.
+    if (spatialLayer(layer))
+      for (i = 0; i < contract.batch.threeDProperties.length; i += 1) {
+        snapshot = propertySnapshot(layer, contract.batch.threeDProperties[i].path, comp);
+        if (snapshot) properties[properties.length] = snapshot;
+      }
     if (layer instanceof TextLayer || layer instanceof ShapeLayer) {
       try {
         bounds = layer.sourceRectAtTime(comp.time, false);
@@ -1922,15 +1929,10 @@
           fail("VALIDATION_FAILED", "Invalid override property path.");
       spec = null;
       if (path.length === 2) {
-        for (j = 0; j < contract.batch.properties.length; j += 1) {
-          if (
-            path[0] === contract.batch.properties[j].path[0] &&
-            path[1] === contract.batch.properties[j].path[1]
-          ) {
-            spec = contract.batch.properties[j];
-            break;
-          }
-        }
+        spec = writeSpec(path);
+        // The separated X/Y/Z children have no preview form.
+        for (j = 0; j < contract.batch.separatedProperties.length; j += 1)
+          if (contract.batch.separatedProperties[j].path[1] === path[1]) spec = null;
       }
       ok = false;
       if (spec) ok = writeValueMatches(entry.value, spec);
@@ -1960,8 +1962,6 @@
       property,
       effect;
     if (path.length === 2) {
-      if (layer.threeDLayer || layer instanceof CameraLayer || layer instanceof LightLayer)
-        fail("UNSUPPORTED", "Preview transform overrides support only 2D layers.");
       property = targetProperty(layer, path, false);
       clearPropertyKeys(property);
       property.setValue(entry.value);
@@ -2009,11 +2009,22 @@
       layer = p.layerByID(params.overrides[i].layer);
       if (!layer || !layer.containingComp || layer.containingComp.id !== comp.id)
         fail("LAYER_NOT_FOUND", "An override names a layer outside the comp.");
-      if (
-        params.overrides[i].property.length === 2 &&
-        (layer.threeDLayer || layer instanceof CameraLayer || layer instanceof LightLayer)
-      )
-        fail("UNSUPPORTED", "Preview transform overrides support only 2D layers.");
+      if (params.overrides[i].property.length === 2) {
+        if (
+          cameraOrLight(layer) &&
+          listed(contract.batch.cameraLight.hiddenProperties, params.overrides[i].property[1])
+        )
+          fail("UNSUPPORTED", "Cameras and lights have no scale or opacity.");
+        requireThreeDPath(params.overrides[i].property, spatialLayer(layer));
+        checkValueLength(
+          {
+            op: "setProperty",
+            path: params.overrides[i].property,
+            value: params.overrides[i].value
+          },
+          spatialLayer(layer)
+        );
+      }
     }
     for (i = 0; i < params.frames.length; i += 1) {
       if (params.frames[i] * comp.frameDuration >= comp.duration - 0.0000001)

@@ -24,7 +24,7 @@ import {
   EDIT_PLAN_SCHEMA,
   LIMITS,
   PLAN_LIMITS,
-  PROPERTY_ALIASES,
+  KEY_PROPERTY_ALIASES,
   SCENE_SPEC_SCHEMA,
   VERSION,
   abbreviate,
@@ -93,7 +93,7 @@ Workflow: find the comp with ae_list_comps when the user names one, call ae_insp
 - Address existing layers by their numeric id from the inspection ({"id": 431}); layers created in the same plan by {"ref": "name"}. Never guess ids or use names as identity.
 - target: {"compId", "expectRevision"} from ae_inspect_comp; after an applied plan, the result's revision is that comp's new expectRevision, and after a project plan that creates comps, each new comp's revision is in data.createdCompRevisions[compId]. Any applied plan changes every other comp's revision, so inspect another comp again before planning there. Project targets {"project": true, "expectRevision": projectRevision from ae_status, ae_list_comps or ae_list_items} run createComp, createFolder, moveItems, renameItem, importFile, placeItem, replaceFootage, or cross-comp copyAnimation / copyEffects / recolor / createImage (with like) (addressing layers as {"compId", "id"} or {"comps", "match"}).
 - Frames are integers at the comp's real frame rate; colors are "#RRGGBB"; text fonts must be exact PostScript names from ae_list_fonts.
-- Properties: anchorPoint, position, scale, rotation, opacity. Remove keys before setting a static value. Ease: linear, hold, ease, easeIn, easeOut, custom.
+- Properties: anchorPoint, position, scale, rotation, opacity; on 3D layers also rotationX, rotationY, orientation, and position/anchorPoint/scale take [x, y, z] (switch with setLayerSwitches {threeD: true}). Remove keys before setting a static value. Ease: linear, hold, ease, easeIn, easeOut, custom.
 - Fill/stroke address shape contents by vectors paths from ae_inspect_layers; a setStroke patch may also set lineCap, lineJoin, miterLimit and dashes (null clears them). precompose returns movedLayerIds (old -> new ids).
 - Effects: addEffect with a matchName from ae_list_effects and params (matchName or exact name) checked with ae_describe_effect (native units and ranges); later ops name it by effectRef or {"index", "matchName"}. setEffectParams writes static values (replacing keys); setEffectKeys replaces a parameter's keys.
 - Detail ops are listed by name in ae_apply_plan; call ae_capabilities {ops: [names]} for exact signatures and rules.
@@ -137,6 +137,10 @@ const PLAN_NAMES = {
     "MaskSpec",
   "{shape?: MaskShape, mode?: MaskMode, inverted?: bool, feather?: [n,n], expansion?: number -16000..16000, opacity?: number 0..100, name?: string}":
     "Partial<MaskSpec>",
+  "[n,n] | [n,n,n]": "Vec",
+  // Longest first: the plain list is a prefix of this one.
+  "anchorPoint|position|scale|rotation|opacity|positionX|positionY|positionZ|rotationX|rotationY|orientation":
+    "Prop",
   "anchorPoint|position|scale|rotation|opacity": "Prop",
   "linear|hold|ease|easeIn|easeOut": "Ease",
   "{frame: int, value: MaskShape | [n,n] | number -16000..16000, ease?: Ease}[]":
@@ -251,7 +255,7 @@ const OP_NOTES: Record<string, string> = {
   sequenceLayers:
     "Where the previous layer ends: the first starts at startFrame (default 0), each next one starts where the previous visible bar ends minus overlapFrames (default 0; negative leaves a gap). Places whole layers with setTiming, like Keyframe Assistant > Sequence Layers; the macro expands, so result indices refer to the expanded plan.",
   align:
-    "Moves each layer's world box (at frame, default 0) to the comp frame or, with to: selection (2+ layers), to the union box of the listed layers; give x, y or both. Refuses parented, 3D and null layers, separated or expression-driven Position; keyed Position moves every key.",
+    "Moves each layer's on-screen box (at frame, default 0) to the comp frame or, with to: selection (2+ layers), to the union box of the listed layers; give x, y or both. 3D layers are measured through the active camera at frame and moved in X/Y, Z kept. Refuses parented and null layers, separated or expression-driven Position; keyed Position moves every key.",
   distribute:
     "3+ layers: the two outermost by box centre on the axis stay, the rest are spaced evenly between them by equal centre steps (by: centers, default) or equal gaps. Same refusals as align.",
   createFolder:
@@ -269,8 +273,9 @@ const OP_NOTES: Record<string, string> = {
   setKeyEase:
     "Re-eases existing keys of one property in place (values/times unchanged); frames omits = every key, else only those frames (unknown frame refuses INVALID_VALUE). ease takes the full Ease vocabulary incl. custom {incoming, outgoing}.",
   setSeparateDimensions:
-    "Separates/joins the layer's Position dimensions. After separating, positionX/positionY address ADBE Position_0/_1 in setProperty/setKeyframes/removeKeyframes/setKeyEase (in a later plan; inspection reports dimensionsSeparated). 3D/locked/expression-driven layers refuse.",
-  setAutoOrient: 'Sets auto-orientation: mode "off" or "alongPath" (2D layers only).',
+    "Separates/joins the layer's Position dimensions. After separating, positionX/positionY (3D layers, cameras and lights also positionZ) address ADBE Position_0/_1/_2 in setProperty/setKeyframes/removeKeyframes/setKeyEase (in a later plan; inspection reports dimensionsSeparated). Locked/expression-driven layers refuse.",
+  setAutoOrient:
+    'Sets auto-orientation: mode "off", "alongPath" or "towardCamera" (3D layers only).',
   // Stage 17 item 12 (D34): import and assets.
   importFile:
     PROJECT_HOUSEKEEPING_NOTES +
@@ -303,8 +308,9 @@ const planDescription = (expressions: boolean) =>
   "Apply one EditPlan as one undo step (dryRun compiles only); errors name operationIndex and hint.\n" +
   "plan: target {compId, expectRevision}|{project: true, expectRevision}; intent ≤200 chars; operations ≤300.\n" +
   "Types: Layer = {id}|{ref}; Effect = {ref}|{index, matchName}; Justify = left|center|right; ColorKeys = {frame, value: #RRGGBB, ease}[]; Dashes = null|{pattern: 1-3 {dash, gap}, offset?} (0-16000 or 1-60 keys); PathGeom = {vertices, inTangents, outTangents, closed}; Params = {[name]: number|bool|string}.\n" +
-  "Units: position/anchorPoint [x,y] px; scale [x,y] %; rotation deg; opacity 0-100. Custom ease: incoming/outgoing hold 1 {speed, influence}/side (3 for scale); first incoming/last outgoing speed 0. setFill/setStroke: vector patches an inspected path, group+index adds one.\n" +
-  "Op is one of:\n" +
+  "Prop = anchorPoint|position|scale|rotation|opacity|positionX/Y/Z|rotationX/Y|orientation.\n" +
+  "Units: px; scale %; Vec = [x,y], 3D [x,y,z]; rotation deg; opacity 0-100. Custom ease: incoming/outgoing hold 1 {speed, influence}/side (3 for scale); first incoming/last outgoing speed 0. setFill/setStroke: vector patches an inspected path, group+index adds one.\n" +
+  "Ops:\n" +
   CORE_OP_LINES +
   "\nMore ops (ae_capabilities {ops: [names]}): " +
   DETAIL_OPERATIONS.filter((name) => expressions || !EXPRESSION_OPERATIONS.includes(name)).join(
@@ -610,7 +616,7 @@ function capabilities(): JsonValue {
   return {
     schemaVersion: 1,
     operations: operationNames(expr),
-    properties: Object.keys(PROPERTY_ALIASES),
+    properties: Object.keys(KEY_PROPERTY_ALIASES),
     easeClasses: [...EASE_CLASSES],
     shapes: ["rect", "ellipse", "polygon", "path"],
     createdLayerTypes: BATCH_CONTRACT.layerTypes,
@@ -640,8 +646,7 @@ function capabilities(): JsonValue {
     unsupported: [
       ...(expr ? [] : ["expressions"]),
       "third-party effects (remove, enable or reorder only) and mask, custom or button effect parameters",
-      "3D layers beyond rename, blend mode, enabled, guide, switches, timing, markers, effects, replaceSource, opacity and position [x, y, z]; the 3D switch and X/Y rotation",
-      "cameras and lights",
+      "creating cameras and lights, their lens/light options and 3D materials (existing ones can be moved, rotated, renamed, retimed, reordered, parented and duplicated)",
       "saving the project"
     ]
   };
@@ -658,7 +663,7 @@ function capabilitiesOps(ops: string[]): JsonValue {
 // Default ae_inspect_comp page; larger comps also get a type summary.
 const INSPECT_PAGE = 200;
 const aliasByPath = new Map<string, string>(
-  Object.entries(PROPERTY_ALIASES).map(([alias, path]) => [path.join("/"), alias])
+  Object.entries(KEY_PROPERTY_ALIASES).map(([alias, path]) => [path.join("/"), alias])
 );
 // Compact layer line for ae_inspect_comp; details stay in ae_inspect_layers.
 function compactLayer(layer: Record<string, JsonValue>): JsonValue {

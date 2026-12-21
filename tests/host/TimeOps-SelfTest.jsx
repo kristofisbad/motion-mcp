@@ -1041,7 +1041,7 @@
       refused(
         [{ op: "freezeFrame", layer: { id: threeD.id }, frame: 3 }],
         "UNSUPPORTED",
-        "Freezing a 3D layer"
+        "Freezing a 3D solid"
       );
       refused(
         [

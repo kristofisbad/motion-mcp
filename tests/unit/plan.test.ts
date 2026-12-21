@@ -249,19 +249,16 @@ const invalid: {
     }
   },
   {
-    label: "3D layer",
+    label: "3D rotation on a 2D layer",
     code: "UNSUPPORTED",
     index: 0,
-    operations: [{ op: "setProperty", layer: { id: 431 }, property: "rotation", value: 50 }],
-    context: (c) => {
-      c.layers[0]!.threeD = true;
-    }
+    operations: [{ op: "setProperty", layer: { id: 431 }, property: "rotationY", value: 50 }]
   },
   {
     label: "camera layer",
     code: "UNSUPPORTED",
     index: 0,
-    operations: [existing],
+    operations: [{ op: "setProperty", layer: { id: 431 }, property: "opacity", value: 50 }],
     context: (c) => {
       c.layers[0]!.type = "camera";
       c.layers[0]!.effects = null;

@@ -202,11 +202,11 @@ for (const [setup, operation, code] of [
     "LAYER_LOCKED"
   ],
   [
-    "user.threeDLayer=true",
+    "",
     {
       op: "setProperty",
       layer: { id: 431 },
-      path: ["ADBE Transform Group", "ADBE Rotate Z"],
+      path: ["ADBE Transform Group", "ADBE Rotate Y"],
       value: 50
     },
     "UNSUPPORTED"
@@ -478,8 +478,7 @@ test("operation, creation, cumulative key budgets and empty batches fail before 
   }
 });
 
-// 3D layers: the host allows exactly contract.batch.threeDLayers.
-test("a 3D layer takes rename, opacity and [x, y, z] position, not other writes", () => {
+test("a 3D layer takes [x, y, z] values only, a 2D layer [x, y]", () => {
   const f = fixture();
   f.evaluate(
     "user.threeDLayer=true; user.transforms['ADBE Position'].isSpatial=true; user.transforms['ADBE Position'].value=[1,2,3]"
@@ -497,8 +496,10 @@ test("a 3D layer takes rename, opacity and [x, y, z] position, not other writes"
   assert.equal(f.evaluate("user.transforms['ADBE Position'].value.join()"), "5,6,-70");
   for (const [operation, code] of [
     [{ op: "setProperty", layer, path: position, value: [5, 6] }, "INVALID_VALUE"],
-    [{ op: "setAutoOrient", layer, mode: "off" }, "UNSUPPORTED"],
-    [{ op: "setSeparateDimensions", layer, separate: true }, "UNSUPPORTED"]
+    [
+      { op: "setProperty", layer, path: ["ADBE Transform Group", "ADBE Scale"], value: [50, 50] },
+      "INVALID_VALUE"
+    ]
   ] as [BatchOperation, string][]) {
     const refused = f.apply(f.batch([operation]));
     assert.equal(refused.error?.code, code, JSON.stringify(operation));

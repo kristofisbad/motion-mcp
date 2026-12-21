@@ -414,7 +414,13 @@ test("capabilities come from the contracts and need no AE call", async () => {
     "position",
     "scale",
     "rotation",
-    "opacity"
+    "opacity",
+    "positionX",
+    "positionY",
+    "positionZ",
+    "rotationX",
+    "rotationY",
+    "orientation"
   ]);
   assert.ok(capabilities.data.easeClasses.includes("custom"));
   assert.equal(capabilities.data.limits.operations, 300);

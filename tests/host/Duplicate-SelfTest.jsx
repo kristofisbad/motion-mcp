@@ -931,10 +931,9 @@
       "Native separated followers/keys preserved"
     );
     selection(record);
-    for (var mode = 0; mode < 2; mode += 1) {
+    for (var mode = 0; mode < 1; mode += 1) {
       write(function () {
-        if (mode === 0) separated.locked = true;
-        else separated.threeDLayer = true;
+        separated.locked = true;
       });
       try {
         var count = comp.numLayers,
@@ -960,12 +959,11 @@
             raw.indexOf('"partialChanges":false') >= 0 &&
             comp.numLayers === count &&
             revision(comp) === rev,
-          "Locked/3D source refusal prevents earlier creation " + mode
+          "Locked source refusal prevents earlier creation " + mode
         );
       } finally {
         write(function () {
           separated.locked = false;
-          separated.threeDLayer = false;
         });
       }
     }
