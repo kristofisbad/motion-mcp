@@ -57,7 +57,20 @@ export {
   type SafeArea,
   type StyleDefinition
 } from "./scene";
-export { checkFrames, checkTargets, opacityKeys, sampleFrames, structuralWarnings } from "./checks";
+export {
+  checkFrames,
+  checkTargets,
+  keyFrames,
+  opacityKeys,
+  sampleFrames,
+  structuralWarnings
+} from "./checks";
+export {
+  motionWarnings,
+  type MotionLayerReport,
+  type MotionReply,
+  type MotionSample
+} from "./motion-checks";
 export {
   IDENTITY_AFFINE,
   LAYOUT_EPSILON,

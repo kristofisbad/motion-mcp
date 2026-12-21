@@ -29,7 +29,8 @@ import {
   PROJECT_REVISION_FOR_COMP_MESSAGE
 } from "./stale-state";
 import type { CompRead } from "./shown-state";
-import { checkFrames, checkTargets, opacityKeys, structuralWarnings } from "./checks";
+import { checkFrames, checkTargets, keyFrames, opacityKeys, structuralWarnings } from "./checks";
+import { motionWarnings, type MotionReply } from "./motion-checks";
 
 export interface PlanHost {
   request(request: HostRequest, hostSessionId?: string, timeoutMs?: number): Promise<HostReply>;
@@ -538,12 +539,139 @@ export async function captureProjectContext(host: PlanHost): Promise<ProjectCont
   if (issue) throw new MotionAgentError(issue);
   return context as ProjectContext;
 }
+async function sampleMotion(
+  host: PlanHost,
+  pin: string | undefined,
+  compId: number,
+  layerIds: number[],
+  fromFrame: number,
+  toFrame: number,
+  step: number
+): Promise<MotionReply> {
+  const reply = await read(
+    host,
+    {
+      schemaVersion: 1,
+      requestId: randomUUID(),
+      method: "sampleMotion",
+      params: { compId, layerIds, fromFrame, toFrame, step }
+    } as HostRequest,
+    pin
+  );
+  return reply.result.data as unknown as MotionReply;
+}
+export interface MotionCheckSource {
+  compId: number;
+  comp: {
+    width: number;
+    height: number;
+    frameRate: number;
+    frameDuration: number;
+    durationFrames: number;
+  };
+  operations: BatchOperation[];
+  createdRefs: Record<string, number>;
+  changedLayerIds: number[];
+  converted: { operationIndex: number; createdLayerId: number }[];
+  context: PlanContext | null;
+}
+// Advisory motion checks over an applied plan: step-1 samples around the
+// plan's key frames for the changed layers (pops, jitter), and whole-comp
+// samples of the text layers (reading time, overlap). Throws on a failed
+// call; the caller keeps the outcome advisory.
+export async function motionCheckWarnings(
+  host: PlanHost,
+  pin: string | undefined,
+  source: MotionCheckSource
+): Promise<string[]> {
+  const ids = checkTargets(
+    source.operations,
+    source.createdRefs,
+    source.changedLayerIds,
+    source.converted
+  );
+  const changedIds = new Set(ids);
+  const durationFrames = Math.max(1, source.comp.durationFrames);
+  let fine: MotionReply | null = null;
+  let coarse: MotionReply | null = null;
+  const keys = keyFrames(source.operations, durationFrames);
+  if (keys.length > 0 && ids.length > 0) {
+    const from = Math.max(0, Math.min(...keys) - 2);
+    let to = Math.min(durationFrames - 1, Math.max(...keys) + 2);
+    // One sample per frame, capped at the motion sample limit.
+    if (to - from + 1 > LIMITS.motionSamples) to = from + LIMITS.motionSamples - 1;
+    fine = await sampleMotion(
+      host,
+      pin,
+      source.compId,
+      ids.slice(0, LIMITS.motionLayers),
+      from,
+      to,
+      1
+    );
+  }
+  // Coarse text sampling only when the plan touched text: changed text layers
+  // first, then the comp's other text layers known from the plan context.
+  const createdText = new Set<number>();
+  let textCreated = false;
+  for (const op of source.operations) {
+    if (op.op !== "createText") continue;
+    textCreated = true;
+    if (op.ref !== null) {
+      const id = source.createdRefs[op.ref];
+      if (id !== undefined) createdText.add(id);
+    }
+  }
+  const contextText = new Set(
+    (source.context?.layers ?? []).filter((layer) => layer.type === "text").map((layer) => layer.id)
+  );
+  const isText = (id: number) => createdText.has(id) || contextText.has(id);
+  if (textCreated || ids.some(isText)) {
+    const textIds: number[] = [];
+    const seen = new Set<number>();
+    for (const id of ids)
+      if (isText(id) && !seen.has(id)) {
+        seen.add(id);
+        textIds.push(id);
+      }
+    for (const layer of source.context?.layers ?? [])
+      if (layer.type === "text" && !seen.has(layer.id)) {
+        seen.add(layer.id);
+        textIds.push(layer.id);
+      }
+    if (textIds.length > 0) {
+      // A tenth of a second per sample, never more samples than the limit.
+      const step = Math.max(
+        1,
+        Math.round(source.comp.frameRate / 10),
+        Math.ceil(durationFrames / LIMITS.motionSamples)
+      );
+      coarse = await sampleMotion(
+        host,
+        pin,
+        source.compId,
+        textIds.slice(0, LIMITS.motionLayers),
+        0,
+        durationFrames - 1,
+        step
+      );
+    }
+  }
+  const warnings = motionWarnings(fine, coarse, changedIds);
+  if (fine?.truncated === true || coarse?.truncated === true)
+    warnings.push(
+      "Check: motion checks were cut short (large plan); review the motion with ae_render_frame."
+    );
+  return warnings;
+}
 export interface ApplyPlanOptions {
   requestId: string;
   dryRun?: boolean;
   ownerActions?: readonly OwnerAction[];
   // Output Cycle presets (D16): where the template is read and presets written.
   presetIo?: PresetIo;
+  // Scene builds run the motion checks themselves once, on the final state.
+  motionChecks?: boolean;
 }
 export async function applyPlan(
   host: PlanHost,
@@ -1264,9 +1392,9 @@ export async function applyPlan(
     }
     const checks: string[] = [];
     if (result.status === "ok" && compId !== null) {
+      const comp = (current.result.data as { comp?: Record<string, number> }).comp ?? {};
       // Advisory only: a failed check never changes the applied outcome.
       try {
-        const comp = (current.result.data as { comp?: Record<string, number> }).comp ?? {};
         const ids = checkTargets(
           compiled.batch.operations,
           (result.data as { createdRefs?: Record<string, number> } | null)?.createdRefs ?? {},
@@ -1305,6 +1433,37 @@ export async function applyPlan(
         }
       } catch {
         checks.push("Check: structural check unavailable; render frames to verify.");
+      }
+      // Motion checks sit in their own fence: a failure adds nothing and
+      // never removes the structural warnings above.
+      try {
+        if (options.motionChecks !== false)
+          checks.push(
+            ...(await motionCheckWarnings(host, reply.hostSessionId, {
+              compId,
+              comp: {
+                width: comp.width ?? 0,
+                height: comp.height ?? 0,
+                frameRate: comp.frameRate ?? 1 / (comp.frameDuration ?? 1),
+                frameDuration: comp.frameDuration ?? 1,
+                durationFrames: comp.durationFrames ?? 1
+              },
+              operations: compiled.batch.operations,
+              createdRefs:
+                (result.data as { createdRefs?: Record<string, number> } | null)?.createdRefs ?? {},
+              changedLayerIds: result.changedLayerIds,
+              converted: Array.isArray((result.data as { converted?: unknown }).converted)
+                ? (
+                    result.data as {
+                      converted: { operationIndex: number; createdLayerId: number }[];
+                    }
+                  ).converted
+                : [],
+              context: "layers" in context ? context : null
+            }))
+          );
+      } catch {
+        // Advisory only: a failed motion check adds no warning.
       }
     }
     let resultData: JsonValue = result.data;

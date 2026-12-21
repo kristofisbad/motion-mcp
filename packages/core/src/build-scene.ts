@@ -14,10 +14,12 @@ import {
   type ToolResult
 } from "@motion-mcp/contracts";
 import { MotionAgentError } from "./errors";
+import { compilePlan } from "./plan-compiler";
 import {
   applyPlan,
   capturePlanContext,
   captureProjectContext,
+  motionCheckWarnings,
   type PlanHost
 } from "./plan-executor";
 import { compileScene, type CompiledScene, type SceneTextFit } from "./scene";
@@ -210,7 +212,7 @@ export async function buildScene(
       compiled.comp
     ]),
     project,
-    { requestId: requestId + "-comp" }
+    { requestId: requestId + "-comp", motionChecks: false }
   );
   if (!finish(comp)) return result;
   result.compId = (comp.data as { createdCompRefs: Record<string, number> }).createdCompRefs.scene!;
@@ -248,16 +250,16 @@ export async function buildScene(
     if ("failed" in inspected) return partialFailure(inspected.failed);
     context = inspected.context;
   }
-  const layers = await applyPlan(
-    host,
-    plan(
-      { compId: result.compId, expectRevision: context.revision },
-      "Build scene: " + scene.comp.name,
-      compiled.operations
-    ),
-    context,
-    { requestId: requestId + "-layers" }
+  const layersPlan = plan(
+    { compId: result.compId, expectRevision: context.revision },
+    "Build scene: " + scene.comp.name,
+    compiled.operations
   );
+  const layersContext = context;
+  const layers = await applyPlan(host, layersPlan, layersContext, {
+    requestId: requestId + "-layers",
+    motionChecks: false
+  });
   if (!finish(layers)) {
     if (layers.error?.operationIndex !== undefined) {
       const owner = compiled.owners[layers.error.operationIndex];
@@ -329,7 +331,7 @@ export async function buildScene(
         fixes
       ),
       context,
-      { requestId: requestId + "-fit" }
+      { requestId: requestId + "-fit", motionChecks: false }
     );
     if (finish(fit, false)) {
       // Earlier warnings about fitted texts describe the pre-fit size: replace
@@ -351,6 +353,37 @@ export async function buildScene(
         }
     }
   }
+  // Motion checks run once here, on the final state: every applied plan ran
+  // with motionChecks off, so no stale or duplicate warnings survive the fit.
+  const finalCompId = result.compId;
+  if (result.status === "ok" && finalCompId !== null)
+    try {
+      result.warnings.push(
+        ...(await motionCheckWarnings(host, context.hostSessionId, {
+          compId: finalCompId,
+          comp: {
+            width: context.comp.width,
+            height: context.comp.height,
+            frameRate: context.comp.frameRate,
+            frameDuration: context.comp.frameDuration,
+            durationFrames: Math.max(
+              1,
+              Math.round(context.comp.durationSeconds / context.comp.frameDuration)
+            )
+          },
+          operations: compilePlan(layersPlan, layersContext).batch.operations,
+          createdRefs: result.layers,
+          changedLayerIds: layers.changedLayerIds,
+          converted: Array.isArray((layers.data as { converted?: unknown } | null)?.converted)
+            ? (layers.data as { converted: { operationIndex: number; createdLayerId: number }[] })
+                .converted
+            : [],
+          context
+        }))
+      );
+    } catch {
+      // Advisory only: a failed motion check adds no warning.
+    }
   return result;
 }
 export function sceneSummary(build: SceneBuild): JsonValue {

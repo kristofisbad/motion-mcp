@@ -50,6 +50,9 @@ export const LIMITS = {
   busyWaitMs: 2000,
   // Post-apply structural checks: layers per check (frames share renderFrames).
   checkLayers: 100,
+  // Post-apply motion checks: layers per sampleMotion call and sampled frames.
+  motionLayers: 40,
+  motionSamples: 300,
   // ae_explain_comp: layers per page, and per-layer entry/text bounds.
   explainPage: 50,
   explainKeyed: 100,
@@ -146,6 +149,17 @@ export const HOST_CONTRACT = {
         frames: { type: "frames", max: LIMITS.renderFrames, required: true }
       }
     },
+    // Post-apply motion checks: per-frame transform samples over a frame range.
+    sampleMotion: {
+      mutates: false,
+      params: {
+        compId: { type: "id", required: true },
+        layerIds: { type: "ids", max: LIMITS.motionLayers, required: true },
+        fromFrame: { type: "frame", required: true },
+        toFrame: { type: "frame", required: true },
+        step: { type: "frame", required: true }
+      }
+    },
     listComps: {
       mutates: false,
       params: { offset: { type: "offset" }, limit: { type: "limit", max: LIMITS.compPage } }
@@ -224,6 +238,13 @@ export interface HostParams {
   renderPreview: { compId?: number; frames: number[]; overrides: PreviewOverride[] };
   removePreview: { compId: number };
   checkLayers: { compId: number; layerIds: number[]; frames: number[] };
+  sampleMotion: {
+    compId: number;
+    layerIds: number[];
+    fromFrame: number;
+    toFrame: number;
+    step: number;
+  };
   applyBatch: { batch: HostBatch };
 }
 export type HostRequest = {
@@ -468,6 +489,12 @@ export function validateHostRequest(
       return false;
     if (spec.type === "batch" && batchProblem(item, ownerActions) !== undefined) return false;
     if (spec.type === "overrides" && previewOverridesProblem(item, spec.max) !== undefined)
+      return false;
+  }
+  if (value.method === "sampleMotion") {
+    const params = value.params as { fromFrame: number; toFrame: number; step: number };
+    if (params.step < 1 || params.toFrame < params.fromFrame) return false;
+    if (Math.floor((params.toFrame - params.fromFrame) / params.step) + 1 > LIMITS.motionSamples)
       return false;
   }
   return isJsonValue(value.params);

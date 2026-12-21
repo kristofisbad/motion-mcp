@@ -319,6 +319,15 @@
           }
         }
       }
+    if (request.method === "sampleMotion") {
+      if (request.params.step < 1 || request.params.toFrame < request.params.fromFrame)
+        fail("VALIDATION_FAILED", "Invalid motion sample range.");
+      if (
+        Math.floor((request.params.toFrame - request.params.fromFrame) / request.params.step) + 1 >
+        contract.limits.motionSamples
+      )
+        fail("VALIDATION_FAILED", "Too many motion samples.");
+    }
   }
   function project() {
     if (!app.project) fail("NO_PROJECT", "Open a project in AE.");
@@ -1952,8 +1961,25 @@
       matrix[1] * anchor[0] + matrix[3] * anchor[1] + matrix[5]
     ];
   }
+  // Comp-space corner box of a layer-space rect through a 2D matrix:
+  // [left, top, right, bottom].
+  function cornerBox(matrix, rect) {
+    var corners = [rect[0], rect[1], rect[2], rect[1], rect[2], rect[3], rect[0], rect[3]],
+      box = null,
+      k,
+      x,
+      y;
+    for (k = 0; k < 8; k += 2) {
+      x = matrix[0] * corners[k] + matrix[2] * corners[k + 1] + matrix[4];
+      y = matrix[1] * corners[k] + matrix[3] * corners[k + 1] + matrix[5];
+      if (!box) box = [x, y, x, y];
+      else
+        box = [Math.min(box[0], x), Math.min(box[1], y), Math.max(box[2], x), Math.max(box[3], y)];
+    }
+    return box;
+  }
   function measureLayerWorld(layer, time) {
-    var matrix, rect, group, anchor, corners, k, x, y, box;
+    var matrix, rect, group, anchor, box;
     matrix = layerMatrix(layer, time, 0);
     if (!matrix) return null;
     rect = layerInkRect(layer, time);
@@ -1962,15 +1988,7 @@
     if (!group) return null;
     anchor = evaluated(group, "ADBE Anchor Point", time);
     if (!anchor || anchor.length < 2) return null;
-    corners = [rect[0], rect[1], rect[2], rect[1], rect[2], rect[3], rect[0], rect[3]];
-    box = null;
-    for (k = 0; k < 8; k += 2) {
-      x = matrix[0] * corners[k] + matrix[2] * corners[k + 1] + matrix[4];
-      y = matrix[1] * corners[k] + matrix[3] * corners[k + 1] + matrix[5];
-      if (!box) box = [x, y, x, y];
-      else
-        box = [Math.min(box[0], x), Math.min(box[1], y), Math.max(box[2], x), Math.max(box[3], y)];
-    }
+    box = cornerBox(matrix, rect);
     return {
       box: [box[0], box[1], box[2] - box[0], box[3] - box[1]],
       anchor: [
@@ -1990,10 +2008,6 @@
       time,
       matrix,
       rect,
-      corners,
-      k,
-      x,
-      y,
       box,
       source,
       inStart,
@@ -2016,21 +2030,7 @@
         if (layer instanceof AVLayer || layer instanceof TextLayer || layer instanceof ShapeLayer) {
           matrix = layerMatrix(layer, time, 0);
           rect = layerRect(layer, time);
-          if (matrix && rect) {
-            corners = [rect[0], rect[1], rect[2], rect[1], rect[2], rect[3], rect[0], rect[3]];
-            for (k = 0; k < 8; k += 2) {
-              x = matrix[0] * corners[k] + matrix[2] * corners[k + 1] + matrix[4];
-              y = matrix[1] * corners[k] + matrix[3] * corners[k + 1] + matrix[5];
-              if (!box) box = [x, y, x, y];
-              else
-                box = [
-                  Math.min(box[0], x),
-                  Math.min(box[1], y),
-                  Math.max(box[2], x),
-                  Math.max(box[3], y)
-                ];
-            }
-          }
+          if (matrix && rect) box = cornerBox(matrix, rect);
         }
         frames[frames.length] = {
           frame: params.frames[j],
@@ -2053,6 +2053,200 @@
       };
     }
     return { compId: comp.id, width: comp.width, height: comp.height, layers: layers };
+  }
+  // Transform properties whose hold keys and expressions move a layer.
+  var MOTION_TRANSFORM_PROPS = [
+    "ADBE Anchor Point",
+    "ADBE Position",
+    "ADBE Position_0",
+    "ADBE Position_1",
+    "ADBE Scale",
+    "ADBE Rotate Z",
+    "ADBE Opacity"
+  ];
+  // Motion sampling stops after this budget; unfinished layers are dropped.
+  var MOTION_BUDGET_MS = 3000;
+  function round3(value) {
+    return typeof value === "number" ? Math.round(value * 1000) / 1000 : null;
+  }
+  // Read-only per-frame motion samples over a frame range (post-apply checks).
+  function sampleMotion(params) {
+    var comp = getComp(params.compId),
+      started = new Date().getTime(),
+      layers = [],
+      truncated = false,
+      i,
+      j,
+      k,
+      layer,
+      chain,
+      group,
+      property,
+      name,
+      keys,
+      frame,
+      time,
+      matrix,
+      rect,
+      box,
+      anchor,
+      opacity,
+      det,
+      sample,
+      samples,
+      inStart,
+      inEnd,
+      count,
+      holdFrames,
+      seen,
+      hold,
+      expression,
+      matte,
+      text,
+      source,
+      doc,
+      animated,
+      depth;
+    if (params.toFrame * comp.frameDuration >= comp.duration - 0.0000001)
+      fail("INVALID_VALUE", "Motion sample frames must be inside the comp duration.");
+    for (i = 0; i < params.layerIds.length; i += 1) {
+      if (new Date().getTime() - started > MOTION_BUDGET_MS) {
+        truncated = true;
+        break;
+      }
+      layer = project().layerByID(params.layerIds[i]);
+      if (!layer || !layer.containingComp || layer.containingComp.id !== comp.id) {
+        layers[layers.length] = { id: params.layerIds[i], missing: true };
+        continue;
+      }
+      // Hold jumps and expressions anywhere in the parent chain move the layer.
+      holdFrames = [];
+      seen = {};
+      expression = false;
+      chain = layer;
+      depth = 0;
+      while (chain && depth <= contract.limits.inspectLayers) {
+        group = chain.property("ADBE Transform Group");
+        if (group) {
+          for (j = 0; j < MOTION_TRANSFORM_PROPS.length; j += 1) {
+            name = MOTION_TRANSFORM_PROPS[j];
+            property = group.property(name);
+            if (!property) continue;
+            if (typeof KeyframeInterpolationType !== "undefined") {
+              keys = property.numKeys;
+              for (k = 2; k <= keys; k += 1) {
+                try {
+                  if (property.keyOutInterpolationType(k - 1) === KeyframeInterpolationType.HOLD) {
+                    hold = Math.round(property.keyTime(k) / comp.frameDuration);
+                    if (!own(seen, "$" + hold)) {
+                      seen["$" + hold] = true;
+                      holdFrames[holdFrames.length] = hold;
+                    }
+                  }
+                } catch (keyError) {}
+              }
+            }
+            try {
+              if (
+                property.expressionEnabled &&
+                typeof property.expression === "string" &&
+                property.expression !== ""
+              )
+                expression = true;
+            } catch (expressionError) {}
+          }
+        }
+        chain = chain.parent;
+        depth += 1;
+      }
+      holdFrames.sort(function (a, b) {
+        return a - b;
+      });
+      matte = false;
+      try {
+        if (typeof layer.isTrackMatte === "boolean") matte = layer.isTrackMatte;
+      } catch (matteError) {}
+      text = null;
+      if (layer instanceof TextLayer) {
+        source = layer.property("ADBE Text Properties");
+        source = source ? source.property("ADBE Text Document") : null;
+        if (source) {
+          try {
+            doc = source.value;
+            animated = source.numKeys > 0;
+            if (!animated) {
+              try {
+                animated = !!(source.expressionEnabled && source.expression);
+              } catch (textExpressionError) {}
+            }
+            text = {
+              text: doc && typeof doc.text === "string" ? doc.text.substr(0, 400) : "",
+              animated: !!animated
+            };
+          } catch (textError) {}
+        }
+      }
+      samples = [];
+      inStart = Math.min(layer.inPoint, layer.outPoint);
+      inEnd = Math.max(layer.inPoint, layer.outPoint);
+      count = Math.floor((params.toFrame - params.fromFrame) / params.step) + 1;
+      for (j = 0; j < count; j += 1) {
+        if (new Date().getTime() - started > MOTION_BUDGET_MS) {
+          truncated = true;
+          break;
+        }
+        frame = params.fromFrame + j * params.step;
+        time = frame * comp.frameDuration;
+        sample = null;
+        if (time >= inStart && time < inEnd) {
+          matrix = layerMatrix(layer, time, 0);
+          if (matrix) {
+            group = layer.property("ADBE Transform Group");
+            anchor = group ? evaluated(group, "ADBE Anchor Point", time) : null;
+            opacity = group ? evaluated(group, "ADBE Opacity", time) : null;
+            if (anchor && anchor.length >= 2 && typeof opacity === "number") {
+              det = matrix[0] * matrix[3] - matrix[1] * matrix[2];
+              rect = layerRect(layer, time);
+              box = rect ? cornerBox(matrix, rect) : null;
+              sample = [
+                round3(matrix[0] * anchor[0] + matrix[2] * anchor[1] + matrix[4]),
+                round3(matrix[1] * anchor[0] + matrix[3] * anchor[1] + matrix[5]),
+                round3(Math.sqrt(Math.abs(det))),
+                round3(opacity),
+                box ? round3(box[0]) : null,
+                box ? round3(box[1]) : null,
+                box ? round3(box[2]) : null,
+                box ? round3(box[3]) : null
+              ];
+            }
+          }
+        }
+        samples[samples.length] = sample;
+      }
+      if (truncated) break;
+      layers[layers.length] = {
+        id: layer.id,
+        name: layer.name,
+        type: kind(layer),
+        enabled: !!layer.enabled,
+        threeD: !!layer.threeDLayer,
+        isMatte: matte,
+        transformExpression: expression,
+        holdFrames: holdFrames,
+        text: text,
+        samples: samples
+      };
+    }
+    return {
+      compId: comp.id,
+      width: comp.width,
+      height: comp.height,
+      frameRate: comp.frameRate,
+      fromFrame: params.fromFrame,
+      step: params.step,
+      truncated: truncated,
+      layers: layers
+    };
   }
   // Writes PNGs under names the host chooses; saveFrameToPng finishes
   // asynchronously, so the caller waits for complete files (D4).
@@ -2636,6 +2830,7 @@
       else if (request.method === "panelContext") data = panelContext(request.params);
       else if (request.method === "selectLayers") data = selectLayers(request.params);
       else if (request.method === "checkLayers") data = checkLayers(request.params);
+      else if (request.method === "sampleMotion") data = sampleMotion(request.params);
       else if (request.method === "renderFrame")
         data = renderFrame(request.params, request.requestId);
       else if (request.method === "renderPreview")
@@ -2654,7 +2849,8 @@
       if (
         request.method === "inspectLayers" ||
         request.method === "explainLayers" ||
-        request.method === "checkLayers"
+        request.method === "checkLayers" ||
+        request.method === "sampleMotion"
       )
         result.revision = stateRevision(getComp(data.compId));
     } catch (error) {

@@ -11,11 +11,15 @@ the layer is on its time range:
 
 - completely or mostly off-screen,
 - invisible (opacity 0),
-- empty text.
+- empty text,
+- motion over time, from sampled frames: a one-frame jump or size change
+  (pop), direction-flip jitter, text readable for too short a time, and two
+  text layers resting on top of each other.
 
 Entrances that start off-screen or transparent are not flagged; only where a
 layer ends up counts. Treat every `Check:` warning as a problem to fix or to
-explain.
+explain: an intended hard cut (hold keys), an expression-driven wiggle or a
+deliberate shadow copy may be explained instead of fixed.
 
 ## 2. Look at the result
 
@@ -52,8 +56,8 @@ value without changing the project, pass `overrides` (for example
 effect parameters use `["ADBE Effect Parade", "1", "<param matchName>"]`): it
 renders a temporary copy and returns the comp's revision afterwards.
 
-Warnings cover only geometry and opacity; overlap, contrast and timing need
-your eyes on the render.
+Warnings cover geometry, opacity and sampled motion over time; contrast and
+subtle timing still need your eyes on the render.
 
 When the request built or restyled a whole scene (not a single tweak), also
 look at it as a viewer, from frames across the whole animation:

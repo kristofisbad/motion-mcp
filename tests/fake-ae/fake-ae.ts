@@ -167,6 +167,17 @@ export interface FakeVectorNode {
   // take expressions, AE 2026); the inspection lists the driven names.
   transform?: Record<string, FakeDashSlot>;
 }
+// Transform matchNames whose hold keys and expressions move a layer; mirrors
+// the host's sampleMotion property list.
+const MOTION_TRANSFORM_PROPS = [
+  "ADBE Anchor Point",
+  "ADBE Position",
+  "ADBE Position_0",
+  "ADBE Position_1",
+  "ADBE Scale",
+  "ADBE Rotate Z",
+  "ADBE Opacity"
+] as const;
 const VECTORS = BATCH_CONTRACT.shapes;
 const SHAPE_MODIFIERS = BATCH_CONTRACT.shapeModifiers.types;
 // The seven dash slots by setExpression field name, in native order (each
@@ -2983,6 +2994,100 @@ export class FakeAe implements PlanHost {
               position[1]! + half[1]!
             ],
       ...(layer.text ? { emptyText: layer.text.text.trim() === "" } : {})
+    };
+  }
+  // Mirror of the host's sampleMotion: per-frame transform samples plus hold
+  // jumps, expressions, matte use and text state for post-apply motion checks.
+  private motionLayer(
+    comp: FakeComp,
+    id: number,
+    params: { fromFrame: number; toFrame: number; step: number }
+  ): JsonValue {
+    const layer = comp.layers.find((entry) => entry.id === id);
+    if (!layer) return { id, missing: true };
+    const round3 = (value: number) => Math.round(value * 1000) / 1000;
+    // Hold jumps and expressions anywhere in the parent chain move the layer.
+    const holdFrames = new Set<number>();
+    let transformExpression = false;
+    let chain: FakeLayer | undefined = layer;
+    while (chain) {
+      for (const property of chain.properties) {
+        if (!(MOTION_TRANSFORM_PROPS as readonly string[]).includes(property.path[1]!)) continue;
+        const keys = [...property.keys].sort((a, b) => a.time - b.time);
+        for (let k = 1; k < keys.length; k += 1)
+          if (keys[k - 1]!.key.interpolation === "hold")
+            holdFrames.add(Math.round(keys[k]!.time / comp.frameDuration));
+        if (
+          property.expressionEnabled &&
+          typeof property.expression === "string" &&
+          property.expression !== ""
+        )
+          transformExpression = true;
+      }
+      chain =
+        chain.parentId === null
+          ? undefined
+          : comp.layers.find((entry) => entry.id === chain!.parentId);
+    }
+    const isMatte = comp.layers.some((other) => other.trackMatte?.layerId === layer.id);
+    let text: JsonValue = null;
+    if (layer.type === "text") {
+      const source = layer.properties.find(
+        (property) => property.path.join("/") === TEXT_DOCUMENT_PATH.join("/")
+      );
+      const current =
+        source && typeof source.value === "string" ? source.value : (layer.text?.text ?? "");
+      const animated =
+        (source?.keys.length ?? 0) > 0 ||
+        (source?.expressionEnabled === true &&
+          typeof source.expression === "string" &&
+          source.expression !== "");
+      text = { text: current.substr(0, 400), animated };
+    }
+    const samples: JsonValue[] = [];
+    const inStart = Math.min(layer.timing.inPoint, layer.timing.outPoint);
+    const inEnd = Math.max(layer.timing.inPoint, layer.timing.outPoint);
+    const count = Math.floor((params.toFrame - params.fromFrame) / params.step) + 1;
+    for (let j = 0; j < count; j += 1) {
+      const frame = params.fromFrame + j * params.step;
+      const time = frame * comp.frameDuration;
+      let sample: JsonValue = null;
+      if (time >= inStart && time < inEnd) {
+        const matrix = this.layerMatrix(layer, comp, time);
+        if (matrix) {
+          const anchor = this.evalProp(layer, "ADBE Anchor Point", time) as number[];
+          const opacity = this.evalProp(layer, "ADBE Opacity", time) as number;
+          if (anchor && anchor.length >= 2 && typeof opacity === "number") {
+            const rect = this.layerInkRect(layer);
+            const world = rect ? measureWorld2D(matrix, rect, [anchor[0]!, anchor[1]!]) : null;
+            const spot = applyAffine(matrix, anchor[0]!, anchor[1]!);
+            const det = matrix[0]! * matrix[3]! - matrix[1]! * matrix[2]!;
+            sample = [
+              round3(spot[0]),
+              round3(spot[1]),
+              round3(Math.sqrt(Math.abs(det))),
+              round3(opacity),
+              world ? round3(world.box[0]) : null,
+              world ? round3(world.box[1]) : null,
+              world ? round3(world.box[0] + world.box[2]) : null,
+              world ? round3(world.box[1] + world.box[3]) : null
+            ];
+          }
+        }
+      }
+      samples.push(sample);
+    }
+    return {
+      id: layer.id,
+      name: layer.name,
+      type: layer.type,
+      enabled: layer.enabled ?? true,
+      threeD: layer.threeD,
+      isMatte,
+      transformExpression,
+      holdFrames: [...holdFrames].sort((a, b) => a - b),
+      text,
+      samples
     };
   }
   // Matted RGBA like saveFrameToPng: background RGB at alpha 0, one white mark per layer.
@@ -7654,6 +7759,21 @@ export class FakeAe implements PlanHost {
               )
             };
           })
+        };
+      } else if (request.method === "sampleMotion") {
+        const comp = this.comp(request.params.compId);
+        revision = this.revision(comp.id);
+        if (request.params.toFrame * comp.frameDuration >= comp.durationSeconds - 0.0000001)
+          reject("INVALID_VALUE", "Motion sample frame outside the comp.");
+        data = {
+          compId: comp.id,
+          width: comp.width,
+          height: comp.height,
+          frameRate: comp.frameRate,
+          fromFrame: request.params.fromFrame,
+          step: request.params.step,
+          truncated: false,
+          layers: request.params.layerIds.map((id) => this.motionLayer(comp, id, request.params))
         };
       } else if (request.method === "listItems") {
         const offset = request.params.offset ?? 0,

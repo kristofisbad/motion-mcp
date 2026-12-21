@@ -146,12 +146,9 @@ export function checkTargets(
   }
   return [...new Set(ids)].filter((id) => !deleted.has(id)).slice(0, LIMITS.checkLayers);
 }
-// Key and timing frames inside the comp; the comp's current frame otherwise.
-export function checkFrames(
-  operations: BatchOperation[],
-  durationFrames: number,
-  currentFrame: number
-): number[] {
+// All key and timing frames the plan wrote inside the comp, unsampled; empty
+// when the plan wrote no key frames.
+export function keyFrames(operations: BatchOperation[], durationFrames: number): number[] {
   const frames: number[] = [];
   for (const op of operations) {
     if (op.op === "setKeyframes") for (const key of op.keys) frames.push(key.frame);
@@ -196,6 +193,16 @@ export function checkFrames(
     if (op.op === "setMaskKeys") for (const key of op.keys) frames.push(key.frame);
   }
   const inside = frames.filter((frame) => frame >= 0 && frame < durationFrames);
+  return inside;
+}
+// Key and timing frames inside the comp, sampled down to the check frame
+// limit; the comp's current frame when the plan wrote none.
+export function checkFrames(
+  operations: BatchOperation[],
+  durationFrames: number,
+  currentFrame: number
+): number[] {
+  const inside = keyFrames(operations, durationFrames);
   return inside.length > 0
     ? sampleFrames(inside)
     : [Math.max(0, Math.min(durationFrames - 1, currentFrame))];
