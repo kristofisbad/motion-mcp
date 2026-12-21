@@ -18,7 +18,7 @@ import {
 } from "@motion-mcp/core";
 import type { KeyConfig } from "../../../../scripts/api-providers.mjs";
 import { createAeMcpServer } from "../../../mcp-server/src/server";
-import { readPairing } from "../bridge/embedded";
+import { ownBridgeToken, readPairing } from "../bridge/embedded";
 import { createAnthropicApi } from "./api-anthropic";
 import { createOpenAiApi } from "./api-openai";
 import { readUserInstructions } from "./instructions";
@@ -370,6 +370,8 @@ export class InPanelChild extends EventEmitter {
 
 export interface InPanelSpawnOptions {
   extensionPath: string;
+  // Whether the panel itself runs the bridge; without it no token is sent.
+  isBridgeReady: () => boolean;
   model: string | null;
   effort: string | null;
   resume: string | null;
@@ -381,7 +383,10 @@ export function inPanelSpawn(options: InPanelSpawnOptions): ChildProcessWithoutN
   const paths = userPaths();
   return new InPanelChild({
     keyFile: paths.keyFile,
-    tokenSupplier: () => readPairing(options.extensionPath).token,
+    tokenSupplier: ownBridgeToken(
+      () => readPairing(options.extensionPath).token,
+      options.isBridgeReady
+    ),
     sessionsDir: paths.sessionsDir,
     auditDir: paths.auditDir,
     model: options.model,

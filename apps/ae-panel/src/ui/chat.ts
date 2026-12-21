@@ -51,6 +51,7 @@ export interface ChatOptions {
   host: ChatHost;
   storage?: Pick<Storage, "getItem" | "setItem"> | undefined;
   isMcpHttpReady?: (() => boolean) | undefined;
+  isBridgeReady?: (() => boolean) | undefined;
 }
 export interface Chat {
   // Connection result from the bridge status line ("ok", "error" or "idle").
@@ -2090,6 +2091,7 @@ export function startChat(
       undefined,
       {
         ...(options.isMcpHttpReady ? { isMcpHttpReady: options.isMcpHttpReady } : {}),
+        ...(options.isBridgeReady ? { isBridgeReady: options.isBridgeReady } : {}),
         resolveComp
       }
     );

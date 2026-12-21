@@ -405,6 +405,7 @@ test("only a plan that changed AE counts as an undo step", async () => {
 test("api backend uses the in-process child without spawning wsl.exe", async () => {
   const wslCalls: { command: string; args: string[] }[] = [];
   const apiCalls: {
+    isBridgeReady?: () => boolean;
     extensionPath: string;
     model: string | null;
     effort: string | null;
@@ -434,6 +435,9 @@ test("api backend uses the in-process child without spawning wsl.exe", async () 
   agent.setEffort("high");
   agent.send("go");
   assert.equal(wslCalls.length, 0, "no wsl.exe spawn on the API backend");
+  // Without the panel's word that its own bridge runs, no token may be sent.
+  assert.equal(apiCalls[0]!.isBridgeReady!(), false);
+  for (const call of apiCalls) delete call.isBridgeReady;
   assert.deepEqual(apiCalls[0], {
     extensionPath: "C:/ext",
     model: "mistral-large-latest",
@@ -447,6 +451,7 @@ test("api backend uses the in-process child without spawning wsl.exe", async () 
   await tick();
   agent.setModel("mistral-small-latest");
   agent.send("next");
+  delete apiCalls[1]!.isBridgeReady;
   assert.deepEqual(apiCalls[1], {
     extensionPath: "C:/ext",
     model: "mistral-small-latest",

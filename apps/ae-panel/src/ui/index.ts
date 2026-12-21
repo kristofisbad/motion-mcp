@@ -314,6 +314,7 @@ try {
   chat = startChat(requireNode, extensionPath(), {
     storage,
     isMcpHttpReady: () => mcpHttpReady,
+    isBridgeReady: () => bridge?.ownsBridge() === true,
     host: {
       async listComps() {
         const data = (await readHost("listComps", { limit: LIMITS.compPage })) as {

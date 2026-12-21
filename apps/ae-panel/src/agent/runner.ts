@@ -138,6 +138,7 @@ export type ApiSpawn = (options: InPanelSpawnOptions) => ChildProcessWithoutNull
 export type SubscriptionMode = "native" | "wsl" | null;
 export interface NativeClaudeOptions {
   isMcpHttpReady?: () => boolean;
+  isBridgeReady?: () => boolean;
   readToken?: (extensionPath: string) => string;
   userDataDir?: string;
   fs?: NativePrepFs;
@@ -803,6 +804,7 @@ export function createAgent(
     if (activeBackend() === "api") {
       process = apiSpawn({
         extensionPath: config.extensionPath ?? "",
+        isBridgeReady: () => nativeOptions?.isBridgeReady?.() === true,
         model: config.apiModel ?? null,
         effort: config.effort ?? null,
         resume: sessionId,

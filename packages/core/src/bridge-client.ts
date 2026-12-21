@@ -78,7 +78,8 @@ export class AeBridgeClient {
         typeof this.options.port === "function"
           ? this.options.port()
           : (this.options.port ?? BRIDGE_PORT);
-    } catch {
+    } catch (error) {
+      if (error instanceof MotionAgentError) throw error;
       throw new MotionAgentError(
         agentError("AUTH_FAILED", "Pairing file could not be read.", {
           hint: "Reinstall the Motion MCP panel and reopen it in After Effects."

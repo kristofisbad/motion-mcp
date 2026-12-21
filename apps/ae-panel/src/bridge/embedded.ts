@@ -4,9 +4,18 @@ import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { WebSocket } from "ws";
-import { BRIDGE_PORT, MCP_HTTP_PORT, isId, isRecord, isToken, LIMITS } from "@motion-mcp/contracts";
+import {
+  BRIDGE_PORT,
+  MCP_HTTP_PORT,
+  agentError,
+  isId,
+  isRecord,
+  isToken,
+  LIMITS
+} from "@motion-mcp/contracts";
 import {
   AeBridgeClient,
+  MotionAgentError,
   createAuditLog,
   startBridge,
   userPaths,
@@ -20,7 +29,7 @@ export interface Pairing {
   token: string;
 }
 export interface Startup {
-  state: "STARTED" | "OWNED_RUNNING" | "EXISTING_INSTANCE";
+  state: "STARTED" | "OWNED_RUNNING";
   port: number;
 }
 let owned: BridgeHandle | undefined;
@@ -120,16 +129,16 @@ export async function ensureBridge(pairing: Pairing): Promise<Startup> {
       ownedToken = pairing.token;
       return { state: "STARTED" as const, port: handle.port };
     })
-    .catch(async (error: unknown) => {
+    .catch((error: unknown) => {
       if (!isRecord(error) || error.code !== "EADDRINUSE") throw error;
-      // A bound port is not proof of compatibility. Authenticate as a non-host.
-      const probe = new AeBridgeClient({ port: pairing.port, token: pairing.token });
-      try {
-        await probe.connect();
-      } finally {
-        await probe.close();
-      }
-      return { state: "EXISTING_INSTANCE" as const, port: pairing.port };
+      // Never contact whatever holds the port: it may be another program
+      // waiting for the token. A second AE could not share the bridge anyway
+      // (one panel per bridge), so both are reported alike.
+      throw new Error(
+        "Port " +
+          pairing.port +
+          " is in use by another After Effects or app. Close it; the panel retries by itself."
+      );
     });
   starting = attempt;
   try {
@@ -138,11 +147,29 @@ export async function ensureBridge(pairing: Pairing): Promise<Startup> {
     if (starting === attempt) starting = undefined;
   }
 }
+// True only while this process itself listens on the bridge port. Everything
+// in the panel that sends the token to that port checks it first.
+export function ownsBridge(): boolean {
+  return owned?.isListening() === true;
+}
 export async function shutdownOwnedBridge(): Promise<void> {
   const active = owned;
   owned = undefined;
   ownedToken = undefined;
   if (active?.isListening()) await active.close();
+}
+
+// A token supplier that refuses while the panel's own bridge is not running.
+export function ownBridgeToken(read: () => string, ready: () => boolean): () => string {
+  return () => {
+    if (!ready())
+      throw new MotionAgentError(
+        agentError("AE_NOT_CONNECTED", "The panel's own bridge is not running.", {
+          hint: "Check the panel's status line; another After Effects or app may hold its port."
+        })
+      );
+    return read();
+  };
 }
 
 // The MCP HTTP endpoint shares one AeBridgeClient to the panel's own bridge
@@ -154,7 +181,10 @@ export async function ensureMcpHttp(pairing: Pairing): Promise<McpHttpStartup> {
     return { state: "OWNED_RUNNING", port: ownedHttp.port };
   }
   if (startingHttp !== undefined) return startingHttp;
-  const client = new AeBridgeClient({ port: pairing.port, token: pairing.token });
+  const client = new AeBridgeClient({
+    port: pairing.port,
+    token: ownBridgeToken(() => pairing.token, ownsBridge)
+  });
   const audit = createAuditLog(userPaths().auditDir, randomUUID());
   const attempt = startMcpHttp({
     port: MCP_HTTP_PORT,

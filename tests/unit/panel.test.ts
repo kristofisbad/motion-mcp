@@ -85,6 +85,9 @@ async function fixture() {
     async ensureBridge() {
       return { state: "STARTED", port: 38422 };
     },
+    ownsBridge() {
+      return true;
+    },
     async ensureMcpHttp() {
       return { state: "STARTED", port: 38423 };
     },
