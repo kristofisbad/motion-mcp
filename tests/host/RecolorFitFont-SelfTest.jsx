@@ -365,6 +365,141 @@
       "recolor left skipped comp untouched"
     );
 
+    // 1b. Mixed-colour text (AE 26.5 measured): doc.fillColor of a mixed text is
+    // the FIRST character's colour and a whole-document write paints EVERY
+    // character, so the host must walk per-character runs and write only the
+    // runs whose colour is in the map. Green is not used elsewhere in compA.
+    var green = [0, 1, 0]; // #00FF00
+    var mixText = compA.layers.addText("AB");
+    mixText.name = "MixText";
+    var mixSrc = mixText.property("ADBE Text Properties").property("ADBE Text Document");
+    var mixDoc = mixSrc.value;
+    mixDoc.applyFill = true;
+    mixDoc.fillColor = red;
+    mixSrc.setValue(mixDoc);
+    mixDoc.characterRange(1, 2).fillColor = blue;
+    mixSrc.setValue(mixDoc);
+    raw = call("applyBatch", {
+      batch: {
+        schemaVersion: 1,
+        taskId: "recolor_mixed_static",
+        summary: "Mixed static text recolor",
+        compId: compA.id,
+        expectRevision: compRev(compA),
+        operations: [
+          {
+            op: "recolor",
+            comps: [compA.id],
+            skipComps: null,
+            layers: null,
+            map: [{ from: "#DA3743", to: "#00FF00", rgb: green }]
+          }
+        ]
+      }
+    });
+    check(raw.indexOf('"status":"ok"') >= 0, "mixed static recolor status ok: " + raw);
+    check(raw.indexOf('"text":1') >= 0, "mixed static recolor counts one text write: " + raw);
+    mixDoc = mixSrc.value;
+    check(
+      closeRgb(mixDoc.characterRange(0, 1).fillColor, green, 0.01),
+      "mixed static recolor wrote the matching run"
+    );
+    check(
+      closeRgb(mixDoc.characterRange(1, 2).fillColor, blue, 0.01),
+      "mixed static recolor left the non-matching character alone"
+    );
+
+    // A stroke on the second character only, on a layer of its own.
+    var lateText = compA.layers.addText("GH");
+    lateText.name = "LateStroke";
+    var lateSrc = lateText.property("ADBE Text Properties").property("ADBE Text Document");
+    var lateDoc = lateSrc.value;
+    lateDoc.applyFill = true;
+    lateDoc.fillColor = blue;
+    lateDoc.applyStroke = false;
+    lateSrc.setValue(lateDoc);
+    lateDoc = lateSrc.value;
+    lateDoc.characterRange(1, 2).applyStroke = true;
+    lateDoc.characterRange(1, 2).strokeColor = red;
+    lateSrc.setValue(lateDoc);
+    lines[lines.length] = "NOTE late stroke doc.applyStroke=" + lateSrc.value.applyStroke;
+    raw = call("applyBatch", {
+      batch: {
+        schemaVersion: 1,
+        taskId: "recolor_late_stroke",
+        summary: "Stroke after the first character",
+        compId: compA.id,
+        expectRevision: compRev(compA),
+        operations: [
+          {
+            op: "recolor",
+            comps: [compA.id],
+            skipComps: null,
+            layers: [{ compId: compA.id, id: lateText.id }],
+            map: [{ from: "#DA3743", to: "#00FF00", rgb: green }]
+          }
+        ]
+      }
+    });
+    check(raw.indexOf('"status":"ok"') >= 0, "late stroke recolor status ok: " + raw);
+    lateDoc = lateSrc.value;
+    check(
+      lateDoc.characterRange(0, 1).applyStroke === false &&
+        lateDoc.characterRange(1, 2).applyStroke === true &&
+        closeRgb(lateDoc.characterRange(1, 2).strokeColor, green, 0.01) &&
+        closeRgb(lateDoc.characterRange(0, 2).fillColor, blue, 0.01),
+      "late stroke recolor wrote only the stroked character"
+    );
+
+    // Mixed keyed Source Text: every key is walked, one write per key.
+    var mixKeyed = compA.layers.addText("CD");
+    mixKeyed.name = "MixKeyed";
+    var mkSrc = mixKeyed.property("ADBE Text Properties").property("ADBE Text Document");
+    var kd1 = mkSrc.value;
+    kd1.applyFill = true;
+    kd1.fillColor = red;
+    mkSrc.setValueAtTime(0, kd1);
+    var kd1mix = mkSrc.keyValue(1);
+    kd1mix.characterRange(1, 2).fillColor = blue;
+    mkSrc.setValueAtKey(1, kd1mix);
+    var kd2 = mkSrc.keyValue(1);
+    kd2.text = "EF";
+    kd2.characterRange(0, 1).fillColor = blue;
+    kd2.characterRange(1, 2).fillColor = red;
+    mkSrc.setValueAtTime(0.5, kd2);
+    raw = call("applyBatch", {
+      batch: {
+        schemaVersion: 1,
+        taskId: "recolor_mixed_keyed",
+        summary: "Mixed keyed text recolor",
+        compId: compA.id,
+        expectRevision: compRev(compA),
+        operations: [
+          {
+            op: "recolor",
+            comps: [compA.id],
+            skipComps: null,
+            layers: null,
+            map: [{ from: "#DA3743", to: "#00FF00", rgb: green }]
+          }
+        ]
+      }
+    });
+    check(raw.indexOf('"status":"ok"') >= 0, "mixed keyed recolor status ok: " + raw);
+    check(raw.indexOf('"text":2') >= 0, "mixed keyed recolor counts one write per key: " + raw);
+    var mkDoc1 = mkSrc.keyValue(1);
+    var mkDoc2 = mkSrc.keyValue(2);
+    check(
+      closeRgb(mkDoc1.characterRange(0, 1).fillColor, green, 0.01) &&
+        closeRgb(mkDoc1.characterRange(1, 2).fillColor, blue, 0.01),
+      "mixed keyed recolor wrote key 1 runs only"
+    );
+    check(
+      closeRgb(mkDoc2.characterRange(0, 1).fillColor, blue, 0.01) &&
+        closeRgb(mkDoc2.characterRange(1, 2).fillColor, green, 0.01),
+      "mixed keyed recolor wrote key 2 runs only"
+    );
+
     // 2. Run fitFont with a wider font + respace + keyed positions
     narrowFont = findInstalledFont(["ArialMT", "SegoeUI", "Calibri", "Tahoma"]);
     wideFont = findInstalledFont(["Verdana", "CourierNewPSMT", "Georgia", "Arial-Black"]);

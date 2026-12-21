@@ -470,6 +470,87 @@
         ),
       "30->24 fps Scale keys converted to frames 0 and 24"
     );
+
+    // 4. Same-named shape groups and effects: every sibling is copied once,
+    // also when a second request path overlaps the first.
+    function buildSiblings(layerName, keyed) {
+      var lyr = compA.layers.addShape(),
+        n,
+        prop;
+      lyr.name = layerName;
+      for (n = 1; n <= 3; n += 1)
+        lyr.property("ADBE Root Vectors Group").addProperty("ADBE Vector Group");
+      for (n = 1; n <= 2; n += 1)
+        lyr.property("ADBE Effect Parade").addProperty("ADBE Slider Control");
+      if (!keyed) return lyr;
+      for (n = 1; n <= 3; n += 1) {
+        prop = siblingOpacity(lyr, n);
+        prop.setValueAtTime(0, n * 10);
+        prop.setValueAtTime(1, n * 10 + 5);
+      }
+      for (n = 1; n <= 2; n += 1) {
+        prop = lyr.property("ADBE Effect Parade").property(n).property(1);
+        prop.setValueAtTime(0, n);
+        prop.setValueAtTime(1, n + 50);
+      }
+      return lyr;
+    }
+    function siblingOpacity(lyr, n) {
+      return lyr
+        .property("ADBE Root Vectors Group")
+        .property(n)
+        .property("ADBE Vector Transform Group")
+        .property("ADBE Vector Group Opacity");
+    }
+    var sibSrc = buildSiblings("SiblingSrc", true),
+      sibDst = buildSiblings("SiblingDst", false),
+      sibProp,
+      sib;
+    raw = call("applyBatch", {
+      batch: {
+        schemaVersion: 1,
+        taskId: "copy_siblings",
+        summary: "Copy every same-named sibling",
+        compId: null,
+        expectRevision: projectRev(),
+        operations: [
+          {
+            op: "copyAnimation",
+            from: { compId: compA.id, id: sibSrc.id },
+            to: [{ compId: compA.id, id: sibDst.id }],
+            properties: [
+              "ADBE Root Vectors Group",
+              "ADBE Root Vectors Group/2/ADBE Vector Transform Group/ADBE Vector Group Opacity",
+              "ADBE Root Vectors Group/3",
+              "ADBE Effect Parade",
+              "ADBE Effect Parade/2"
+            ],
+            timing: false,
+            expressions: false
+          }
+        ]
+      }
+    });
+    check(raw.indexOf('"status":"ok"') >= 0, "Sibling copy ok: " + raw.substr(0, 600));
+    check(
+      raw.indexOf('"keyedProperties":5') >= 0 && raw.indexOf('"keys":10') >= 0,
+      "Sibling copy counts each property once: " + raw.substr(0, 600)
+    );
+    for (sib = 1; sib <= 5; sib += 1) {
+      sibProp =
+        sib <= 3
+          ? siblingOpacity(sibDst, sib)
+          : sibDst
+              .property("ADBE Effect Parade")
+              .property(sib - 3)
+              .property(1);
+      check(
+        sibProp.numKeys === 2 &&
+          close(sibProp.keyValue(1), sib <= 3 ? sib * 10 : sib - 3, 0.001) &&
+          close(sibProp.keyValue(2), sib <= 3 ? sib * 10 + 5 : sib + 47, 0.001),
+        "Sibling " + sib + " received its own keys: " + sibProp.numKeys
+      );
+    }
   } catch (err) {
     failed += 1;
     lines[lines.length] = "Exception: " + (err && err.description ? err.description : String(err));

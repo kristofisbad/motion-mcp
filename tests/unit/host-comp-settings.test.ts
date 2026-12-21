@@ -240,3 +240,23 @@ test("ES3 host preflight counts the work area in frames at the patched frame rat
     120
   );
 });
+
+test("ES3 host accepts fractional frame rates AE reads back rounded", () => {
+  const f = native();
+  // AE reads fractional frame rates back rounded (measured AE 26.5: 29.97 comes
+  // back 29.9700012207031, over 1e-6 off). The stub models the rounding with
+  // Math.fround; 59.94 lands 1.4e-6 off, over the old exact compare.
+  for (const fps of [29.97, 23.976, 59.94]) {
+    const alone = f.apply([patch({ frameRate: fps })]);
+    assert.equal(alone.status, "ok", fps + " alone: " + JSON.stringify(alone.error));
+    assert.equal(f.evaluate("comp.frameRate"), Math.fround(fps));
+    const withDuration = f.apply([patch({ frameRate: fps, durationFrames: 90 })]);
+    assert.equal(
+      withDuration.status,
+      "ok",
+      fps + " with durationFrames: " + JSON.stringify(withDuration.error)
+    );
+    assert.equal(f.evaluate("Math.round(comp.duration*comp.frameRate)"), 90);
+    assert.equal(f.evaluate("comp.frameRate"), Math.fround(fps));
+  }
+});

@@ -5,8 +5,10 @@ import {
   BATCH_CONTRACT,
   batchProblem,
   planProblem,
+  validateHostResult,
   type EditPlan,
   type HostBatch,
+  type HostResult,
   type PlanOperation
 } from "../../packages/contracts/src";
 import {
@@ -914,4 +916,230 @@ test("plan-executor accepts a recolor whose chosen comps include one without lis
     { requestId: "rec-all-comps" }
   );
   assert.equal(res.status, "ok", JSON.stringify(res.error));
+});
+
+test("ES3 host recolours mixed-colour text per character run, not the whole document", () => {
+  const GREEN = [0, 1, 0];
+  const BLUE = [0, 0, 1];
+  const ORANGE = [1, 0.647, 0];
+  const PURPLE = [0.502, 0, 0.502];
+  const redToGreen = [{ from: "#FF0000", to: "#00FF00", rgb: GREEN }];
+
+  // Each scenario gets a fresh stub VM so earlier recolours cannot cross-talk.
+  function scenario(setup: string, map: { from: string; to: string; rgb: number[] }[]) {
+    const vm = createContext({});
+    runInContext(nativeStub, vm);
+    runInContext(hostSource(), vm);
+    const evaluate = <T>(source: string): T => runInContext(source, vm) as T;
+    function call(method: string, params: unknown = {}): HostResult {
+      const json = JSON.stringify({ schemaVersion: 1, requestId: "rc", method, params });
+      const result: unknown = JSON.parse(
+        evaluate<string>("$.global.AEMotionAgent.execute(" + JSON.stringify(json) + ")")
+      );
+      assert.ok(validateHostResult(result), JSON.stringify(result));
+      return result;
+    }
+    evaluate(`
+      groupDepth = 1;
+      function textLayer(name, text, chars) {
+        var l = makeLayer("text"); l.name = name; l.selected = false;
+        l.sourceText.value.text = text;
+        l.sourceText.value.chars = chars;
+        allLayers.push(l);
+        return l;
+      }
+      var RED = [1, 0, 0], GREEN = [0, 1, 0], BLUE = [0, 0, 1];
+      var ORANGE = [1, 0.647, 0], PURPLE = [0.502, 0, 0.502];
+      ${setup}
+      groupDepth = 0;
+      events = [];
+    `);
+    const rev = call("inspectComp", { compId: 12 }).revision!;
+    const result = call("applyBatch", {
+      batch: {
+        schemaVersion: 1,
+        taskId: "t_rc",
+        summary: "recolor mixed text",
+        compId: 12,
+        expectRevision: rev,
+        operations: [{ op: "recolor", comps: [12], skipComps: null, layers: null, map }]
+      }
+    });
+    const report = (result.data as { recolored: Record<string, unknown>[] }).recolored[0]!;
+    const chars = (name: string, keyIndex: number | null = null) => {
+      const docExpr =
+        keyIndex === null
+          ? `allLayers.filter(function (l) { return l.name === "${name}"; })[0].sourceText.value`
+          : `allLayers.filter(function (l) { return l.name === "${name}"; })[0].sourceText.keys[${keyIndex}].value`;
+      return JSON.parse(
+        evaluate<string>(
+          `JSON.stringify((${docExpr}).chars.map(function (c) { return [c.fill, c.stroke]; }))`
+        )
+      ) as [number[] | null, number[] | null][];
+    };
+    const textWrites = () =>
+      evaluate<number>(
+        "events.filter(function (e) { return e === 'text:value' || e === 'text:key'; }).length"
+      );
+    return { result, report, chars, textWrites, evaluate };
+  }
+
+  // A: mixed static text, first character matches — only that run is written.
+  const a = scenario(
+    `var mix = textLayer("Mix", "AB", [
+       { fill: RED.slice(0), stroke: null },
+       { fill: BLUE.slice(0), stroke: null }
+     ]);`,
+    redToGreen
+  );
+  assert.equal(a.result.status, "ok", JSON.stringify(a.result.error));
+  assert.equal(a.report.totalWrites, 1);
+  assert.deepEqual((a.report.counts as Record<string, number>).text, 1);
+  assert.deepEqual(a.chars("Mix"), [
+    [GREEN, null],
+    [BLUE, null]
+  ]);
+  assert.equal(a.textWrites(), 1, "one native write for one counted write");
+
+  // B: the first character not matching must not suppress the matching run.
+  const b = scenario(
+    `var mix = textLayer("Mix", "AB", [
+       { fill: BLUE.slice(0), stroke: null },
+       { fill: RED.slice(0), stroke: null }
+     ]);`,
+    redToGreen
+  );
+  assert.equal(b.result.status, "ok", JSON.stringify(b.result.error));
+  assert.equal(b.report.totalWrites, 1);
+  assert.deepEqual(b.chars("Mix"), [
+    [BLUE, null],
+    [GREEN, null]
+  ]);
+
+  // C: a swap inside one text stays simultaneous and counts one write per
+  // document and attribute, however many runs.
+  const c = scenario(
+    `var swap = textLayer("Swap", "AB", [
+       { fill: ORANGE.slice(0), stroke: null },
+       { fill: PURPLE.slice(0), stroke: null }
+     ]);`,
+    [
+      { from: "#FFA500", to: "#800080", rgb: PURPLE },
+      { from: "#800080", to: "#FFA500", rgb: ORANGE }
+    ]
+  );
+  assert.equal(c.result.status, "ok", JSON.stringify(c.result.error));
+  assert.equal(c.report.totalWrites, 1);
+  assert.deepEqual((c.report.counts as Record<string, number>).text, 1);
+  assert.deepEqual(c.chars("Swap"), [
+    [PURPLE, null],
+    [ORANGE, null]
+  ]);
+
+  // D: every Source Text key is walked (the donor layer is never scanned:
+  // makeLayer alone does not register it in the comp).
+  const d = scenario(
+    `var keyed = textLayer("Keyed", "AB", [
+       { fill: RED.slice(0), stroke: null },
+       { fill: BLUE.slice(0), stroke: null }
+     ]);
+     var donor = makeLayer("text");
+     donor.sourceText.value.text = "CD";
+     donor.sourceText.value.chars = [
+       { fill: BLUE.slice(0), stroke: null },
+       { fill: RED.slice(0), stroke: null }
+     ];
+     keyed.sourceText.keys = [
+       { time: 0, value: keyed.sourceText.value },
+       { time: 1 / 30, value: donor.sourceText.value }
+     ];`,
+    redToGreen
+  );
+  assert.equal(d.result.status, "ok", JSON.stringify(d.result.error));
+  assert.equal(d.report.totalWrites, 2);
+  assert.deepEqual((d.report.counts as Record<string, number>).text, 2);
+  assert.deepEqual(d.chars("Keyed", 0), [
+    [GREEN, null],
+    [BLUE, null]
+  ]);
+  assert.deepEqual(d.chars("Keyed", 1), [
+    [BLUE, null],
+    [GREEN, null]
+  ]);
+
+  // E: uniform fill keeps the whole-document write; mixed stroke writes only
+  // the stroked run and leaves the character without a stroke alone.
+  const e = scenario(
+    `var partial = textLayer("Partial", "AB", [
+       { fill: RED.slice(0), stroke: RED.slice(0) },
+       { fill: RED.slice(0), stroke: null }
+     ]);`,
+    redToGreen
+  );
+  assert.equal(e.result.status, "ok", JSON.stringify(e.result.error));
+  assert.equal(e.report.totalWrites, 2);
+  assert.deepEqual((e.report.counts as Record<string, number>).text, 2);
+  assert.deepEqual(e.chars("Partial"), [
+    [GREEN, GREEN],
+    [GREEN, null]
+  ]);
+
+  // E2: a stroke that only starts after the first character is still found.
+  const e2 = scenario(
+    `var late = textLayer("Late", "AB", [
+       { fill: BLUE.slice(0), stroke: null },
+       { fill: BLUE.slice(0), stroke: RED.slice(0) }
+     ]);`,
+    redToGreen
+  );
+  assert.equal(e2.result.status, "ok", JSON.stringify(e2.result.error));
+  assert.equal(e2.report.totalWrites, 1);
+  assert.deepEqual(e2.chars("Late"), [
+    [BLUE, null],
+    [BLUE, GREEN]
+  ]);
+
+  // F: uniform text keeps the whole-document path and its single count.
+  const f2 = scenario(
+    `var uniform = textLayer("Uniform", "AB", [
+       { fill: RED.slice(0), stroke: null },
+       { fill: RED.slice(0), stroke: null }
+     ]);`,
+    redToGreen
+  );
+  assert.equal(f2.result.status, "ok", JSON.stringify(f2.result.error));
+  assert.equal(f2.report.totalWrites, 1);
+  assert.deepEqual(f2.chars("Uniform"), [
+    [GREEN, null],
+    [GREEN, null]
+  ]);
+
+  // G: mixed text beyond the contract text length limit is skipped with
+  // reason "mixedColors" instead of being guessed.
+  const g = scenario(
+    `var long = makeLayer("text"); long.name = "Long"; long.selected = false;
+     var longText = "", longChars = [], li;
+     for (li = 0; li < 10001; li += 1) {
+       longText += "x";
+       longChars.push({ fill: (li % 2 === 0 ? RED : BLUE).slice(0), stroke: null });
+     }
+     long.sourceText.value.text = longText;
+     long.sourceText.value.chars = longChars;
+     allLayers.push(long);`,
+    redToGreen
+  );
+  assert.equal(g.result.status, "ok", JSON.stringify(g.result.error));
+  assert.equal(g.report.totalWrites, 0);
+  const skipped = g.report.skipped as { category: string; reason: string }[];
+  assert.ok(
+    skipped.some((s) => s.category === "text" && s.reason === "mixedColors"),
+    JSON.stringify(skipped)
+  );
+  assert.equal(
+    g.evaluate<number>(
+      "allLayers.filter(function (l) { return l.name === 'Long'; })[0].sourceText.value.chars.filter(function (c) { return c.fill && c.fill[1] === 1; }).length"
+    ),
+    0,
+    "no long-text character was recolored"
+  );
 });

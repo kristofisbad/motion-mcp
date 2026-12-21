@@ -480,6 +480,68 @@
       "INVALID_VALUE",
       "unknown patch field"
     );
+
+    // 6. Fractional rates and ratios AE reads back rounded (AE 26.5 measured:
+    // 29.97 reads back 29.9700012207031, PAR 0.9091 reads back 10/11). The
+    // readback check must use the createBatchComp tolerances, not an exact
+    // compare; a real change (PAR 1.1 -> 1.09401709401709) must still fail.
+    settings({ frameRate: 29.97 }, "frameRate 29.97 alone", function () {
+      check(
+        Math.abs(comp.frameRate - 29.97) < 0.001,
+        "frameRate 29.97 accepted within the readback tolerance (AE reads back 29.9700012207031)"
+      );
+    });
+    settings(
+      { frameRate: 23.976, durationFrames: 90 },
+      "frameRate 23.976 + 90 frames",
+      function () {
+        check(
+          Math.abs(comp.frameRate - 23.976) < 0.001 &&
+            Math.round(comp.duration * comp.frameRate) === 90,
+          "frameRate 23.976 with durationFrames keeps the exact frame count"
+        );
+      }
+    );
+    settings({ frameRate: 59.94 }, "frameRate 59.94 alone", function () {
+      check(
+        Math.abs(comp.frameRate - 59.94) < 0.001,
+        "frameRate 59.94 accepted within the readback tolerance"
+      );
+    });
+    settings(
+      { frameRate: 59.94, durationFrames: 120 },
+      "frameRate 59.94 + 120 frames",
+      function () {
+        check(
+          Math.abs(comp.frameRate - 59.94) < 0.001 &&
+            Math.round(comp.duration * comp.frameRate) === 120,
+          "frameRate 59.94 with durationFrames keeps the exact frame count"
+        );
+      }
+    );
+    settings({ pixelAspect: 0.9091 }, "pixelAspect 0.9091", function () {
+      check(
+        Math.abs(comp.pixelAspect - 0.9091) < 0.0001,
+        "pixelAspect 0.9091 accepted (AE reads back 10/11)"
+      );
+    });
+    settings({ pixelAspect: 1.3333 }, "pixelAspect 1.3333", function () {
+      check(
+        Math.abs(comp.pixelAspect - 1.3333) < 0.0001,
+        "pixelAspect 1.3333 accepted (AE reads back 4/3)"
+      );
+    });
+    // PAR 1.1 really changes in AE (reads back 1.09401709401709): the write
+    // happens inside the undo group, so the batch reports a partial change.
+    raw = handwritten(comp, [{ op: "setCompSettings", patch: { pixelAspect: 1.1 } }]);
+    check(
+      raw.indexOf('"status":"partial"') >= 0 &&
+        raw.indexOf('"code":"INVALID_VALUE"') >= 0 &&
+        raw.indexOf('"partialChanges":true') >= 0 &&
+        raw.indexOf("pixel aspect") >= 0 &&
+        Math.abs(comp.pixelAspect - 1.1) > 0.0001,
+      "pixelAspect 1.1 still refused as a real change: " + raw.substr(0, 300)
+    );
   } catch (error) {
     failed += 1;
     lines[lines.length] = errorText(error);

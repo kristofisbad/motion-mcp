@@ -380,6 +380,11 @@ export const BATCH_CONTRACT = {
     pixelAspectMax: 100,
     frameRateMin: 1,
     frameRateMax: 999,
+    // Native readback tolerances (AE reads fractional frame rates back rounded
+    // and snaps the pixel aspect ratio to a rational, so an exact compare
+    // reports false clamping; same tolerances as createBatchComp).
+    frameRateTolerance: 0.001,
+    pixelAspectTolerance: 0.0001,
     // At most 10800 seconds of frames at the comp's frame rate after the patch.
     durationSeconds: 10800,
     shutterAngleMin: 0,

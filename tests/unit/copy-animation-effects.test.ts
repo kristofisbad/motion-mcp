@@ -1043,3 +1043,302 @@ test("ES3 preflight caps copyEffects onto a same-plan ref without a slot model",
   assert.equal(result.error?.code, "LIMIT_EXCEEDED", JSON.stringify(result.error));
   assert.equal(result.error?.partialChanges, false);
 });
+
+test("ES3 host copies every same-named sibling group, not just the first", () => {
+  const f = nativeVm();
+  f.evaluate(`
+    groupDepth = 1;
+    function buildGroups(name, count) {
+      var l = makeLayer("shape"); l.name = name; l.selected = false;
+      for (var g = 0; g < count; g += 1) {
+        var grp = vectorNode("ADBE Vector Group");
+        grp.children.push(vectorNode("ADBE Vector Graphic - Fill"));
+        l.root.groups.push(grp);
+      }
+      allLayers.push(l);
+      return l;
+    }
+    function keyOpacity(layer, g, base, count) {
+      var p = layer.root.groups[g].children[0].properties["ADBE Vector Fill Opacity"], keys = [], i;
+      for (i = 0; i < count; i += 1) keys.push({ time: i / 30, value: base + i });
+      p.keys = keys;
+    }
+    var src2 = buildGroups("Src2", 2), dst2 = buildGroups("Dst2", 2);
+    keyOpacity(src2, 0, 10, 2); keyOpacity(src2, 1, 20, 2);
+    var src3 = buildGroups("Src3", 3), dst3 = buildGroups("Dst3", 3);
+    keyOpacity(src3, 0, 10, 2); keyOpacity(src3, 1, 20, 2); keyOpacity(src3, 2, 30, 2);
+    // One outer group holding two same-named nested groups with keyed fills.
+    function buildNested(name) {
+      var l = makeLayer("shape"); l.name = name; l.selected = false;
+      var outer = vectorNode("ADBE Vector Group");
+      for (var g = 0; g < 2; g += 1) {
+        var inner = vectorNode("ADBE Vector Group");
+        inner.children.push(vectorNode("ADBE Vector Graphic - Fill"));
+        outer.children.push(inner);
+      }
+      l.root.groups.push(outer);
+      allLayers.push(l);
+      return l;
+    }
+    var srcN = buildNested("SrcN"), dstN = buildNested("DstN");
+    for (var n = 0; n < 2; n += 1) {
+      var np = srcN.root.groups[0].children[n].children[0].properties["ADBE Vector Fill Opacity"];
+      np.keys = [
+        { time: 0, value: 10 + n * 10 },
+        { time: 1 / 30, value: 11 + n * 10 }
+      ];
+    }
+    groupDepth = 0;
+    events = [];
+  `);
+  const ids = f.evaluate<{
+    src2: number;
+    dst2: number;
+    src3: number;
+    dst3: number;
+    srcN: number;
+    dstN: number;
+  }>(
+    "({ src2: src2.id, dst2: dst2.id, src3: src3.id, dst3: dst3.id, srcN: srcN.id, dstN: dstN.id })"
+  );
+  const runBatch = (operations: unknown[]) => {
+    const rev = f.call("inspectComp", { compId: 12 }).revision!;
+    return f.call("applyBatch", {
+      batch: {
+        schemaVersion: 1,
+        taskId: "t_sib",
+        summary: "sibling copy",
+        compId: 12,
+        expectRevision: rev,
+        operations
+      }
+    });
+  };
+  const copy = (from: number, to: number, properties: string[]) => ({
+    op: "copyAnimation",
+    from: { id: from },
+    to: [{ id: to }],
+    properties,
+    timing: false,
+    expressions: false
+  });
+  const targets = (result: HostResult) =>
+    (result.data as { copied: { targets: Record<string, unknown>[] }[] }).copied[0]!.targets[0]!;
+
+  // Two groups: both siblings are copied and counted.
+  const two = runBatch([copy(ids.src2, ids.dst2, ["ADBE Root Vectors Group"])]);
+  assert.equal(two.status, "ok", JSON.stringify(two.error));
+  assert.equal(targets(two).keyedProperties, 2);
+  assert.equal(targets(two).keys, 4);
+  assert.equal(targets(two).staticProperties, 0);
+  const twoState = JSON.parse(
+    f.evaluate<string>(
+      `JSON.stringify(dst2.root.groups.map(function (g) {
+        var p = g.children[0].properties["ADBE Vector Fill Opacity"];
+        return { keys: p.keys.length, first: p.keys[0] ? p.keys[0].value : null, second: p.keys[1] ? p.keys[1].value : null };
+      }))`
+    )
+  ) as { keys: number; first: number; second: number }[];
+  assert.deepEqual(
+    twoState.map((g) => [g.keys, g.first, g.second]),
+    [
+      [2, 10, 11],
+      [2, 20, 21]
+    ]
+  );
+
+  // Three groups: all three siblings are copied and counted.
+  const three = runBatch([copy(ids.src3, ids.dst3, ["ADBE Root Vectors Group"])]);
+  assert.equal(three.status, "ok", JSON.stringify(three.error));
+  assert.equal(targets(three).keyedProperties, 3);
+  assert.equal(targets(three).keys, 6);
+  const threeState = JSON.parse(
+    f.evaluate<string>(
+      `JSON.stringify(dst3.root.groups.map(function (g) {
+        return { keys: g.children[0].properties["ADBE Vector Fill Opacity"].keys.length };
+      }))`
+    )
+  ) as { keys: number }[];
+  assert.deepEqual(
+    threeState.map((g) => g.keys),
+    [2, 2, 2]
+  );
+
+  // Overlapping request paths (root walk plus an explicit indexed path to the
+  // first group's opacity) still copy each property exactly once.
+  const overlap = runBatch([
+    copy(ids.src3, ids.dst3, [
+      "ADBE Root Vectors Group",
+      "ADBE Root Vectors Group/1/ADBE Vectors Group/ADBE Vector Graphic - Fill/ADBE Vector Fill Opacity"
+    ])
+  ]);
+  assert.equal(overlap.status, "ok", JSON.stringify(overlap.error));
+  assert.equal(targets(overlap).keyedProperties, 3);
+  assert.equal(targets(overlap).keys, 6);
+
+  // Nested same-named groups inside one outer group are all copied too.
+  const nested = runBatch([copy(ids.srcN, ids.dstN, ["ADBE Root Vectors Group"])]);
+  assert.equal(nested.status, "ok", JSON.stringify(nested.error));
+  assert.equal(targets(nested).keyedProperties, 2);
+  assert.equal(targets(nested).keys, 4);
+  const nestedState = JSON.parse(
+    f.evaluate<string>(
+      `JSON.stringify(dstN.root.groups[0].children.map(function (g) {
+        return { keys: g.children[0].properties["ADBE Vector Fill Opacity"].keys.length };
+      }))`
+    )
+  ) as { keys: number }[];
+  assert.deepEqual(
+    nestedState.map((g) => g.keys),
+    [2, 2]
+  );
+
+  // A second copyAnimation onto the same layer in one plan is still refused.
+  const twice = runBatch([
+    copy(ids.src2, ids.dst2, ["ADBE Root Vectors Group"]),
+    copy(ids.src2, ids.dst2, ["ADBE Root Vectors Group"])
+  ]);
+  assert.equal(twice.status, "error");
+  assert.equal(twice.error?.code, "VALIDATION_FAILED");
+  assert.equal(twice.error?.operationIndex, 1);
+  assert.equal(twice.error?.partialChanges, false);
+});
+
+test("ES3 host gives same-named siblings separate key budgets and copies their expressions", () => {
+  const f = nativeVm();
+  f.evaluate(`
+    groupDepth = 1;
+    app.project.expressionEngine = "javascript-1.0";
+    function buildGroups(name, count) {
+      var l = makeLayer("shape"); l.name = name; l.selected = false;
+      for (var g = 0; g < count; g += 1) {
+        var grp = vectorNode("ADBE Vector Group");
+        grp.children.push(vectorNode("ADBE Vector Graphic - Fill"));
+        l.root.groups.push(grp);
+      }
+      allLayers.push(l);
+      return l;
+    }
+    // 40 keys per sibling: over the 60-key per-property budget only if the two
+    // siblings share one budget entry (their plain matchName paths are equal).
+    var srcB = buildGroups("SrcB", 2), dstB = buildGroups("DstB", 2);
+    for (var g = 0; g < 2; g += 1) {
+      var p = srcB.root.groups[g].children[0].properties["ADBE Vector Fill Opacity"], keys = [], i;
+      for (i = 0; i < 40; i += 1) keys.push({ time: i / 30, value: 10 + g * 100 + i });
+      p.keys = keys;
+    }
+    // Static opacity with an expression on each sibling of another pair.
+    var srcE = buildGroups("SrcE", 2), dstE = buildGroups("DstE", 2);
+    for (var e = 0; e < 2; e += 1) {
+      var q = srcE.root.groups[e].children[0].properties["ADBE Vector Fill Opacity"];
+      q.value = 42 + e;
+      q.expression = "time * 2";
+    }
+    // Two effects of one type, each with keyed blurriness.
+    var srcF = makeLayer("shape"); srcF.name = "SrcF"; srcF.selected = false;
+    var dstF = makeLayer("shape"); dstF.name = "DstF"; dstF.selected = false;
+    for (var fx = 0; fx < 2; fx += 1) {
+      var node = effectNode("ADBE Gaussian Blur 2");
+      node.params[0].keys = [
+        { time: 0, value: 5 + fx * 20 },
+        { time: 1, value: 15 + fx * 20 }
+      ];
+      srcF.effects.nodes.push(node);
+      dstF.effects.nodes.push(effectNode("ADBE Gaussian Blur 2"));
+    }
+    allLayers.push(srcF, dstF);
+    groupDepth = 0;
+    events = [];
+  `);
+  const ids = f.evaluate<{
+    srcB: number;
+    dstB: number;
+    srcE: number;
+    dstE: number;
+    srcF: number;
+    dstF: number;
+  }>(
+    "({ srcB: srcB.id, dstB: dstB.id, srcE: srcE.id, dstE: dstE.id, srcF: srcF.id, dstF: dstF.id })"
+  );
+  const runBatch = (operations: unknown[]) => {
+    const rev = f.call("inspectComp", { compId: 12 }).revision!;
+    return f.call("applyBatch", {
+      batch: {
+        schemaVersion: 1,
+        taskId: "t_sib2",
+        summary: "sibling budgets",
+        compId: 12,
+        expectRevision: rev,
+        operations
+      }
+    });
+  };
+  const copy = (from: number, to: number, properties: string[], expressions = false) => ({
+    op: "copyAnimation",
+    from: { id: from },
+    to: [{ id: to }],
+    properties,
+    timing: false,
+    expressions
+  });
+  const targets = (result: HostResult) =>
+    (result.data as { copied: { targets: Record<string, unknown>[] }[] }).copied[0]!.targets[0]!;
+
+  // Separate budget entries: 40 + 40 keys must not sum into one 80-key entry.
+  const budget = runBatch([copy(ids.srcB, ids.dstB, ["ADBE Root Vectors Group"])]);
+  assert.equal(budget.status, "ok", JSON.stringify(budget.error));
+  assert.equal(targets(budget).keyedProperties, 2);
+  assert.equal(targets(budget).keys, 80);
+  const budgetState = JSON.parse(
+    f.evaluate<string>(
+      `JSON.stringify(dstB.root.groups.map(function (g) {
+        return { keys: g.children[0].properties["ADBE Vector Fill Opacity"].keys.length };
+      }))`
+    )
+  ) as { keys: number }[];
+  assert.deepEqual(
+    budgetState.map((g) => g.keys),
+    [40, 40]
+  );
+
+  // Expressions of every sibling are copied and counted.
+  const expr = runBatch([copy(ids.srcE, ids.dstE, ["ADBE Root Vectors Group"], true)]);
+  assert.equal(expr.status, "ok", JSON.stringify(expr.error));
+  assert.equal(targets(expr).expressions, 2);
+  assert.equal(targets(expr).staticProperties, 2);
+  const exprState = JSON.parse(
+    f.evaluate<string>(
+      `JSON.stringify(dstE.root.groups.map(function (g) {
+        var p = g.children[0].properties["ADBE Vector Fill Opacity"];
+        return { enabled: p.expressionEnabled, text: p.expression };
+      }))`
+    )
+  ) as { enabled: boolean; text: string }[];
+  assert.deepEqual(
+    exprState.map((e) => [e.enabled, e.text]),
+    [
+      [true, "time * 2"],
+      [true, "time * 2"]
+    ]
+  );
+
+  // Two effects of one type: both are copied and counted.
+  const fx = runBatch([copy(ids.srcF, ids.dstF, ["ADBE Effect Parade"])]);
+  assert.equal(fx.status, "ok", JSON.stringify(fx.error));
+  assert.equal(targets(fx).keyedProperties, 2);
+  assert.equal(targets(fx).keys, 4);
+  const fxState = JSON.parse(
+    f.evaluate<string>(
+      `JSON.stringify(dstF.effects.nodes.map(function (n) {
+        return { keys: n.params[0].keys.length, first: n.params[0].keys[0] ? n.params[0].keys[0].value : null };
+      }))`
+    )
+  ) as { keys: number; first: number }[];
+  assert.deepEqual(
+    fxState.map((e) => [e.keys, e.first]),
+    [
+      [2, 5],
+      [2, 25]
+    ]
+  );
+});

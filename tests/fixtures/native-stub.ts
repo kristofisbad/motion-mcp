@@ -105,7 +105,13 @@ comp.markerProperty = null;
   track(comp, "width", function () { return widthVal; }, function (v) { widthVal = v; }, "comp:width");
   track(comp, "height", function () { return heightVal; }, function (v) { heightVal = v; }, "comp:height");
   track(comp, "pixelAspect", function () { return parVal; }, function (v) { parVal = v; }, "comp:pixelAspect");
-  track(comp, "frameRate", function () { return fpsVal; }, function (v) { fpsVal = v; frameDurationVal = 1 / v; }, "comp:frameRate");
+  track(comp, "frameRate", function () { return fpsVal; }, function (v) {
+    // AE reads fractional frame rates back rounded (measured AE 26.5: 29.97
+    // comes back 29.9700012207031); the stub models the rounding with
+    // Math.fround, so the host's readback check needs the createBatchComp
+    // tolerance, not an exact compare.
+    fpsVal = Math.fround(v); frameDurationVal = 1 / fpsVal;
+  }, "comp:frameRate");
   // Derived in AE, but tests poke it directly to simulate a comp.
   Object.defineProperty(comp, "frameDuration", { get: function () { return frameDurationVal; }, set: function (v) { frameDurationVal = v; } });
   track(comp, "duration", function () { return durationVal; }, function (v) { durationVal = v; }, "comp:duration");
@@ -863,7 +869,7 @@ function nativeComp(name, width, height, pixelAspect, duration, frameRate) {
   if (width < 4 || width > 30000 || height < 4 || height > 30000 || pixelAspect < 0.01 || pixelAspect > 100 || !(duration > 0) || duration > 10800 || frameRate < 1 || frameRate > 999) throw {description: "Native addComp range"};
   var created = new CompItem(), layers = [];
   created.id = nextItemId++; created.name = name; created.comment = ""; created.width = width; created.height = height;
-  created.pixelAspect = pixelAspect; created.frameRate = frameRate; created.frameDuration = 1 / frameRate; created.duration = duration;
+  created.pixelAspect = pixelAspect; created.frameRate = Math.fround(frameRate); created.frameDuration = 1 / created.frameRate; created.duration = duration;
   created.bgColor = [0, 0, 0]; created.parentFolder = rootFolder; created.nativeLayers = layers; created.usedIn = [];
   created.layer = function (i) { return layers[i - 1]; };
   created.layers = {
@@ -1080,7 +1086,85 @@ function makeLayer(type) {
     get: function () { return autoOrientVal; },
     set: function (value) { if (groupDepth > 0) write("switch:autoOrient"); autoOrientVal = value; }
   });
-  var doc = {text: "", font: "ArialMT", fontSize: 12, applyFill: true, fillColor: [1,1,1], tracking: 0, justification: 1};
+  var doc = {text: "", font: "ArialMT", fontSize: 12, tracking: 0, justification: 1};
+  // AE 26.5 per-character text colours (recolor review finding): while doc.chars
+  // is set — one {fill, stroke} entry per character, null = attribute not applied
+  // there — the document-level colour reads the FIRST character's colour, a
+  // whole-document colour write paints EVERY character (flattening mixed text),
+  // and characterRange reads a colour only when its characters agree and writes
+  // exactly its own characters. Null keeps the legacy whole-document model.
+  var docFill = [1, 1, 1], docApplyFill = true, docStroke = [1, 1, 1], docApplyStroke = false;
+  doc.chars = null;
+  function charsSame(a, b) {
+    var i;
+    if (a === null || b === null) return a === b;
+    if (a.length !== b.length) return false;
+    for (i = 0; i < a.length; i += 1) if (a[i] !== b[i]) return false;
+    return true;
+  }
+  function charsSpan(start, end, key) {
+    var first = doc.chars[start] ? doc.chars[start][key] : null, i, v;
+    for (i = start; i < end; i += 1) {
+      v = doc.chars[i] ? doc.chars[i][key] : null;
+      if (!charsSame(v, first)) return { color: undefined, applied: undefined };
+    }
+    return { color: first === null ? undefined : first.slice(0), applied: first !== null };
+  }
+  function charsApplied(key) {
+    return !!(doc.chars[0] && doc.chars[0][key] !== null);
+  }
+  function charsFirst(key) {
+    return doc.chars.length && doc.chars[0] && doc.chars[0][key] !== null
+      ? doc.chars[0][key].slice(0)
+      : undefined;
+  }
+  function charsPaint(start, end, key, v) {
+    for (var i = start; i < end; i += 1)
+      if (doc.chars[i]) doc.chars[i][key] = v ? v.slice(0) : null;
+  }
+  function charsApply(start, end, key, v) {
+    for (var i = start; i < end; i += 1)
+      if (doc.chars[i]) doc.chars[i][key] = v ? (doc.chars[i][key] || [1, 1, 1]).slice(0) : null;
+  }
+  Object.defineProperty(doc, "applyFill", { enumerable: true, configurable: true,
+    get: function () { return doc.chars ? charsApplied("fill") : docApplyFill; },
+    set: function (v) {
+      if (doc.chars) { charsApply(0, doc.chars.length, "fill", v); return; }
+      docApplyFill = !!v;
+    } });
+  Object.defineProperty(doc, "fillColor", { enumerable: true, configurable: true,
+    get: function () { return doc.chars ? charsFirst("fill") : docFill; },
+    set: function (v) {
+      if (doc.chars) { charsPaint(0, doc.chars.length, "fill", v); return; }
+      docFill = v;
+    } });
+  Object.defineProperty(doc, "applyStroke", { enumerable: true, configurable: true,
+    get: function () { return doc.chars ? charsApplied("stroke") : docApplyStroke; },
+    set: function (v) {
+      if (doc.chars) { charsApply(0, doc.chars.length, "stroke", v); return; }
+      docApplyStroke = !!v;
+    } });
+  Object.defineProperty(doc, "strokeColor", { enumerable: true, configurable: true,
+    get: function () { return doc.chars ? charsFirst("stroke") : docStroke; },
+    set: function (v) {
+      if (doc.chars) { charsPaint(0, doc.chars.length, "stroke", v); return; }
+      docStroke = v;
+    } });
+  function charsRangeAttrs(range, start, end) {
+    var keys = ["fill", "stroke"], ki, k, cap;
+    for (ki = 0; ki < keys.length; ki += 1) {
+      k = keys[ki];
+      cap = k.charAt(0).toUpperCase() + k.slice(1);
+      (function (key, name) {
+        Object.defineProperty(range, key + "Color", { enumerable: true, configurable: true,
+          get: function () { return charsSpan(start, end, key).color; },
+          set: function (v) { charsPaint(start, end, key, v); } });
+        Object.defineProperty(range, "apply" + name, { enumerable: true, configurable: true,
+          get: function () { return charsSpan(start, end, key).applied; },
+          set: function (v) { charsApply(start, end, key, v); } });
+      })(k, cap);
+    }
+  }
   Object.defineProperty(doc, "fontObject", {get: function () {return {postScriptName: doc.font};}, set: function(font) {doc.font = font.postScriptName;}});
   // Native TextDocument caps (documented, AE 24.0+): allCaps/smallCaps are
   // read-only views of fontCapsOption; writing them throws.
@@ -1090,12 +1174,22 @@ function makeLayer(type) {
   Object.defineProperty(doc, "smallCaps", {get: function () { return docCaps === FontCapsOption.FONT_SMALL_CAPS; }, set: function () { throw {description: "smallCaps is read-only."}; }});
   // Native characterRange(start, end): 0-based start, exclusive end; a span
   // past the text throws (AE 26.5.4). Patched ranges are recorded on the doc.
+  // With doc.chars set, a range reads a colour only when every character in it
+  // agrees (undefined when mixed or absent) and writes exactly its characters.
   doc.ranges = [];
   doc.characterRange = function (start, end) {
     if (end === undefined) end = start + 1;
     if (typeof start !== "number" || start < 0 || end < start || end > doc.text.length)
       throw {description: "Character index range is outside of TextDocument bounds."};
-    var range = {characterStart: start, characterEnd: end, fillColor: doc.fillColor, fontCapsOption: docCaps};
+    var range = {characterStart: start, characterEnd: end, fontCapsOption: docCaps};
+    if (doc.chars) {
+      charsRangeAttrs(range, start, end);
+    } else {
+      range.fillColor = doc.fillColor;
+      range.applyFill = doc.applyFill;
+      range.strokeColor = doc.strokeColor;
+      range.applyStroke = doc.applyStroke;
+    }
     doc.ranges.push(range);
     return range;
   };

@@ -5,10 +5,11 @@ import { applyPlan, capturePlanContext, validatePlan } from "@motion-mcp/core";
 import { editPlan } from "../fixtures/plans";
 import { FakeAe } from "./fake-ae";
 
+let requestCounter = 0;
 async function apply(ae: FakeAe, operations: PlanOperation[]) {
   const context = await capturePlanContext(ae, 12);
   const result = await applyPlan(ae, editPlan(context, operations), context, {
-    requestId: "comp-settings"
+    requestId: "comp-settings-" + ++requestCounter
   });
   assert.ok(validateToolResult(result));
   return result;
@@ -105,4 +106,24 @@ test("a refused apply leaves the fake comp untouched (no partial changes)", asyn
   assert.equal(result.status, "error");
   assert.equal(result.error!.partialChanges, false);
   assert.equal(JSON.stringify(ae.comps.get(12)), before);
+});
+
+test("fractional frame rates read back rounded like AE and pass the tolerance", async () => {
+  const ae = new FakeAe();
+  // The fake rounds the frame rate like AE does (Math.fround): 59.94 reads back
+  // 59.939998626708984, 1.4e-6 off — over the old exact compare.
+  for (const fps of [29.97, 23.976, 59.94]) {
+    const alone = await apply(ae, [settings({ frameRate: fps })]);
+    assert.equal(alone.status, "ok", fps + " alone: " + alone.error?.message);
+    assert.equal(ae.comps.get(12)!.frameRate, Math.fround(fps));
+    const withDuration = await apply(ae, [settings({ frameRate: fps, durationFrames: 90 })]);
+    assert.equal(
+      withDuration.status,
+      "ok",
+      fps + " with durationFrames: " + withDuration.error?.message
+    );
+    const comp = ae.comps.get(12)!;
+    assert.equal(comp.frameRate, Math.fround(fps));
+    assert.equal(Math.round(comp.durationSeconds * comp.frameRate), 90);
+  }
 });

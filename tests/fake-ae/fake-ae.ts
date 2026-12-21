@@ -3415,8 +3415,11 @@ export class FakeAe implements PlanHost {
     const patch = op.patch;
     const beforeDuration = comp.durationSeconds;
     if (patch.frameRate !== undefined) {
-      comp.frameRate = patch.frameRate;
-      comp.frameDuration = 1 / patch.frameRate;
+      // AE reads fractional frame rates back rounded (measured AE 26.5: 29.97
+      // comes back 29.9700012207031); the fake models the rounding with
+      // Math.fround, so the readback check needs a tolerance.
+      comp.frameRate = Math.fround(patch.frameRate);
+      comp.frameDuration = 1 / comp.frameRate;
     }
     if (patch.durationFrames !== undefined)
       comp.durationSeconds = patch.durationFrames / comp.frameRate;
@@ -3445,7 +3448,10 @@ export class FakeAe implements PlanHost {
         "INVALID_VALUE",
         "AE refused or clamped the comp size: " + comp.width + "x" + comp.height + "."
       );
-    if (patch.frameRate !== undefined && Math.abs(comp.frameRate - patch.frameRate) > 1e-6)
+    if (
+      patch.frameRate !== undefined &&
+      Math.abs(comp.frameRate - patch.frameRate) > BATCH_CONTRACT.compSettings.frameRateTolerance
+    )
       reject("INVALID_VALUE", "AE refused or clamped the frame rate: " + comp.frameRate + ".");
     if (
       patch.workArea !== undefined &&
@@ -5986,8 +5992,8 @@ export class FakeAe implements PlanHost {
             width: op.size[0],
             height: op.size[1],
             pixelAspect: op.pixelAspect,
-            frameRate: op.frameRate,
-            frameDuration: 1 / op.frameRate,
+            frameRate: Math.fround(op.frameRate),
+            frameDuration: 1 / Math.fround(op.frameRate),
             durationSeconds: op.durationFrames / op.frameRate,
             workAreaStart: 0,
             workAreaDuration: op.durationFrames / op.frameRate,

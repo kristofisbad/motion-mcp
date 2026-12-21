@@ -119,7 +119,13 @@ for (const fps of [24, 30, 60, 24000 / 1001, 30000 / 1001])
     const f = fixture();
     f.evaluate("comp.frameRate=" + fps + "; comp.frameDuration=1/comp.frameRate");
     assert.equal(f.apply(f.batch()).status, "ok");
-    assert.equal(f.evaluate("allLayers[0].transforms['ADBE Position'].keys[1].time"), 15 / fps);
+    // AE reads fractional frame rates back rounded and the stub models this
+    // with Math.fround, so the comp's real timing is the rounded rate; the
+    // host multiplies frame * comp.frameDuration.
+    assert.equal(
+      f.evaluate("allLayers[0].transforms['ADBE Position'].keys[1].time"),
+      15 * (1 / Math.fround(fps))
+    );
   });
 for (const shape of ["rect", "ellipse"] as const)
   test("verified " + shape + " geometry reacquires indexed-group wrappers", () => {

@@ -5224,15 +5224,40 @@ function resolveCopyTargets(
   }
   return resolved;
 }
-function resolvePropertyNode(root, pathString) {
+// Identity segment for a child reached from its parent: the matchName plus its
+// 1-based position among the siblings when the parent enumerates them, so
+// same-named siblings (every shape group is "ADBE Vector Group", two effects
+// can share one matchName) stay distinct; the plain matchName when the parent
+// cannot enumerate its children. resolvePropertyNode and the copy walk use the
+// same rule, so one property keeps one identity across request paths.
+function childIdentityName(parent, child, nameSeg) {
+  var k, c, name;
+  name = child && child.matchName ? child.matchName : nameSeg;
+  if (parent && typeof parent.property === "function" && typeof parent.numProperties === "number") {
+    for (k = 1; k <= parent.numProperties; k += 1) {
+      c = parent.property(k);
+      if (
+        c &&
+        (c === child ||
+          (child && child.matchName && c.matchName === child.matchName) ||
+          c.matchName === nameSeg)
+      )
+        return name + "#" + k;
+    }
+  }
+  return name;
+}
+function resolvePropertyNode(root, pathString, identityOut) {
   var parts = pathString.split("/"),
     current = root,
+    identity = "",
     i,
     k,
     seg,
     idx,
     found,
     count,
+    foundIndex,
     child;
   for (i = 0; i < parts.length; i += 1) {
     if (!current || typeof current.property !== "function")
@@ -5245,6 +5270,7 @@ function resolvePropertyNode(root, pathString) {
       child = current.property(idx);
       if (!child) fail("PROPERTY_NOT_FOUND", 'Property path "' + pathString + '" does not exist.');
       current = child;
+      identity += "/" + (child.matchName || seg) + "#" + idx;
     } else if (
       i > 0 &&
       typeof PropertyType !== "undefined" &&
@@ -5253,11 +5279,13 @@ function resolvePropertyNode(root, pathString) {
     ) {
       found = null;
       count = 0;
+      foundIndex = 0;
       for (k = 1; k <= current.numProperties; k += 1) {
         child = current.property(k);
         if (child && child.matchName === seg) {
           found = child;
           count += 1;
+          foundIndex = k;
         }
       }
       if (count === 0)
@@ -5268,6 +5296,7 @@ function resolvePropertyNode(root, pathString) {
           'Ambiguous matchName "' + seg + '" in "' + pathString + '"; use a 1-based index.'
         );
       current = found;
+      identity += "/" + seg + "#" + foundIndex;
     } else {
       found = current.property(seg);
       if (
@@ -5287,9 +5316,11 @@ function resolvePropertyNode(root, pathString) {
         }
       }
       if (!found) fail("PROPERTY_NOT_FOUND", 'Property path "' + pathString + '" does not exist.');
+      identity += "/" + childIdentityName(current, found, seg);
       current = found;
     }
   }
+  if (identityOut) identityOut.value = identity.substr(1);
   return current;
 }
 function stubShapePropertyNames(matchName) {
@@ -5320,7 +5351,20 @@ function stubShapePropertyNames(matchName) {
   return [];
 }
 function collectCopyPairs(srcLayer, dstLayer, pathString, out) {
-  var srcTf, dstTf, srcPos, dstPos, srcSep, dstSep, tfNames, i, sNode, dNode, threeDSpec, parts;
+  var srcTf,
+    dstTf,
+    srcPos,
+    dstPos,
+    srcSep,
+    dstSep,
+    tfNames,
+    tfIdentity,
+    i,
+    sNode,
+    dNode,
+    threeDSpec,
+    parts,
+    idOut;
   parts = pathString.split("/");
   threeDSpec = writeSpec(parts);
   if (!!srcLayer.threeDLayer !== !!dstLayer.threeDLayer) {
@@ -5364,6 +5408,7 @@ function collectCopyPairs(srcLayer, dstLayer, pathString, out) {
       tfNames = tfNames.concat(["ADBE Rotate X", "ADBE Rotate Y", "ADBE Orientation"]);
       if (srcSep) tfNames[tfNames.length] = "ADBE Position_2";
     }
+    tfIdentity = childIdentityName(srcLayer, srcTf, "ADBE Transform Group");
     for (i = 0; i < tfNames.length; i += 1) {
       sNode = srcTf.property(tfNames[i]);
       dNode = dstTf.property(tfNames[i]);
@@ -5373,19 +5418,27 @@ function collectCopyPairs(srcLayer, dstLayer, pathString, out) {
         src: sNode,
         dst: dNode,
         path: "ADBE Transform Group/" + tfNames[i],
+        identity: tfIdentity + "/" + childIdentityName(srcTf, sNode, tfNames[i]),
         explicit: false
       };
     }
     return;
   }
-  sNode = resolvePropertyNode(srcLayer, pathString);
+  idOut = {};
+  sNode = resolvePropertyNode(srcLayer, pathString, idOut);
   dNode = resolvePropertyNode(dstLayer, pathString);
-  function walk(sGroup, dGroup, curPath, isExplicit) {
+  function walk(sGroup, dGroup, curPath, curIdentity, isExplicit) {
     var k, sChild, dChild, names;
     if (sGroup.propertyType === PropertyType.PROPERTY) {
       if (dGroup.propertyType !== PropertyType.PROPERTY)
         fail("PROPERTY_NOT_FOUND", 'Target property kind mismatch at "' + curPath + '".');
-      out[out.length] = { src: sGroup, dst: dGroup, path: curPath, explicit: isExplicit };
+      out[out.length] = {
+        src: sGroup,
+        dst: dGroup,
+        path: curPath,
+        identity: curIdentity,
+        explicit: isExplicit
+      };
       return;
     }
     if (dGroup.propertyType === PropertyType.PROPERTY)
@@ -5401,7 +5454,13 @@ function collectCopyPairs(srcLayer, dstLayer, pathString, out) {
         dChild = dGroup.property(k);
         if (!sChild || !dChild || sChild.matchName !== dChild.matchName)
           fail("PROPERTY_NOT_FOUND", 'Target layer lacks matching structure at "' + curPath + '".');
-        walk(sChild, dChild, curPath + "/" + sChild.matchName, false);
+        walk(
+          sChild,
+          dChild,
+          curPath + "/" + sChild.matchName,
+          curIdentity + "/" + sChild.matchName + "#" + k,
+          false
+        );
       }
       return;
     }
@@ -5411,17 +5470,30 @@ function collectCopyPairs(srcLayer, dstLayer, pathString, out) {
       dChild = dGroup.property(contract.batch.shapes.contents);
       if (!sChild || !dChild)
         fail("PROPERTY_NOT_FOUND", 'Target vector group lacks contents at "' + curPath + '".');
-      walk(sChild, dChild, curPath + "/" + contract.batch.shapes.contents, false);
+      walk(
+        sChild,
+        dChild,
+        curPath + "/" + contract.batch.shapes.contents,
+        curIdentity + "/" + contract.batch.shapes.contents,
+        false
+      );
       return;
     }
     names = stubShapePropertyNames(sGroup.matchName);
     for (k = 0; k < names.length; k += 1) {
       sChild = sGroup.property(names[k]);
       dChild = dGroup.property(names[k]);
-      if (sChild && dChild) walk(sChild, dChild, curPath + "/" + names[k], false);
+      if (sChild && dChild)
+        walk(
+          sChild,
+          dChild,
+          curPath + "/" + names[k],
+          curIdentity + "/" + (sChild.matchName || names[k]),
+          false
+        );
     }
   }
-  walk(sNode, dNode, pathString, true);
+  walk(sNode, dNode, pathString, idOut.value, true);
 }
 function convertTimingValue(seconds, dstComp, label) {
   var rawFrame = seconds / dstComp.frameDuration,
@@ -5652,7 +5724,9 @@ function checkAndPrepareCopyPair(pair, srcStart, dstStart, dstComp, dstLayerKey,
     fail("PROPERTY_NOT_ANIMATABLE", 'Target property "' + pair.path + '" cannot be animated.');
   if (typeof KeyframeEase !== "function")
     fail("UNSUPPORTED", "Native temporal easing is unavailable.");
-  budgetKey = dstLayerKey + "|" + pair.path;
+  // Siblings share a plain matchName path, so the per-property key budget
+  // keys on the identity (matchName#position per segment), not the path.
+  budgetKey = dstLayerKey + "|" + pair.identity;
   totalKeys = (keyBudgets[budgetKey] || 0) + srcProp.numKeys;
   if (totalKeys > contract.batch.limits.keys)
     fail("LIMIT_EXCEEDED", "Too many keys for one property in this batch.");
@@ -5762,8 +5836,18 @@ function runCopyAnimation(
     keyTotal,
     exprItems,
     dstKey,
-    copiedLayerKey;
+    copiedLayerKey,
+    copiedBefore,
+    key;
   var srcTimingKey, srcTimingSource;
+  // The same-plan refusal compares against what EARLIER operations copied, not
+  // this operation's own recordings: same-named siblings and overlapping
+  // request paths of one copyAnimation must not trip over each other, while an
+  // earlier copyAnimation of the plan is still refused as today.
+  if (!mutate && copiedProps) {
+    copiedBefore = {};
+    for (key in copiedProps) if (own(copiedProps, key)) copiedBefore[key] = true;
+  }
   if (!srcInfo.layer) {
     for (i = 0; i < dstList.length; i += 1) {
       dst = dstList[i];
@@ -5798,7 +5882,7 @@ function runCopyAnimation(
       }
       if (!mutate && copiedProps) {
         for (p = 0; p < op.properties.length; p += 1) {
-          if (hasCopiedProp(copiedProps, copiedLayerKey, op.properties[p]))
+          if (hasCopiedProp(copiedBefore, copiedLayerKey, op.properties[p]))
             fail(
               "VALIDATION_FAILED",
               "Cannot write to a property copied earlier in this plan; split into a later plan."
@@ -5841,7 +5925,7 @@ function runCopyAnimation(
       }
       if (!mutate && copiedProps) {
         for (p = 0; p < op.properties.length; p += 1) {
-          if (hasCopiedProp(copiedProps, copiedLayerKey, op.properties[p]))
+          if (hasCopiedProp(copiedBefore, copiedLayerKey, op.properties[p]))
             fail(
               "VALIDATION_FAILED",
               "Cannot write to a property copied earlier in this plan; split into a later plan."
@@ -5887,10 +5971,10 @@ function runCopyAnimation(
     prepared = [];
     dstKey = "$comp:" + dst.comp.id + ":id:" + dst.layer.id;
     for (j = 0; j < pairs.length; j += 1) {
-      if (own(seenPaths, "$" + pairs[j].path)) continue;
-      seenPaths["$" + pairs[j].path] = true;
+      if (own(seenPaths, "$" + pairs[j].identity)) continue;
+      seenPaths["$" + pairs[j].identity] = true;
       if (!mutate && copiedProps) {
-        if (hasCopiedProp(copiedProps, copiedLayerKey, pairs[j].path))
+        if (hasCopiedProp(copiedBefore, copiedLayerKey, pairs[j].path))
           fail(
             "VALIDATION_FAILED",
             "Cannot write to a property copied earlier in this plan; split into a later plan."
@@ -5904,8 +5988,8 @@ function runCopyAnimation(
     if (op.expressions) {
       seenPaths = {};
       for (j = 0; j < pairs.length; j += 1) {
-        if (own(seenPaths, "$" + pairs[j].path) || !pairs[j].src.expressionEnabled) continue;
-        seenPaths["$" + pairs[j].path] = true;
+        if (own(seenPaths, "$" + pairs[j].identity) || !pairs[j].src.expressionEnabled) continue;
+        seenPaths["$" + pairs[j].identity] = true;
         item = expressionTextProblem(pairs[j].src.expression);
         if (item !== "")
           fail("UNSUPPORTED", 'The expression on "' + pairs[j].path + '" is refused: ' + item);
@@ -8597,8 +8681,9 @@ function createBatchComp(op, batch, compRefs, itemIds) {
   if (
     comp.width !== op.size[0] ||
     comp.height !== op.size[1] ||
-    Math.abs(comp.pixelAspect - op.pixelAspect) > 0.0001 ||
-    Math.abs(comp.frameRate - op.frameRate) > 0.001 ||
+    Math.abs(comp.pixelAspect - op.pixelAspect) >
+      contract.batch.compSettings.pixelAspectTolerance ||
+    Math.abs(comp.frameRate - op.frameRate) > contract.batch.compSettings.frameRateTolerance ||
     Math.abs(comp.duration / comp.frameDuration - op.durationFrames) > 0.001
   )
     fail("HOST_EXCEPTION", "Native comp settings did not match the requested comp.");
@@ -13178,13 +13263,91 @@ function runRecolor(
       }
     }
   }
+  // One text attribute (fill or stroke) of one text document. A document whose
+  // whole range has one colour and one apply flag keeps today's whole-document
+  // write; a mixed one (AE 24.3+ characterRange) is walked per character, grouped
+  // by equal colour and apply flag, and only runs whose colour is in the map
+  // are written - all runs decided from the original document before any
+  // write, so swaps stay simultaneous and characters without an applied
+  // attribute are left alone. Counts one write per document and attribute in
+  // the preflight and the write pass alike. Returns true when a write is due.
+  function recolorTextAttr(doc, layerObj, cId, propLabel, isFill) {
+    var colorField = isFill ? "fillColor" : "strokeColor",
+      applyField = isFill ? "applyFill" : "applyStroke",
+      len = doc.text && typeof doc.text.length === "number" ? doc.text.length : 0,
+      full,
+      hex,
+      entry,
+      i,
+      start,
+      runHex,
+      runApplied,
+      range,
+      runs = [],
+      changed = false;
+    if (typeof doc.characterRange === "function" && len > 0) {
+      // doc.applyFill/applyStroke can describe the first character only, so the
+      // full range decides whether no character has the attribute.
+      full = doc.characterRange(0, len);
+      if (full && full[applyField] === false) return false;
+      if (full && full[colorField] !== undefined && full[applyField] !== undefined) {
+        hex = rgbToHex8(doc[colorField]);
+        if (hex && own(colorMap, "$" + hex) && colorMap["$" + hex].to !== hex) {
+          entry = colorMap["$" + hex];
+          countWrite("text", layerObj);
+          changed = true;
+          if (doWrite) doc[colorField] = [entry.rgb[0], entry.rgb[1], entry.rgb[2]];
+        }
+        return changed;
+      }
+      // Mixed colours: bounded per-character walk; above the text length limit
+      // the document is skipped instead of guessed.
+      if (len > contract.batch.limits.textLength) {
+        recordSkip(cId, layerObj.id, "text", propLabel, "mixedColors");
+        return false;
+      }
+      i = 0;
+      while (i < len) {
+        range = doc.characterRange(i, i + 1);
+        runApplied = range ? range[applyField] : undefined;
+        runHex = runApplied === true && range ? rgbToHex8(range[colorField]) : null;
+        start = i;
+        i += 1;
+        while (i < len) {
+          range = doc.characterRange(i, i + 1);
+          if (!range || range[applyField] !== runApplied) break;
+          if ((range[applyField] === true ? rgbToHex8(range[colorField]) : null) !== runHex) break;
+          i += 1;
+        }
+        if (runHex && own(colorMap, "$" + runHex) && colorMap["$" + runHex].to !== runHex)
+          runs[runs.length] = { start: start, end: i, rgb: colorMap["$" + runHex].rgb };
+      }
+      if (runs.length === 0) return false;
+      countWrite("text", layerObj);
+      changed = true;
+      if (doWrite)
+        for (i = 0; i < runs.length; i += 1) {
+          range = doc.characterRange(runs[i].start, runs[i].end);
+          if (range) range[colorField] = [runs[i].rgb[0], runs[i].rgb[1], runs[i].rgb[2]];
+        }
+      return changed;
+    }
+    // AE before 24.3 (no characterRange) or empty text: whole-document write.
+    if (!doc[applyField]) return false;
+    hex = rgbToHex8(doc[colorField]);
+    if (hex && own(colorMap, "$" + hex) && colorMap["$" + hex].to !== hex) {
+      entry = colorMap["$" + hex];
+      countWrite("text", layerObj);
+      changed = true;
+      if (doWrite) doc[colorField] = [entry.rgb[0], entry.rgb[1], entry.rgb[2]];
+    }
+    return changed;
+  }
   function recolorTextLayer(layerObj, cId) {
     var path = contract.batch.textDocumentPath,
       source = layerObj.property(path[0]),
       doc,
       kIdx,
-      hex,
-      entry,
       changedDoc,
       origName;
     if (source) source = source.property(path[1]);
@@ -13197,29 +13360,8 @@ function runRecolor(
     if (source.numKeys > 0) {
       for (kIdx = 1; kIdx <= source.numKeys; kIdx += 1) {
         doc = source.keyValue(kIdx);
-        changedDoc = false;
-        if (doc.applyFill) {
-          hex = rgbToHex8(doc.fillColor);
-          if (hex && own(colorMap, "$" + hex) && colorMap["$" + hex].to !== hex) {
-            entry = colorMap["$" + hex];
-            countWrite("text", layerObj);
-            if (doWrite) {
-              doc.fillColor = [entry.rgb[0], entry.rgb[1], entry.rgb[2]];
-              changedDoc = true;
-            }
-          }
-        }
-        if (doc.applyStroke) {
-          hex = rgbToHex8(doc.strokeColor);
-          if (hex && own(colorMap, "$" + hex) && colorMap["$" + hex].to !== hex) {
-            entry = colorMap["$" + hex];
-            countWrite("text", layerObj);
-            if (doWrite) {
-              doc.strokeColor = [entry.rgb[0], entry.rgb[1], entry.rgb[2]];
-              changedDoc = true;
-            }
-          }
-        }
+        changedDoc = recolorTextAttr(doc, layerObj, cId, path[1], true);
+        if (recolorTextAttr(doc, layerObj, cId, path[1], false)) changedDoc = true;
         if (doWrite && changedDoc) {
           source.setValueAtKey(kIdx, doc);
           if (layerObj.name !== origName) layerObj.name = origName;
@@ -13227,29 +13369,8 @@ function runRecolor(
       }
     } else {
       doc = source.value;
-      changedDoc = false;
-      if (doc.applyFill) {
-        hex = rgbToHex8(doc.fillColor);
-        if (hex && own(colorMap, "$" + hex) && colorMap["$" + hex].to !== hex) {
-          entry = colorMap["$" + hex];
-          countWrite("text", layerObj);
-          if (doWrite) {
-            doc.fillColor = [entry.rgb[0], entry.rgb[1], entry.rgb[2]];
-            changedDoc = true;
-          }
-        }
-      }
-      if (doc.applyStroke) {
-        hex = rgbToHex8(doc.strokeColor);
-        if (hex && own(colorMap, "$" + hex) && colorMap["$" + hex].to !== hex) {
-          entry = colorMap["$" + hex];
-          countWrite("text", layerObj);
-          if (doWrite) {
-            doc.strokeColor = [entry.rgb[0], entry.rgb[1], entry.rgb[2]];
-            changedDoc = true;
-          }
-        }
-      }
+      changedDoc = recolorTextAttr(doc, layerObj, cId, path[1], true);
+      if (recolorTextAttr(doc, layerObj, cId, path[1], false)) changedDoc = true;
       if (doWrite && changedDoc) {
         source.setValue(doc);
         if (layerObj.name !== origName) layerObj.name = origName;
@@ -13970,7 +14091,10 @@ function applyCompSettings(comp, op) {
       "INVALID_VALUE",
       "AE clamped the comp size: AE value " + comp.width + "x" + comp.height + "."
     );
-  if (own(patch, "frameRate") && Math.abs(comp.frameRate - patch.frameRate) > 0.000001)
+  if (
+    own(patch, "frameRate") &&
+    Math.abs(comp.frameRate - patch.frameRate) > contract.batch.compSettings.frameRateTolerance
+  )
     fail("INVALID_VALUE", "AE clamped the frame rate: AE value " + comp.frameRate + ".");
   if (
     own(patch, "workArea") &&
@@ -13985,7 +14109,11 @@ function applyCompSettings(comp, op) {
         Math.round((comp.workAreaStart + comp.workAreaDuration) * fps) +
         "."
     );
-  if (own(patch, "pixelAspect") && Math.abs(comp.pixelAspect - patch.pixelAspect) > 0.000001)
+  if (
+    own(patch, "pixelAspect") &&
+    Math.abs(comp.pixelAspect - patch.pixelAspect) >
+      contract.batch.compSettings.pixelAspectTolerance
+  )
     fail("INVALID_VALUE", "AE clamped the pixel aspect ratio: AE value " + comp.pixelAspect + ".");
   if (own(patch, "background")) {
     for (i = 0; i < 3; i += 1)
