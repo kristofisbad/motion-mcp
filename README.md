@@ -146,7 +146,6 @@ Unsupported state is refused rather than approximated.
 
 ## Roadmap
 
-- macOS: real After Effects checks.
 - User skills: your own reusable instructions for the panel's AI.
 - Motion checks: automatic checks of timing and motion quality.
 - A curated template library for good-looking motion.
