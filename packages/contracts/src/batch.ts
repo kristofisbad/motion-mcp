@@ -358,6 +358,16 @@ export const BATCH_CONTRACT = {
   // AI-written expressions (D15): off unless the owner enables them in the
   // server settings; the host enforces the text guards and engine regardless.
   expressions: EXPRESSION_CONTRACT,
+  // Field report 2: a scripted rename does not rewrite layer("old name") in
+  // expressions, so the host preflight scans expression texts once per batch
+  // before any rename/renameItem and refuses (UNSUPPORTED) unless the op says
+  // expressions: "keep". scanBudgetMs bounds the walk (own comp first, then
+  // other comps); an ended budget warns instead of refusing for the unscanned
+  // part. maxPlaces bounds the places named in the refusal/warning.
+  renameGuard: {
+    scanBudgetMs: 12000,
+    maxPlaces: 5
+  },
   // applyPreset (D16): .ffx files from allowed roots only. "generated:<hash>"
   // names a preset the server wrote into LOCALAPPDATA/ae-motion-agent/presets
   // (Windows) or ~/Library/Application Support/ae-motion-agent/presets (macOS).
@@ -962,7 +972,7 @@ export const BATCH_CONTRACT = {
     delete: { layer: "layer" },
     setText: { layer: "layer", text: "replacementText" },
     setTextStyle: { layer: "layer", style: "stylePatch" },
-    rename: { layer: "layer", name: "name" },
+    rename: { layer: "layer", name: "name", expressions: "optionalExpressionsKeep" },
     setOrder: { layer: "layer", index: "index" },
     setTiming: { layer: "layer", timing: "timingPatch" },
     duplicate: { layer: "layer", ref: "ref", name: "name" },
@@ -1109,7 +1119,7 @@ export const BATCH_CONTRACT = {
     // Stage 17 item 14: project housekeeping (project-target plans only).
     createFolder: { ref: "ref", name: "itemName", parent: "folderTarget" },
     moveItems: { items: "projectItems", to: "folderTarget" },
-    renameItem: { item: "projectItem", name: "itemName" },
+    renameItem: { item: "projectItem", name: "itemName", expressions: "optionalExpressionsKeep" },
     // Stage 17 item 4 (D27): transform control. setKeyEase re-eases existing
     // keys in place (frames null = every key); setSeparateDimensions toggles
     // Position's separated X/Y dimensions; setAutoOrient sets auto-orientation.
@@ -1806,7 +1816,9 @@ export type BatchOperation =
   | { op: "delete"; layer: LayerTarget }
   | { op: "setText"; layer: LayerTarget; text: string }
   | { op: "setTextStyle"; layer: LayerTarget; style: TextStylePatch }
-  | { op: "rename"; layer: LayerTarget; name: string }
+  // Field report 2: a scripted rename does not rewrite layer("old name") in
+  // expressions; expressions: "keep" renames anyway and the result warns.
+  | { op: "rename"; layer: LayerTarget; name: string; expressions?: "keep" }
   // Final one-based stack index in the current comp, evaluated in operation order.
   | { op: "setOrder"; layer: LayerTarget; index: number }
   | { op: "setTiming"; layer: LayerTarget; timing: TimingPatch }
@@ -2033,7 +2045,7 @@ export type BatchOperation =
     }
   | { op: "createFolder"; ref: string; name: string; parent: FolderTarget }
   | { op: "moveItems"; items: ProjectItemTarget[]; to: FolderTarget }
-  | { op: "renameItem"; item: ProjectItemTarget; name: string }
+  | { op: "renameItem"; item: ProjectItemTarget; name: string; expressions?: "keep" }
   | {
       op: "importFile";
       ref: string;
@@ -2308,6 +2320,70 @@ export function footageKindChangeRefused(currentExt: string, newExt: string): bo
   if (before === "image" && after === "video") return true;
   return false;
 }
+// Field report 2: the createShape path geometry refusal states the expected
+// form and, when easy to tell, the part that failed. null when the geometry is
+// valid. The ES3 host (batch.jsx shapeGeometryProblemText) mirrors this text
+// exactly; both read the same contract bounds.
+export function shapeGeometryProblem(value: unknown): string | null {
+  const bound = BATCH_CONTRACT.geometryCoordinate,
+    max = BATCH_CONTRACT.limits.pathVertices,
+    prefix = "Invalid geometry for createShape. ",
+    expected =
+      "Expected {vertices, inTangents, outTangents, closed} with 2-" +
+      max +
+      " numeric [x, y] points (at least 3 when closed), inTangents and outTangents " +
+      "arrays as long as vertices, and coordinates within +/-" +
+      bound;
+  if (!record(value) || !exact(value, ["vertices", "inTangents", "outTangents", "closed"]))
+    return prefix + expected + "; the value is not an object with exactly those four fields";
+  if (typeof value.closed !== "boolean") return prefix + expected + "; closed is not true or false";
+  const vertices = value.vertices,
+    min = value.closed ? 3 : 2;
+  if (!Array.isArray(vertices)) return prefix + expected + "; vertices is not an array";
+  if (vertices.length < min)
+    return (
+      prefix +
+      expected +
+      "; vertices has " +
+      vertices.length +
+      " points, at least " +
+      min +
+      " required"
+    );
+  if (vertices.length > max)
+    return (
+      prefix +
+      expected +
+      "; vertices has " +
+      vertices.length +
+      " points, at most " +
+      max +
+      " allowed"
+    );
+  for (const key of ["inTangents", "outTangents"] as const) {
+    const points = value[key];
+    if (!Array.isArray(points) || points.length !== vertices.length)
+      return (
+        prefix +
+        expected +
+        "; " +
+        key +
+        " has " +
+        (Array.isArray(points) ? points.length : "no") +
+        " points but vertices has " +
+        vertices.length
+      );
+  }
+  for (const key of ["vertices", "inTangents", "outTangents"] as const) {
+    const points = value[key] as unknown[];
+    for (let i = 0; i < points.length; i += 1)
+      if (!vector(points[i], 2, -bound, bound))
+        return (
+          prefix + expected + "; " + key + "[" + i + "] is not a numeric [x, y] within +/-" + bound
+        );
+  }
+  return null;
+}
 function field(value: unknown, kind: string): boolean {
   switch (kind) {
     case "ref":
@@ -2318,6 +2394,9 @@ function field(value: unknown, kind: string): boolean {
       return itemNameValid(value);
     case "optionalName":
       return value === null || text(value, 256);
+    case "optionalExpressionsKeep":
+      // rename/renameItem expressions: absent, or the only allowed value "keep".
+      return value === undefined || value === "keep";
     case "text":
       return text(value, BATCH_CONTRACT.limits.textLength);
     case "replacementText":
@@ -2357,27 +2436,7 @@ function field(value: unknown, kind: string): boolean {
     case "gradientPatch":
       return record(value) && Object.keys(value).length > 0;
     case "geometry":
-      return (
-        record(value) &&
-        exact(value, ["vertices", "inTangents", "outTangents", "closed"]) &&
-        typeof value.closed === "boolean" &&
-        Array.isArray(value.vertices) &&
-        value.vertices.length >= (value.closed ? 3 : 2) &&
-        value.vertices.length <= BATCH_CONTRACT.limits.pathVertices &&
-        [value.vertices, value.inTangents, value.outTangents].every(
-          (points) =>
-            Array.isArray(points) &&
-            points.length === (value.vertices as unknown[]).length &&
-            Array.from(points).every((point) =>
-              vector(
-                point,
-                2,
-                -BATCH_CONTRACT.geometryCoordinate,
-                BATCH_CONTRACT.geometryCoordinate
-              )
-            )
-        )
-      );
+      return shapeGeometryProblem(value) === null;
     case "style":
       return record(value) && textStyleFieldsValid(value, true);
     case "timingPatch":
@@ -3624,15 +3683,30 @@ export function batchProblem(
         ? [...optionalFields, "moveAttributes"]
         : op.op === "convertToShapes"
           ? [...optionalFields, "ref"]
-          : optionalFields;
-    // createText box is optional (point text when absent), like the ES3 host.
+          : op.op === "rename" || op.op === "renameItem"
+            ? [...optionalFields, "expressions"]
+            : optionalFields;
+    // createText box is optional (point text when absent), like the ES3 host;
+    // rename/renameItem expressions is optional ("keep" when present).
     const required = Object.keys(fields).filter(
-      (key) => !(op.op === "createText" && key === "box")
+      (key) =>
+        !(op.op === "createText" && key === "box") &&
+        !((op.op === "rename" || op.op === "renameItem") && key === "expressions")
     );
     if (!exact(op, ["op", ...required], optionalForOp))
       return problem("VALIDATION_FAILED", "Missing or unexpected operation field.", index);
     if (op.op === "setKeyframes" && own(op, "replace") && typeof op.replace !== "boolean")
       return problem("INVALID_VALUE", "setKeyframes replace must be a boolean.", index);
+    if (
+      (op.op === "rename" || op.op === "renameItem") &&
+      own(op, "expressions") &&
+      op.expressions !== "keep"
+    )
+      return problem(
+        "INVALID_VALUE",
+        "Invalid expressions for " + op.op + ': the only allowed value is "keep".',
+        index
+      );
     for (const [key, kind] of Object.entries(fields)) {
       const badParam =
         (kind === "effectParams" || kind === "effectParamPatch") && Array.isArray(op[key])
@@ -3754,8 +3828,10 @@ export function batchProblem(
           "createShape path requires exactly one of geometry or contours.",
           index
         );
-      if (hasGeom && !field(op.geometry, "geometry"))
-        return problem("INVALID_VALUE", "Invalid geometry for createShape.", index);
+      if (hasGeom) {
+        const geometryIssue = shapeGeometryProblem(op.geometry);
+        if (geometryIssue) return problem("INVALID_VALUE", geometryIssue, index);
+      }
       if (hasContours) {
         const contourIssue = contoursProblem(op.contours, index);
         if (contourIssue) return contourIssue;

@@ -414,7 +414,10 @@ for (const operation of [
     size: [100, 100],
     fill: [0, 0, 0],
     position: [0, 0]
-  }
+  },
+  // Field report 2: rename expressions takes only "keep" (renameItem is
+  // project-scoped and covered in host-rename-guard.test.ts).
+  { op: "rename", layer: { id: 431 }, name: "New", expressions: "drop" }
 ])
   test("Node and ES3 batch validators agree on refusal " + JSON.stringify(operation), () => {
     const f = fixture(),

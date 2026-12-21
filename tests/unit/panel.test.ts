@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
-import { readFileSync } from "node:fs";
+import * as fs from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import { tmpdir } from "node:os";
+import * as path from "node:path";
 import { test } from "node:test";
 import { runInNewContext } from "node:vm";
 import { build } from "esbuild";
@@ -30,6 +33,8 @@ async function fixture() {
   const task = { textContent: "" };
   const cancelled: string[] = [],
     cleared: string[] = [];
+  // Field report 2: the busy flag file the panel keeps around host calls.
+  const busyDir = mkdtempSync(path.join(tmpdir(), "panel-busy-"));
   const cancel = {
     hidden: true,
     disabled: false,
@@ -101,7 +106,13 @@ async function fixture() {
     }
   };
   const window = {
-    require() {
+    require(name: string) {
+      // The busy flag writes through CEP Node; root its tmpdir in the test's
+      // own folder and give the bundle a fixed pid.
+      if (name === "fs") return fs;
+      if (name === "os") return { tmpdir: () => busyDir };
+      if (name === "path") return path;
+      if (name === "process") return { pid: 4242 };
       return bridge;
     },
     __adobe_cep__: {
@@ -200,13 +211,17 @@ async function fixture() {
     cancel,
     cancelled,
     cleared,
+    busyDir,
     sent,
     request,
     batch,
     cancelMessage,
     release: () => release?.(),
     calls: () => hostCalls,
-    dispose: () => lifecycle.get("beforeunload")?.(),
+    dispose: () => {
+      lifecycle.get("beforeunload")?.();
+      rmSync(busyDir, { recursive: true, force: true });
+    },
     counts: () => ({ closed, shutdown, shutdownHttp })
   };
 }
@@ -299,6 +314,47 @@ test("a cancel message or the Cancel button marks only the in-flight plan", asyn
     await nextTick();
     f.cancel.click?.();
     assert.deepEqual(f.cancelled, ["slow-batch", "slow-batch-2"]);
+  } finally {
+    f.dispose();
+  }
+});
+
+test("panel keeps motion-mcp-busy.json around every host call", async () => {
+  const f = await fixture();
+  const file = path.join(f.busyDir, "motion-mcp-busy.json");
+  const exists = () => {
+    try {
+      statSync(file);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  try {
+    // The startup probe already settled: no flag file is left behind.
+    assert.equal(exists(), false);
+    f.request("slow");
+    await nextTick();
+    // The call is in flight: the flag is up and names the host action only.
+    assert.equal(exists(), true);
+    const raw = JSON.parse(readFileSync(file, "utf8"));
+    assert.deepEqual(Object.keys(raw).sort(), ["action", "pid", "since"]);
+    assert.equal(raw.action, "status");
+    assert.equal(raw.pid, 4242);
+    assert.equal(typeof raw.since, "number");
+    // The busy fence refused the second dispatch before any host call.
+    f.request("second");
+    await nextTick();
+    assert.equal(JSON.parse(readFileSync(file, "utf8")).action, "status");
+    f.release();
+    await nextTick();
+    assert.equal(exists(), false);
+    f.batch("slow-batch");
+    await nextTick();
+    assert.equal(JSON.parse(readFileSync(file, "utf8")).action, "applyBatch");
+    f.release();
+    await nextTick();
+    assert.equal(exists(), false);
   } finally {
     f.dispose();
   }

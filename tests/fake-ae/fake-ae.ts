@@ -886,6 +886,257 @@ function editExpression(
     reject("INVALID_VALUE", "setExpression expression error: " + error.slice(0, 300));
   }
 }
+// ---- rename expression guard (field report 2) ----
+// Mirrors the host preflight (batch.jsx checkRenameExpressions /
+// checkRenameItemExpressions): a scripted rename does not rewrite
+// layer("old name") in expressions, so a rename whose old name is quoted
+// refuses UNSUPPORTED unless the op carries expressions: "keep" (the reply
+// then warns with the same places). The unescaped string arguments of every
+// fn("...") / fn('...') call in text; single or double quotes, whitespace
+// inside the parentheses and escaped quotes/backslashes are accepted, and the
+// name must match exactly.
+function expressionCallNames(text: string, fn: string, out: string[]): void {
+  let i = 0;
+  const n = text.length;
+  while (i < n) {
+    const start = text.indexOf(fn, i);
+    if (start < 0) return;
+    i = start + fn.length;
+    if (start > 0 && /[A-Za-z0-9_$]/.test(text.charAt(start - 1))) continue;
+    let j = i;
+    while (j < n && /\s/.test(text.charAt(j))) j += 1;
+    if (text.charAt(j) !== "(") continue;
+    j += 1;
+    while (j < n && /\s/.test(text.charAt(j))) j += 1;
+    const quote = text.charAt(j);
+    if (quote !== '"' && quote !== "'") continue;
+    j += 1;
+    let arg = "";
+    while (j < n) {
+      const ch = text.charAt(j);
+      if (ch === "\\") {
+        const next = text.charAt(j + 1);
+        if (next === '"' || next === "'" || next === "\\") {
+          arg += next;
+          j += 2;
+          continue;
+        }
+        arg += ch;
+        j += 1;
+        continue;
+      }
+      if (ch === quote) break;
+      arg += ch;
+      j += 1;
+    }
+    if (j >= n) return;
+    let k = j + 1;
+    while (k < n && /\s/.test(text.charAt(k))) k += 1;
+    if (text.charAt(k) === ")") out.push(arg);
+    i = j + 1;
+  }
+}
+interface FakeExpressionEntry {
+  compId: number;
+  compName: string;
+  layerId: number;
+  matchPath: string;
+  place: string;
+  layers: string[];
+  comps: string[];
+  footages: string[];
+}
+interface FakeRenameGuardState {
+  entries: FakeExpressionEntry[] | null;
+  names: Map<string, string>;
+  warnings: string[];
+}
+// Every expression text in the project, collected once per batch: the own
+// comp first, then the other comps. touched names the properties an earlier
+// setExpression in the plan removed or replaced (their scanned text is stale).
+// Disabled expressions count too: non-empty text counts.
+function collectFakeExpressions(
+  ae: FakeAe,
+  firstComp: FakeComp | null,
+  touched: ReadonlySet<string>
+): FakeExpressionEntry[] {
+  const entries: FakeExpressionEntry[] = [];
+  const comps: FakeComp[] = [];
+  if (firstComp) comps.push(firstComp);
+  for (const comp of ae.comps.values()) {
+    if (firstComp && comp.id === firstComp.id) continue;
+    comps.push(comp);
+  }
+  for (const comp of comps) {
+    const compName = comp.name ?? "";
+    for (const layer of comp.layers) {
+      const collect = (text: string | undefined, matchPath: string): void => {
+        if (!text) return;
+        if (touched.has("id:" + layer.id + "|" + matchPath)) return;
+        const entry: FakeExpressionEntry = {
+          compId: comp.id,
+          compName,
+          layerId: layer.id,
+          matchPath,
+          place: `comp "${compName}" > layer "${layer.name}" > ${matchPath}`,
+          layers: [],
+          comps: [],
+          footages: []
+        };
+        expressionCallNames(text, "layer", entry.layers);
+        expressionCallNames(text, "comp", entry.comps);
+        expressionCallNames(text, "footage", entry.footages);
+        if (entry.layers.length > 0 || entry.comps.length > 0 || entry.footages.length > 0)
+          entries.push(entry);
+      };
+      for (const property of layer.properties)
+        collect(property.expression, property.path.join("/"));
+      for (const effect of layer.effects ?? [])
+        for (const param of effect.params ?? [])
+          collect(param.expression, "effect:" + effect.matchName + "/" + param.matchName);
+    }
+  }
+  return entries;
+}
+function fakeRenameGuardScan(
+  ae: FakeAe,
+  state: FakeRenameGuardState,
+  firstComp: FakeComp | null,
+  touched: ReadonlySet<string>
+): FakeExpressionEntry[] {
+  if (state.entries === null) state.entries = collectFakeExpressions(ae, firstComp, touched);
+  return state.entries;
+}
+function fakeRenameGuardReport(
+  state: FakeRenameGuardState,
+  op: { expressions?: "keep" },
+  operationIndex: number,
+  what: string,
+  oldName: string,
+  places: string[],
+  total: number
+): void {
+  const maxPlaces = BATCH_CONTRACT.renameGuard.maxPlaces;
+  const shown = Math.min(places.length, total, maxPlaces);
+  let text = "";
+  for (let i = 0; i < shown; i += 1) text += (i === 0 ? "" : "; ") + places[i];
+  if (total > shown) text += "; and " + (total - shown) + " more";
+  if (op.expressions === "keep") {
+    state.warnings.push(
+      what +
+        ' ran with expressions: "keep", but ' +
+        total +
+        " expression" +
+        (total === 1 ? "" : "s") +
+        " still quote" +
+        (total === 1 ? "s" : "") +
+        ' the old name "' +
+        oldName +
+        '" (operation ' +
+        operationIndex +
+        "): " +
+        text +
+        ". Set the new expression text to repair them."
+    );
+    return;
+  }
+  reject(
+    "UNSUPPORTED",
+    what +
+      " would break " +
+      total +
+      " expression" +
+      (total === 1 ? "" : "s") +
+      ' that quote the old name "' +
+      oldName +
+      '" (operation ' +
+      operationIndex +
+      "): " +
+      text +
+      '. Rename with expressions: "keep" and set the new expression text afterwards, or keep the old name.',
+    operationIndex
+  );
+}
+// Comp-batch rename, mirroring checkRenameExpressions. `model` is the shadow
+// of the target; comp.layers gives the native stack order (index 0 = top) for
+// the same-name check, and models supplies the simulated alive/name state.
+function checkFakeRename(
+  ae: FakeAe,
+  state: FakeRenameGuardState,
+  touched: ReadonlySet<string>,
+  models: ReadonlyMap<string, Shadow>,
+  op: Extract<BatchOperation, { op: "rename" }>,
+  operationIndex: number,
+  model: Shadow,
+  comp: FakeComp
+): void {
+  const target = op.layer;
+  const key = identity(target);
+  if (!("id" in target)) {
+    // Layers created by the same plan are not scanned; still model the name.
+    state.names.set(key, op.name);
+    return;
+  }
+  const oldName = state.names.get(key) ?? model.layer.name;
+  state.names.set(key, op.name);
+  if (op.name === oldName) return;
+  // AE resolves layer("name") to the topmost layer with that name: a layer
+  // above the target with the same name means expressions point to that one.
+  for (const above of comp.layers) {
+    if (above.id === model.layer.id) break;
+    const aboveKey = "id:" + above.id;
+    const shadow = models.get(aboveKey);
+    if (shadow && !shadow.alive) continue;
+    const aboveName = state.names.get(aboveKey) ?? above.name;
+    if (aboveName === oldName) return;
+  }
+  const entries = fakeRenameGuardScan(ae, state, comp, touched);
+  const compName = comp.name ?? "";
+  const places: string[] = [];
+  let total = 0;
+  for (const entry of entries) {
+    if (entry.compId === comp.id) {
+      if (!entry.layers.includes(oldName)) continue;
+    } else {
+      if (!entry.comps.includes(compName)) continue;
+      if (!entry.layers.includes(oldName)) continue;
+    }
+    total += 1;
+    if (places.length < BATCH_CONTRACT.renameGuard.maxPlaces) places.push(entry.place);
+  }
+  if (total > 0) {
+    fakeRenameGuardReport(state, op, operationIndex, "This rename", oldName, places, total);
+  }
+}
+// Project-batch renameItem, mirroring checkRenameItemExpressions: comp("old")
+// when the item is a comp, footage("old") when it is footage; folders are
+// never scanned, and a no-op name is skipped.
+function checkFakeRenameItem(
+  ae: FakeAe,
+  state: FakeRenameGuardState,
+  op: Extract<BatchOperation, { op: "renameItem" }>,
+  operationIndex: number,
+  item: FakeProjectItem | FakeComp
+): void {
+  if (!("id" in op.item)) return;
+  const kind = "kind" in item ? item.kind : "comp";
+  if (kind === "folder") return;
+  const oldName = item.name ?? "";
+  if (op.name === oldName) return;
+  const what = kind === "comp" ? "Renaming this comp" : "Renaming this footage item";
+  const quoted: "comps" | "footages" = kind === "comp" ? "comps" : "footages";
+  const entries = fakeRenameGuardScan(ae, state, null, new Set());
+  const places: string[] = [];
+  let total = 0;
+  for (const entry of entries) {
+    if (!entry[quoted].includes(oldName)) continue;
+    total += 1;
+    if (places.length < BATCH_CONTRACT.renameGuard.maxPlaces) places.push(entry.place);
+  }
+  if (total > 0) {
+    fakeRenameGuardReport(state, op, operationIndex, what, oldName, places, total);
+  }
+}
 function applyFakePreset(
   layer: FakeLayer,
   op: Extract<BatchOperation, { op: "applyPreset" }>,
@@ -2654,7 +2905,7 @@ export class FakeAe implements PlanHost {
     )
       reject("INVALID_VALUE", "AE refused or clamped the work area.");
   }
-  private preflight(batch: HostBatch, comp: FakeComp): void {
+  private preflight(batch: HostBatch, comp: FakeComp): string[] {
     if (batch.expectRevision !== this.revision(comp.id))
       reject("STALE_STATE", "The comp changed since inspection.");
     const models = new Map<string, Shadow>(
@@ -2702,6 +2953,10 @@ export class FakeAe implements PlanHost {
     const keyBudgets = new Map<string, number>();
     const effectOpsState = { count: 0 };
     const lockedInPlan = new Set<string>();
+    // Field report 2: rename expression guard (lazy scan, modeled names) and
+    // the properties an earlier setExpression removed or replaced.
+    const renameGuard: FakeRenameGuardState = { entries: null, names: new Map(), warnings: [] };
+    const touchedExpressions = new Set<string>();
     for (const [operationIndex, op] of batch.operations.entries()) {
       try {
         if (op.op === "copyAnimation" || op.op === "copyEffects") {
@@ -3053,6 +3308,22 @@ export class FakeAe implements PlanHost {
           continue;
         }
         if (op.op === "setExpression") {
+          // Field report 2: an expression removed or replaced here no longer
+          // holds its scanned text when a later rename scans expressions.
+          const expressionTargetProperty = expressionProperty(model.layer, op, tokens);
+          if (op.effect === null) {
+            touchedExpressions.add(
+              identity(op.layer) + "|" + (op.property as readonly string[]).join("/")
+            );
+          } else {
+            const param = expressionTargetProperty as FakeEffectParam;
+            const effect = (model.layer.effects ?? []).find((entry) =>
+              (entry.params ?? []).includes(param)
+            );
+            touchedExpressions.add(
+              identity(op.layer) + "|effect:" + (effect?.matchName ?? "?") + "/" + param.matchName
+            );
+          }
           editExpression(model.layer, op, tokens, this.expressionEnv, false);
           continue;
         }
@@ -3199,8 +3470,20 @@ export class FakeAe implements PlanHost {
           if (Math.abs(op.percent) >= 0.0000001) editTimeStretch(model.layer, op.percent);
           continue;
         }
+        if (op.op === "rename") {
+          checkFakeRename(
+            this,
+            renameGuard,
+            touchedExpressions,
+            models,
+            op,
+            operationIndex,
+            model,
+            comp
+          );
+          continue;
+        }
         if (
-          op.op === "rename" ||
           op.op === "setBlendMode" ||
           op.op === "setLayerEnabled" ||
           op.op === "setGuideLayer" ||
@@ -3466,6 +3749,7 @@ export class FakeAe implements PlanHost {
         throw error;
       }
     }
+    return renameGuard.warnings;
   }
   private resolveFakeCopyNode(
     layer: FakeLayer,
@@ -4659,6 +4943,8 @@ export class FakeAe implements PlanHost {
       reject("STALE_STATE", "The project changed since inspection.");
     const preflightKeyBudgets = new Map<string, number>();
     const preflightEffectOps = { count: 0 };
+    // Field report 2: rename expression guard (lazy scan, modeled names).
+    const renameGuard: FakeRenameGuardState = { entries: null, names: new Map(), warnings: [] };
     const simParent = new Map<string, string>();
     const simFolderRefs = new Set<string>();
     const resolveSimFolder = (
@@ -4746,6 +5032,13 @@ export class FakeAe implements PlanHost {
               reject("INVALID_VALUE", "Cannot rename the root folder.");
             if (!this.items.has(op.item.id) && !this.comps.has(op.item.id))
               reject("COMP_NOT_FOUND", "Project item " + op.item.id + " does not exist.");
+            checkFakeRenameItem(
+              this,
+              renameGuard,
+              op,
+              operationIndex,
+              (this.items.get(op.item.id) ?? this.comps.get(op.item.id))!
+            );
           }
         } else if (op.op === "importFile") {
           if (/missing\.[a-z0-9]+$/i.test(op.file))
@@ -5245,7 +5538,7 @@ export class FakeAe implements PlanHost {
         },
         createdLayerIds: created,
         changedLayerIds: changed,
-        warnings: [],
+        warnings: renameGuard.warnings,
         durationMs: 0,
         revision: this.revision("p"),
         ...(error ? { error } : {})
@@ -5403,7 +5696,7 @@ export class FakeAe implements PlanHost {
     const batch = request.params.batch;
     if (batch.compId === null) return this.executeProject(request);
     const comp = this.comp(batch.compId);
-    this.preflight(batch, comp);
+    const guardWarnings = this.preflight(batch, comp);
     const refs: Record<string, number> = {},
       compRefs: Record<string, number> = {},
       moved: Record<string, number> = {},
@@ -5412,7 +5705,7 @@ export class FakeAe implements PlanHost {
       folderIds: number[] = [],
       created: number[] = [],
       changed: number[] = [],
-      warnings: string[] = [],
+      warnings: string[] = [...guardWarnings],
       ownerActions: {
         operationIndex: number;
         action: string;

@@ -595,7 +595,7 @@ test("MCP ae_list_items, ae_apply_plan, ae_capabilities {ops} and executor integ
     [
       ["createFolder", '{op: "createFolder", ref: string, name: string, parent?: Folder}'],
       ["moveItems", '{op: "moveItems", items: Item[], to: Folder}'],
-      ["renameItem", '{op: "renameItem", item: Item, name: string}']
+      ["renameItem", '{op: "renameItem", item: Item, name: string, expressions?: "keep"}']
     ]
   );
   for (const e of caps.data.ops as { notes: string }[])

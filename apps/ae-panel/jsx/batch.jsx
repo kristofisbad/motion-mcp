@@ -603,6 +603,8 @@ function batchField(value, type) {
   }
   if (type === "name") return boundedText(value, 256);
   if (type === "optionalName") return value === null || boundedText(value, 256);
+  // rename/renameItem expressions: absent, or the only allowed value "keep".
+  if (type === "optionalExpressionsKeep") return value === undefined || value === "keep";
   if (type === "blendMode")
     return typeof value === "string" && own(contract.batch.blendModes, value);
   if (type === "matteType")
@@ -1740,28 +1742,82 @@ function importBatchImage(comp, op, taskId, context, sourceRefs, itemIds, folder
   layer = comp.layers.add(item);
   return layer;
 }
-function validShapeGeometry(value) {
-  var arrays,
+// Field report 2: the createShape path geometry refusal states the expected
+// form and, when easy to tell, the part that failed. Mirrors shapeGeometryProblem
+// in packages/contracts/src/batch.ts exactly; both read the same contract bounds.
+function shapeGeometryProblemText(value) {
+  var bound = contract.batch.geometryCoordinate,
+    max = contract.batch.limits.pathVertices,
+    prefix = "Invalid geometry for createShape. ",
+    expected =
+      "Expected {vertices, inTangents, outTangents, closed} with 2-" +
+      max +
+      " numeric [x, y] points (at least 3 when closed), inTangents and outTangents " +
+      "arrays as long as vertices, and coordinates within +/-" +
+      bound,
+    vertices,
+    min,
+    keys,
+    key,
+    points,
     i,
-    j,
-    min = 2,
-    bound = contract.batch.geometryCoordinate;
-  if (
-    !exactFields(value, ["vertices", "inTangents", "outTangents", "closed"]) ||
-    typeof value.closed !== "boolean" ||
-    !(value.vertices instanceof Array)
-  )
-    return false;
-  if (value.closed) min = 3;
-  if (value.vertices.length < min || value.vertices.length > contract.batch.limits.pathVertices)
-    return false;
-  arrays = [value.vertices, value.inTangents, value.outTangents];
-  for (i = 0; i < arrays.length; i += 1) {
-    if (!(arrays[i] instanceof Array) || arrays[i].length !== value.vertices.length) return false;
-    for (j = 0; j < arrays[i].length; j += 1)
-      if (!vectorMatches(arrays[i][j], 2, -bound, bound)) return false;
+    j;
+  if (!record(value) || !exactFields(value, ["vertices", "inTangents", "outTangents", "closed"]))
+    return prefix + expected + "; the value is not an object with exactly those four fields";
+  if (typeof value.closed !== "boolean") return prefix + expected + "; closed is not true or false";
+  vertices = value.vertices;
+  min = value.closed ? 3 : 2;
+  if (!(vertices instanceof Array)) return prefix + expected + "; vertices is not an array";
+  if (vertices.length < min)
+    return (
+      prefix +
+      expected +
+      "; vertices has " +
+      vertices.length +
+      " points, at least " +
+      min +
+      " required"
+    );
+  if (vertices.length > max)
+    return (
+      prefix +
+      expected +
+      "; vertices has " +
+      vertices.length +
+      " points, at most " +
+      max +
+      " allowed"
+    );
+  keys = ["inTangents", "outTangents"];
+  for (i = 0; i < keys.length; i += 1) {
+    key = keys[i];
+    points = value[key];
+    if (!(points instanceof Array) || points.length !== vertices.length)
+      return (
+        prefix +
+        expected +
+        "; " +
+        key +
+        " has " +
+        (points instanceof Array ? points.length : "no") +
+        " points but vertices has " +
+        vertices.length
+      );
   }
-  return true;
+  keys = ["vertices", "inTangents", "outTangents"];
+  for (i = 0; i < keys.length; i += 1) {
+    key = keys[i];
+    points = value[key];
+    for (j = 0; j < points.length; j += 1)
+      if (!vectorMatches(points[j], 2, -bound, bound))
+        return (
+          prefix + expected + "; " + key + "[" + j + "] is not a numeric [x, y] within +/-" + bound
+        );
+  }
+  return null;
+}
+function validShapeGeometry(value) {
+  return shapeGeometryProblemText(value) === null;
 }
 function validNamedKeys(value, checkValue) {
   var i, key;
@@ -2546,6 +2602,19 @@ function validateBatch(batch) {
       if (!batchField(op.moveAttributes, "boolean"))
         batchFail("INVALID_VALUE", "Invalid moveAttributes for precompose.", i);
     }
+    // Field report 2: rename/renameItem may carry expressions: "keep" (the
+    // field list names it, so it leaves names again when absent).
+    if (op.op === "rename" || op.op === "renameItem") {
+      if (own(op, "expressions")) {
+        if (op.expressions !== "keep")
+          batchFail(
+            "INVALID_VALUE",
+            "Invalid expressions for " + op.op + ': the only allowed value is "keep".',
+            i
+          );
+      } else
+        for (j = 0; j < names.length; j += 1) if (names[j] === "expressions") names.splice(j, 1);
+    }
     if (!exactFields(op, names))
       batchFail("VALIDATION_FAILED", "Missing or unexpected operation field.", i);
     for (key in fields)
@@ -2567,8 +2636,10 @@ function validateBatch(batch) {
           "createShape path requires exactly one of geometry or contours.",
           i
         );
-      if (own(op, "geometry") && !batchField(op.geometry, "geometry"))
-        batchFail("INVALID_VALUE", "Invalid geometry for createShape.", i);
+      if (own(op, "geometry")) {
+        var geometryIssue = shapeGeometryProblemText(op.geometry);
+        if (geometryIssue !== null) batchFail("INVALID_VALUE", geometryIssue, i);
+      }
       if (own(op, "contours")) validateContours(op.contours, i);
       if (own(op, "fillRule") && !batchField(op.fillRule, "fillRule"))
         batchFail("INVALID_VALUE", "Invalid fillRule for createShape.", i);
@@ -2958,8 +3029,10 @@ function validateBatch(batch) {
             "createShape path requires exactly one of geometry or contours.",
             i
           );
-        if (own(op, "geometry") && !batchField(op.geometry, "geometry"))
-          batchFail("INVALID_VALUE", "Invalid geometry for createShape.", i);
+        if (own(op, "geometry")) {
+          var geometryIssue = shapeGeometryProblemText(op.geometry);
+          if (geometryIssue !== null) batchFail("INVALID_VALUE", geometryIssue, i);
+        }
         if (own(op, "contours")) validateContours(op.contours, i);
         if (own(op, "fillRule") && !batchField(op.fillRule, "fillRule"))
           batchFail("INVALID_VALUE", "Invalid fillRule for createShape.", i);
@@ -6150,7 +6223,10 @@ function preflightBatch(batch) {
     moved,
     key,
     // D27: layers whose Position was separated/joined earlier in this batch.
-    separatedInPlan = {};
+    separatedInPlan = {},
+    // Field report 2: rename expression guard state (lazy scan, modeled names,
+    // result warnings).
+    renameGuard = { scan: null, names: {}, warnings: [], budgetWarned: false };
   batchRefAliases = {};
   if (stateRevision(comp) !== batch.expectRevision)
     fail("STALE_STATE", "The project or comp changed since inspection. Inspect again.");
@@ -6863,8 +6939,10 @@ function preflightBatch(batch) {
             "createShape path requires exactly one of geometry or contours.",
             i
           );
-        if (own(op, "geometry") && !batchField(op.geometry, "geometry"))
-          batchFail("INVALID_VALUE", "Invalid geometry for createShape.", i);
+        if (own(op, "geometry")) {
+          var geometryIssue = shapeGeometryProblemText(op.geometry);
+          if (geometryIssue !== null) batchFail("INVALID_VALUE", geometryIssue, i);
+        }
         if (own(op, "contours")) validateContours(op.contours, i);
         if (own(op, "fillRule") && !batchField(op.fillRule, "fillRule"))
           batchFail("INVALID_VALUE", "Invalid fillRule for createShape.", i);
@@ -7115,7 +7193,20 @@ function preflightBatch(batch) {
           }
         continue;
       }
-      if (op.op === "rename" || op.op === "setLayerEnabled" || op.op === "setGuideLayer") continue;
+      if (op.op === "rename") {
+        checkRenameExpressions(
+          renameGuard,
+          op,
+          i,
+          identity,
+          layer,
+          comp,
+          expressionModels,
+          deleted
+        );
+        continue;
+      }
+      if (op.op === "setLayerEnabled" || op.op === "setGuideLayer") continue;
       if (op.op === "setLayerStyle") {
         preflightLayerStyle(layer, op);
         continue;
@@ -7374,7 +7465,8 @@ function preflightBatch(batch) {
     compSelections: compSelections,
     installed: installed,
     originalItems: originalItems,
-    convertCommands: convertCommands
+    convertCommands: convertCommands,
+    renameWarnings: renameGuard.warnings
   };
 }
 function preflightProject(batch) {
@@ -7409,7 +7501,9 @@ function preflightProject(batch) {
     depth,
     i,
     j,
-    op;
+    op,
+    // Field report 2: rename expression guard state (lazy scan, warnings).
+    renameGuard = { scan: null, names: {}, warnings: [], budgetWarned: false };
   function resolveSimFolder(target) {
     var folder;
     if (own(target, "root")) return "$root";
@@ -7531,6 +7625,7 @@ function preflightProject(batch) {
           found = findProjectItem(op.item.id);
           if (!found) fail("COMP_NOT_FOUND", "Project item " + op.item.id + " does not exist.");
           if (found === p.rootFolder) fail("INVALID_VALUE", "Cannot rename the root folder.");
+          checkRenameItemExpressions(renameGuard, op, i, found);
         }
       } else if (op.op === "importFile") {
         preflightImportFile(op);
@@ -7691,7 +7786,8 @@ function preflightProject(batch) {
     selections: [],
     compSelections: compSelections,
     installed: installed,
-    originalItems: originalItems
+    originalItems: originalItems,
+    renameWarnings: renameGuard.warnings
   };
 }
 function createBatchComp(op, batch, compRefs, itemIds) {
@@ -10905,6 +11001,322 @@ function scanLayerExpressions(layer, block) {
   walk(layer, "", 0, false, false);
   return found;
 }
+// ---- rename expression guard (field report 2) ----
+// A scripted rename does not rewrite layer("old name") in expressions, so
+// before any mutation the preflight scans expression texts once per batch and
+// refuses a rename/renameItem that would break them, unless the op carries
+// expressions: "keep" (the applied result then warns with the same places).
+// The unescaped string arguments of every fn("...") / fn('...') call in text.
+// Accepts single or double quotes, whitespace inside the parentheses and
+// escaped quotes/backslashes in the name; the name must match exactly.
+function expressionCallNames(text, fn, out) {
+  var i = 0,
+    n = text.length,
+    start,
+    j,
+    k,
+    ch,
+    next,
+    quote,
+    arg;
+  while (i < n) {
+    start = text.indexOf(fn, i);
+    if (start < 0) return;
+    i = start + fn.length;
+    if (start > 0) {
+      ch = text.charAt(start - 1);
+      if (
+        (ch >= "a" && ch <= "z") ||
+        (ch >= "A" && ch <= "Z") ||
+        (ch >= "0" && ch <= "9") ||
+        ch === "_" ||
+        ch === "$"
+      )
+        continue;
+    }
+    j = i;
+    while (j < n && /\s/.test(text.charAt(j))) j += 1;
+    if (text.charAt(j) !== "(") continue;
+    j += 1;
+    while (j < n && /\s/.test(text.charAt(j))) j += 1;
+    quote = text.charAt(j);
+    if (quote !== '"' && quote !== "'") continue;
+    j += 1;
+    arg = "";
+    while (j < n) {
+      ch = text.charAt(j);
+      if (ch === "\\") {
+        next = text.charAt(j + 1);
+        if (next === '"' || next === "'" || next === "\\") {
+          arg += next;
+          j += 2;
+          continue;
+        }
+        arg += ch;
+        j += 1;
+        continue;
+      }
+      if (ch === quote) break;
+      arg += ch;
+      j += 1;
+    }
+    if (j >= n) return;
+    k = j + 1;
+    while (k < n && /\s/.test(text.charAt(k))) k += 1;
+    if (text.charAt(k) === ")") out[out.length] = arg;
+    i = j + 1;
+  }
+}
+// Every expression text in the project, collected once per batch: the own
+// comp first, then the other comps, bounded by the scan budget. Each entry
+// carries the layer/comp/footage names quoted in its text. When the budget
+// ends the walk stops; unscanned counts the comps not fully read.
+function collectRenameExpressions(firstComp) {
+  var guard = contract.batch.renameGuard,
+    started = new Date().getTime(),
+    list = [],
+    scanned = {},
+    p = project(),
+    i,
+    item,
+    unscanned = 0;
+  function outOfBudget() {
+    return new Date().getTime() - started > guard.scanBudgetMs;
+  }
+  function walk(group, comp, layer, prefix, depth) {
+    var i, child, text, entry, key;
+    if (depth > 12) return true;
+    for (i = 1; i <= group.numProperties; i += 1) {
+      if (outOfBudget()) return false;
+      try {
+        child = group.property(i);
+      } catch (readError) {
+        continue;
+      }
+      if (!child) continue;
+      if (child.propertyType === PropertyType.PROPERTY) {
+        if (child.matchName === "ADBE Marker") continue;
+        text = "";
+        try {
+          // Disabled expressions count too: non-empty text counts, like the
+          // preset scan (expressionEnabled may lag until AE evaluates).
+          if (child.expressionEnabled || child.canSetExpression) text = String(child.expression);
+        } catch (readError) {
+          text = "";
+        }
+        if (text === "") continue;
+        key = prefix + child.matchName;
+        entry = {
+          compId: comp.id,
+          compName: String(comp.name),
+          layerId: layer.id,
+          layerName: String(layer.name),
+          matchPath: key,
+          place: 'comp "' + String(comp.name) + '" > layer "' + String(layer.name) + '" > ' + key,
+          layers: [],
+          comps: [],
+          footages: []
+        };
+        expressionCallNames(text, "layer", entry.layers);
+        expressionCallNames(text, "comp", entry.comps);
+        expressionCallNames(text, "footage", entry.footages);
+        if (entry.layers.length > 0 || entry.comps.length > 0 || entry.footages.length > 0)
+          list[list.length] = entry;
+      } else if (child.numProperties > 0) {
+        if (!walk(child, comp, layer, prefix + child.matchName + "/", depth + 1)) return false;
+      }
+    }
+    return true;
+  }
+  function walkComp(c) {
+    var j, layer;
+    for (j = 1; j <= c.numLayers; j += 1) {
+      if (outOfBudget()) return false;
+      try {
+        layer = c.layer(j);
+      } catch (readError) {
+        continue;
+      }
+      if (!layer) continue;
+      if (!walk(layer, c, layer, "", 0)) return false;
+    }
+    scanned["$" + c.id] = true;
+    return true;
+  }
+  if (firstComp) walkComp(firstComp);
+  for (i = 1; i <= p.numItems; i += 1) {
+    try {
+      item = p.item(i);
+    } catch (readError) {
+      continue;
+    }
+    if (!item || !(item instanceof CompItem)) continue;
+    if (own(scanned, "$" + item.id)) continue;
+    if (!walkComp(item)) break;
+  }
+  for (i = 1; i <= p.numItems; i += 1) {
+    try {
+      item = p.item(i);
+    } catch (readError) {
+      continue;
+    }
+    if (item && item instanceof CompItem && !own(scanned, "$" + item.id)) unscanned += 1;
+  }
+  return { list: list, unscanned: unscanned };
+}
+// The scan, run lazily on the first rename operation of the batch.
+function renameGuardScan(state, firstComp) {
+  if (state.scan === null) state.scan = collectRenameExpressions(firstComp);
+  return state.scan;
+}
+function renameGuardBudgetWarning(state, scan) {
+  if (state.budgetWarned || scan.unscanned === 0) return;
+  state.budgetWarned = true;
+  state.warnings[state.warnings.length] =
+    "The rename expression scan reached its " +
+    contract.batch.renameGuard.scanBudgetMs / 1000 +
+    " s budget: expressions in " +
+    scan.unscanned +
+    " comp" +
+    (scan.unscanned === 1 ? "" : "s") +
+    " were not checked.";
+}
+// Refuse (or warn, with expressions: "keep") for one rename operation whose
+// old name is quoted by total expressions; places holds up to maxPlaces.
+function renameGuardReport(state, op, index, what, oldName, places, total) {
+  var shown = places.length < total ? places.length : total,
+    text = "",
+    i;
+  for (i = 0; i < shown; i += 1) text += (i === 0 ? "" : "; ") + places[i];
+  if (total > shown) text += "; and " + (total - shown) + " more";
+  if (op.expressions === "keep") {
+    state.warnings[state.warnings.length] =
+      what +
+      ' ran with expressions: "keep", but ' +
+      total +
+      " expression" +
+      (total === 1 ? "" : "s") +
+      " still quote" +
+      (total === 1 ? "s" : "") +
+      ' the old name "' +
+      oldName +
+      '" (operation ' +
+      index +
+      "): " +
+      text +
+      ". Set the new expression text to repair them.";
+    return;
+  }
+  batchFail(
+    "UNSUPPORTED",
+    what +
+      " would break " +
+      total +
+      " expression" +
+      (total === 1 ? "" : "s") +
+      ' that quote the old name "' +
+      oldName +
+      '" (operation ' +
+      index +
+      "): " +
+      text +
+      '. Rename with expressions: "keep" and set the new expression text afterwards, or keep the old name.',
+    index
+  );
+}
+// Comp-batch rename: expressions in the same comp quoting layer("old"), or in
+// another comp quoting both comp("this comp") and layer("old"). Layers created
+// by the same plan ({ref} targets) are not scanned; a same-name layer above
+// the target means AE resolves the name to that one, so the rename is safe.
+function checkRenameExpressions(
+  state,
+  op,
+  index,
+  identity,
+  layer,
+  comp,
+  expressionModels,
+  deleted
+) {
+  var guard = contract.batch.renameGuard,
+    scan,
+    oldName,
+    above,
+    aboveName,
+    i,
+    entry,
+    places = [],
+    total = 0;
+  if (!own(op.layer, "id")) {
+    if (layer) state.names[identity] = op.name;
+    return;
+  }
+  if (!layer) return;
+  oldName = own(state.names, identity) ? state.names[identity] : String(layer.name);
+  state.names[identity] = op.name;
+  if (op.name === oldName) return;
+  for (i = 1; i <= comp.numLayers; i += 1) {
+    above = comp.layer(i);
+    if (!above) continue;
+    if (above.id === layer.id) break;
+    if (deleted && own(deleted, "$id:" + above.id)) continue;
+    aboveName = own(state.names, "$id:" + above.id)
+      ? state.names["$id:" + above.id]
+      : String(above.name);
+    if (aboveName === oldName) return;
+  }
+  scan = renameGuardScan(state, comp);
+  for (i = 0; i < scan.list.length; i += 1) {
+    entry = scan.list[i];
+    if (deleted && own(deleted, "$id:" + entry.layerId)) continue;
+    // An expression removed or replaced by an earlier setExpression in this
+    // plan no longer holds the scanned text.
+    if (own(expressionModels, "$id:" + entry.layerId + "/" + entry.matchPath)) continue;
+    if (entry.compId === comp.id) {
+      if (!listed(entry.layers, oldName)) continue;
+    } else {
+      if (!listed(entry.comps, String(comp.name))) continue;
+      if (!listed(entry.layers, oldName)) continue;
+    }
+    total += 1;
+    if (places.length < guard.maxPlaces) places[places.length] = entry.place;
+  }
+  if (total > 0) renameGuardReport(state, op, index, "This rename", oldName, places, total);
+  renameGuardBudgetWarning(state, scan);
+}
+// Project-batch renameItem: comp("old") when the item is a comp, footage("old")
+// when it is footage; folders are never scanned, and a no-op name is skipped.
+function checkRenameItemExpressions(state, op, index, item) {
+  var guard = contract.batch.renameGuard,
+    scan,
+    oldName,
+    what,
+    quoted,
+    i,
+    entry,
+    places = [],
+    total = 0;
+  if (!own(op.item, "id")) return;
+  if (!item || item instanceof FolderItem) return;
+  oldName = String(item.name);
+  if (op.name === oldName) return;
+  if (item instanceof CompItem) {
+    what = "Renaming this comp";
+    quoted = "comps";
+  } else {
+    what = "Renaming this footage item";
+    quoted = "footages";
+  }
+  scan = renameGuardScan(state, null);
+  for (i = 0; i < scan.list.length; i += 1) {
+    entry = scan.list[i];
+    if (!listed(entry[quoted], oldName)) continue;
+    total += 1;
+    if (places.length < guard.maxPlaces) places[places.length] = entry.place;
+  }
+  if (total > 0) renameGuardReport(state, op, index, what, oldName, places, total);
+  renameGuardBudgetWarning(state, scan);
+}
 function effectMatchNames(layer) {
   var parade = effectParade(layer),
     names = [],
@@ -13030,6 +13442,11 @@ function applyBatch(batch, result) {
     }
   }
   comp = context.comp;
+  // Field report 2: rename guard warnings (expressions: "keep" places, or an
+  // ended scan budget) ride along on the applied result.
+  if (context.renameWarnings)
+    for (j = 0; j < context.renameWarnings.length; j += 1)
+      result.warnings[result.warnings.length] = context.renameWarnings[j];
   try {
     undoBegin("Motion MCP: " + batch.summary.substr(0, 80));
     opened = true;

@@ -993,6 +993,9 @@ function makeLayer(type) {
   layer.setTrackMatte = function (matte, type) { write("matte:set"); layer.hasTrackMatte = true; layer.trackMatteLayer = matte; layer.trackMatteType = type; matte.isTrackMatte = true; matte.enabled = false; };
   layer.removeTrackMatte = function () { write("matte:remove"); layer.hasTrackMatte = false; layer.trackMatteLayer = null; layer.trackMatteType = TrackMatteType.NO_TRACK_MATTE; };
   layer.transforms = { "ADBE Anchor Point": nativeProperty([0,0,0], "anchor"), "ADBE Position": nativeProperty([0,0,0], "position"), "ADBE Scale": nativeProperty([100,100,100], "scale"), "ADBE Rotate Z": nativeProperty(0, "rotation"), "ADBE Opacity": nativeProperty(100, "opacity") };
+  // Field report 2: transform properties report their real matchNames so a
+  // generic property walk builds the same matchName paths setExpression uses.
+  Object.keys(layer.transforms).forEach(function (key) { layer.transforms[key].matchName = key; });
   // D27: Position/Anchor Point are spatial; Position is the separation leader and
   // gains/loses its X/Y children when dimensionsSeparated flips.
   ["ADBE Anchor Point", "ADBE Position"].forEach(function (name) {
@@ -1076,9 +1079,9 @@ function makeLayer(type) {
   if (layer instanceof TextLayer) layer.animators = animatorParade(layer);
   // Generic enumeration for key retiming: Marker, Transform, Text. Shape
   // contents enumerate as an empty group here; native suites cover them.
-  function group(type, members, name) { var g = {propertyType: type, name: name, numProperties: members.length, property: function(i) { return members[i-1]; }}; return g; }
+  function group(type, members, name, matchName) { var g = {propertyType: type, name: name, numProperties: members.length, property: function(i) { return members[i-1]; }}; if (matchName) g.matchName = matchName; return g; }
   var marker = nativeProperty(0, "marker"); marker.matchName = "ADBE Marker";
-  function topLevel() { var list = [marker, group(PropertyType.NAMED_GROUP, Object.values(layer.transforms), "Transform")]; if (layer instanceof TextLayer) list.push(group(PropertyType.NAMED_GROUP, [layer.sourceText], "Text")); list.push(group(PropertyType.INDEXED_GROUP, [], "Contents")); return list; }
+  function topLevel() { var list = [marker, group(PropertyType.NAMED_GROUP, Object.values(layer.transforms), "Transform", "ADBE Transform Group")]; if (layer instanceof TextLayer) list.push(group(PropertyType.NAMED_GROUP, [layer.sourceText], "Text", "ADBE Text Properties")); list.push(group(PropertyType.INDEXED_GROUP, [], "Contents", "ADBE Root Vectors Group")); return list; }
   Object.defineProperty(layer, "numProperties", {get: function() { return topLevel().length; }});
   layer.marker = marker;
   layer.property = function(name) { if (typeof name === "number") return topLevel()[name-1] || null; if (name === "ADBE Marker") return marker; if (name === "ADBE Time Remapping") return layer.canSetTimeRemapEnabled ? remapView() : null; if (name === "ADBE Transform Group") return {property: function(key) {return layer.transforms[key] || null;}}; if (name === "ADBE Text Properties") return {property: function(key) { if (key === "ADBE Text Document") return layer.sourceText; if (key === "ADBE Text Animators") return layer.animators || null; return null; }}; if (name === "ADBE Root Vectors Group") return layer.root; if (name === "ADBE Effect Parade") return layer.effects; if (name === "ADBE Mask Parade") return layer.masks; return null; };

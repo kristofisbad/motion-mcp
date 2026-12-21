@@ -137,12 +137,12 @@ test("ES3 explainLayers walks every keyed property and reports bounded structure
   assert.match(result.revision!, /^r1-/);
   const layer = (result.data as { layers: Record<string, unknown>[] }).layers[0]!;
   assert.deepEqual(layer.keyed, [
-    { path: ["Transform", "opacity"], matchName: "Stub opacity", keys: 2 }
+    { path: ["Transform", "opacity"], matchName: "ADBE Opacity", keys: 2 }
   ]);
   assert.deepEqual(layer.expressions, [
     {
       path: ["Transform", "rotation"],
-      matchName: "Stub rotation",
+      matchName: "ADBE Rotate Z",
       expression: "time*90",
       expressionTruncated: false
     }

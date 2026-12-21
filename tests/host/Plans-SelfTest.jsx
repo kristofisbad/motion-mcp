@@ -1015,6 +1015,117 @@
     });
     raw = apply(comp, batch);
     check(raw.indexOf('"status":"ok"') >= 0 && comp.numLayers === 0, "Owned selected deletion");
+    // Field report 2: a scripted rename does not rewrite layer("old") in
+    // expressions. The host preflight refuses the rename (UNSUPPORTED, with
+    // the quoting places) unless the op carries expressions: "keep", which
+    // applies and warns with the same places.
+    comp = createComp("renameGuard");
+    var guardTarget, guardWriter;
+    fixtureWrite(function () {
+      guardTarget = comp.layers.addText("Guard target");
+      guardWriter = comp.layers.addText("Guard writer");
+      guardTarget.comment = owner;
+      guardWriter.comment = owner;
+    });
+    batch = {
+      schemaVersion: 1,
+      taskId: "rename_guard_names",
+      summary: "Name the guard scratch layers",
+      compId: comp.id,
+      expectRevision: revision(comp),
+      operations: [
+        { op: "rename", layer: { id: guardTarget.id }, name: "GuardTarget" + nonce },
+        { op: "rename", layer: { id: guardWriter.id }, name: "GuardWriter" + nonce }
+      ]
+    };
+    raw = apply(comp, batch);
+    require(raw.indexOf('"status":"ok"') >= 0, "Guard scratch naming failed: " + raw);
+    layer = guardTarget;
+    property = guardWriter.property("ADBE Transform Group").property("ADBE Opacity");
+    fixtureWrite(function () {
+      property.expression = 'layer("GuardTarget' + nonce + '").opacity';
+      property.expressionEnabled = true;
+    });
+    batch = {
+      schemaVersion: 1,
+      taskId: "rename_guard_refuse",
+      summary: "Rename guarded by an expression",
+      compId: comp.id,
+      expectRevision: revision(comp),
+      operations: [{ op: "rename", layer: { id: layer.id }, name: "GuardRenamed" + nonce }]
+    };
+    raw = apply(comp, batch);
+    check(
+      raw.indexOf('"code":"UNSUPPORTED"') >= 0 &&
+        raw.indexOf('"operationIndex":0') >= 0 &&
+        raw.indexOf("GuardTarget" + nonce) >= 0 &&
+        raw.indexOf('expressions: \\"keep\\"') >= 0 &&
+        layer.name === "GuardTarget" + nonce,
+      "Rename quoting an expression refuses with places and the keep hint"
+    );
+    batch.operations = [
+      {
+        op: "rename",
+        layer: { id: layer.id },
+        name: "GuardRenamed" + nonce,
+        expressions: "keep"
+      }
+    ];
+    raw = apply(comp, batch);
+    check(
+      raw.indexOf('"status":"ok"') >= 0 &&
+        raw.indexOf('"warnings":[') >= 0 &&
+        raw.indexOf("GuardTarget" + nonce) >= 0 &&
+        layer.name === "GuardRenamed" + nonce,
+      "expressions: keep renames and warns with the quoting places"
+    );
+    // An expression removed by an earlier setExpression in the same plan no
+    // longer quotes the old name, so the rename is allowed.
+    fixtureWrite(function () {
+      property.expression = 'layer("GuardRenamed' + nonce + '").opacity';
+    });
+    batch = {
+      schemaVersion: 1,
+      taskId: "rename_guard_removed",
+      summary: "Removed expression does not guard",
+      compId: comp.id,
+      expectRevision: revision(comp),
+      operations: [
+        {
+          op: "setExpression",
+          layer: { id: guardWriter.id },
+          effect: null,
+          property: ["ADBE Transform Group", "ADBE Opacity"],
+          expression: null
+        },
+        { op: "rename", layer: { id: layer.id }, name: "GuardAgain" + nonce }
+      ]
+    };
+    raw = apply(comp, batch);
+    check(
+      raw.indexOf('"status":"ok"') >= 0 && layer.name === "GuardAgain" + nonce,
+      "Expression removed earlier in the plan does not refuse the rename"
+    );
+    // Exact name match: quoting a longer name does not guard the rename.
+    fixtureWrite(function () {
+      property.expression = 'layer("GuardAgain' + nonce + ' 2").opacity';
+      property.expressionEnabled = true;
+    });
+    batch = {
+      schemaVersion: 1,
+      taskId: "rename_guard_exact",
+      summary: "Exact name match only",
+      compId: comp.id,
+      expectRevision: revision(comp),
+      operations: [{ op: "rename", layer: { id: layer.id }, name: "GuardFinal" + nonce }]
+    };
+    raw = apply(comp, batch);
+    check(
+      raw.indexOf('"status":"ok"') >= 0 &&
+        raw.indexOf('"warnings":[]') >= 0 &&
+        layer.name === "GuardFinal" + nonce,
+      "A longer quoted name does not guard the rename"
+    );
   } catch (error) {
     failed += 1;
     lines[lines.length] = error.description || "Unexpected native plan test failure.";

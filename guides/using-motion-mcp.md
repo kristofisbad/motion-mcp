@@ -375,6 +375,10 @@ Discover project item IDs and `projectRevision` with `ae_list_items` (filter by 
 {"op": "renameItem", "item": {"id": 12}, "name": "Main Comp"}
 ```
 
+`rename` and `renameItem` refuse (`UNSUPPORTED`) when an expression quotes the
+old name, and list the places: After Effects does not rewrite them. Keep the
+name, or pass `expressions: "keep"` and then set the new expression text.
+
 ### Import and assets (video, audio, sequences, SVG, layered PSD/AI, source swaps)
 
 In a project-targeted plan, import local files (Windows `C:\...` or macOS `/...`) with `importFile` and place them into a comp in the same plan with `placeItem`:

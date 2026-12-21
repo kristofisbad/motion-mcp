@@ -261,7 +261,10 @@ const OP_NOTES: Record<string, string> = {
     PROJECT_HOUSEKEEPING_NOTES +
     " 1-200 unique items; refuses moving root or a folder into itself/descendants; already-in-dest is a no-op.",
   renameItem:
-    PROJECT_HOUSEKEEPING_NOTES + " Renames any comp, footage, solid or folder; refuses root.",
+    PROJECT_HOUSEKEEPING_NOTES +
+    ' Renames any comp, footage, solid or folder; refuses root. A scripted rename does not rewrite comp("old")/footage("old") in expressions: the host refuses (UNSUPPORTED) when an expression quotes the old name, naming the places; pass expressions: "keep" to rename anyway (the result warns which expressions to repair) or keep the name. Folders are never scanned.',
+  rename:
+    'Renames a layer. A scripted rename does not rewrite layer("old") in expressions: the host refuses (UNSUPPORTED) when an expression in the same comp quotes layer("old"), or one in another comp quotes both comp("this comp") and layer("old"), naming up to 5 places and the total; a same-name layer above the target means expressions resolve there and the rename is safe. Pass expressions: "keep" to rename anyway (the result warns which expressions to repair and their places) or keep the name. Layers created by the same plan are not scanned.',
   // Stage 17 item 4 (D27): transform control.
   setKeyEase:
     "Re-eases existing keys of one property in place (values/times unchanged); frames omits = every key, else only those frames (unknown frame refuses INVALID_VALUE). ease takes the full Ease vocabulary incl. custom {incoming, outgoing}.",

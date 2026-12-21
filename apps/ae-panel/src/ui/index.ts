@@ -7,9 +7,11 @@ import {
   agentError,
   frame,
   parseEnvelope,
-  type HostRequest
+  type HostRequest,
+  type HostResult
 } from "@motion-mcp/contracts";
 import type * as BridgeModule from "../bridge/embedded";
+import { createBusyFlag } from "./host-busy";
 import { startChat, type Chat, type CompEntry, type PanelContext } from "./chat";
 
 declare global {
@@ -59,7 +61,7 @@ async function readHost(
 ): Promise<unknown> {
   const host = window.__adobe_cep__;
   if (busy || host === undefined) return null;
-  const result = await callHost(host, {
+  const result = await callPanelHost(host, {
     schemaVersion: 1,
     requestId: "panel_read_" + Date.now().toString(36) + "_" + reads++,
     method,
@@ -71,6 +73,41 @@ function requireNode(name: string): unknown {
   const require = window.cep_node?.require ?? window.require;
   if (require === undefined) throw new Error("CEP Node is unavailable.");
   return require(name);
+}
+// Field report 2: the single place host calls are evaluated. While a call
+// runs, the panel keeps <tmpdir>/motion-mcp-busy.json so a one-off JSX runner
+// can wait instead of timing out (CEP Node's tmpdir and ExtendScript's
+// Folder.temp are the same Windows %TEMP%, like the ae-motion-agent-cancel
+// markers). Best effort only: a write failure never affects the host call,
+// the file never carries request content, and overlapping calls keep it
+// until the last one settles.
+const BUSY_FILE = "motion-mcp-busy.json";
+const busyFlag = createBusyFlag(
+  (text) => {
+    const fs = requireNode("fs") as typeof import("node:fs");
+    fs.writeFileSync(busyFilePath(), text);
+  },
+  () => {
+    const fs = requireNode("fs") as typeof import("node:fs");
+    fs.rmSync(busyFilePath(), { force: true });
+  },
+  () => {
+    const proc = requireNode("process") as { pid?: number };
+    return proc.pid ?? 0;
+  }
+);
+function busyFilePath(): string {
+  const os = requireNode("os") as typeof import("node:os");
+  const path = requireNode("path") as typeof import("node:path");
+  return path.join(os.tmpdir(), BUSY_FILE);
+}
+async function callPanelHost(host: CepHost, request: HostRequest): Promise<HostResult> {
+  busyFlag.begin(request.method);
+  try {
+    return await callHost(host, request);
+  } finally {
+    busyFlag.end();
+  }
 }
 function extensionPath(): string {
   const raw = window.__adobe_cep__?.getSystemPath("extension");
@@ -136,7 +173,7 @@ async function dispatch(target: WebSocket, sessionId: string, request: HostReque
   }
   if (taskNode !== null)
     taskNode.textContent = request.method === "applyBatch" ? "Applying…" : "Inspecting…";
-  const result = await callHost(host, request);
+  const result = await callPanelHost(host, request);
   // The fence is released only by AE's actual callback, not a client timeout.
   busy = false;
   if (applying === request.requestId) {
@@ -169,7 +206,7 @@ async function connect(): Promise<void> {
     const pairing = bridge.readPairing(extensionPath());
     const host = window.__adobe_cep__;
     if (host === undefined) throw new Error("CEP host API is unavailable.");
-    const probe = await callHost(host, {
+    const probe = await callPanelHost(host, {
       schemaVersion: 1,
       requestId: bridge.instanceId(),
       method: "status",

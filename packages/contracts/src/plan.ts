@@ -351,7 +351,9 @@ export type PlanOperation =
   | { op: "delete"; layer: LayerTarget }
   | { op: "setText"; layer: LayerTarget; text: string }
   | { op: "setTextStyle"; layer: LayerTarget; style: PlanTextStylePatch }
-  | { op: "rename"; layer: LayerTarget; name: string }
+  // Field report 2: expressions: "keep" renames anyway; the host preflight
+  // refuses (or warns) when expressions quote the old name.
+  | { op: "rename"; layer: LayerTarget; name: string; expressions?: "keep" }
   | { op: "setOrder"; layer: LayerTarget; index: number }
   | { op: "setTiming"; layer: LayerTarget; timing: TimingPatch }
   | { op: "duplicate"; layer: LayerTarget; ref: string; name?: string }
@@ -426,7 +428,7 @@ export type PlanOperation =
   // Stage 17 item 14: project housekeeping (project-target plans only).
   | { op: "createFolder"; ref: string; name: string; parent?: FolderTarget }
   | { op: "moveItems"; items: ProjectItemTarget[]; to: FolderTarget }
-  | { op: "renameItem"; item: ProjectItemTarget; name: string }
+  | { op: "renameItem"; item: ProjectItemTarget; name: string; expressions?: "keep" }
   // Stage 17 item 12 (D34): import and assets.
   | {
       op: "importFile";
@@ -2024,7 +2026,12 @@ export function planProblem(
                                                                             : op.op ===
                                                                                 "convertToShapes"
                                                                               ? ["ref"]
-                                                                              : ["name"];
+                                                                              : op.op ===
+                                                                                    "rename" ||
+                                                                                  op.op ===
+                                                                                    "renameItem"
+                                                                                ? ["expressions"]
+                                                                                : ["name"];
     const optionalFields =
       creation ||
       op.op === "addEffect" ||
@@ -2052,7 +2059,9 @@ export function planProblem(
       op.op === "sequenceLayers" ||
       op.op === "importFile" ||
       op.op === "replaceFootage" ||
-      op.op === "convertToShapes"
+      op.op === "convertToShapes" ||
+      op.op === "rename" ||
+      op.op === "renameItem"
         ? optional
         : [];
     if (!own(fields, op.op) || !exact(op, ["op", ...fields[op.op]!], optionalFields))
@@ -2079,6 +2088,16 @@ export function planProblem(
       const cycle = outputCycleProblem(op.outputCycle);
       if (cycle) return issue("INVALID_VALUE", cycle, index);
     }
+    if (
+      (op.op === "rename" || op.op === "renameItem") &&
+      own(op, "expressions") &&
+      op.expressions !== "keep"
+    )
+      return issue(
+        "INVALID_VALUE",
+        "Invalid expressions for " + op.op + ': the only allowed value is "keep".',
+        index
+      );
     if (op.op === "setExpression") {
       if (
         own(op, "effect")
@@ -3783,7 +3802,15 @@ const operationSchemas = [
       minProperties: 1
     }
   }),
-  objectSchema({ op: { const: "rename" }, layer: targetSchema, name: nameSchema }),
+  objectSchema(
+    {
+      op: { const: "rename" },
+      layer: targetSchema,
+      name: nameSchema,
+      expressions: { const: "keep" }
+    },
+    ["expressions"]
+  ),
   objectSchema({
     op: { const: "setOrder" },
     layer: targetSchema,
@@ -4424,11 +4451,15 @@ const operationSchemas = [
     },
     to: folderTargetSchema
   }),
-  objectSchema({
-    op: { const: "renameItem" },
-    item: targetSchema,
-    name: itemNameSchema
-  }),
+  objectSchema(
+    {
+      op: { const: "renameItem" },
+      item: targetSchema,
+      name: itemNameSchema,
+      expressions: { const: "keep" }
+    },
+    ["expressions"]
+  ),
   // Stage 17 item 4 (D27): transform control. setKeyEase frames omitted = every key.
   objectSchema(
     {

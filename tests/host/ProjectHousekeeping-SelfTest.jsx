@@ -395,6 +395,105 @@
       "INVALID_VALUE",
       1
     );
+
+    // Field report 2: a scripted renameItem does not rewrite comp("old") /
+    // footage("old") in expressions. The host preflight refuses (UNSUPPORTED,
+    // with the quoting places) unless the op carries expressions: "keep",
+    // which applies and warns with the same places.
+    app.beginUndoGroup("Motion MCP Test: rename guard scratch");
+    try {
+      hero = app.project.items.addComp("GuardComp" + nonce, 320, 240, 1, 2, 30);
+      hero.comment = owner;
+      remember(hero.id);
+      solidLayer = hero.layers.addSolid([0.2, 0.4, 0.8], "GuardSolid" + nonce, 100, 100, 1, 1);
+      solidSource = solidLayer.source;
+      solidSource.name = "GuardSolid" + nonce;
+      solidSource.comment = owner;
+      remember(solidSource.id);
+      solidLayer.property("ADBE Transform Group").property("ADBE Opacity").expression =
+        'comp("GuardComp' + nonce + '").layer("GuardSolid' + nonce + '").opacity';
+      solidLayer.property("ADBE Transform Group").property("ADBE Opacity").expressionEnabled = true;
+    } finally {
+      app.endUndoGroup();
+    }
+    beforeRev = app.project.revision;
+    beforeCount = app.project.numItems;
+    beforeName = rootA.name;
+    beforeParent = rootA.parentFolder.id;
+    assertRefusal(
+      "renameItem quoted by comp(...)",
+      runOps([{ op: "renameItem", item: { id: hero.id }, name: "GuardRenamed" + nonce }], null),
+      "UNSUPPORTED",
+      0
+    );
+    raw = runOps(
+      [
+        {
+          op: "renameItem",
+          item: { id: hero.id },
+          name: "GuardRenamed" + nonce,
+          expressions: "keep"
+        }
+      ],
+      null
+    );
+    check(
+      raw.indexOf('"status":"ok"') >= 0 &&
+        raw.indexOf('"warnings":[') >= 0 &&
+        raw.indexOf("GuardComp" + nonce) >= 0 &&
+        hero.name === "GuardRenamed" + nonce,
+      "renameItem expressions: keep renames and warns with the places"
+    );
+    // A footage item matches footage("old") only.
+    app.beginUndoGroup("Motion MCP Test: rename guard footage expression");
+    try {
+      solidLayer.property("ADBE Transform Group").property("ADBE Opacity").expression =
+        'footage("GuardSolid' + nonce + '").width';
+    } finally {
+      app.endUndoGroup();
+    }
+    beforeRev = app.project.revision;
+    beforeCount = app.project.numItems;
+    assertRefusal(
+      "renameItem quoted by footage(...)",
+      runOps([{ op: "renameItem", item: { id: solidSource.id }, name: "GuardClip" + nonce }], null),
+      "UNSUPPORTED",
+      0
+    );
+    raw = runOps(
+      [
+        {
+          op: "renameItem",
+          item: { id: solidSource.id },
+          name: "GuardClip" + nonce,
+          expressions: "keep"
+        }
+      ],
+      null
+    );
+    check(
+      raw.indexOf('"status":"ok"') >= 0 &&
+        raw.indexOf('"warnings":[') >= 0 &&
+        solidSource.name === "GuardClip" + nonce,
+      "renameItem footage expressions: keep renames and warns"
+    );
+    // A rename no expression quotes applies without a warning.
+    app.beginUndoGroup("Motion MCP Test: rename guard clear expression");
+    try {
+      solidLayer.property("ADBE Transform Group").property("ADBE Opacity").expression = "value";
+    } finally {
+      app.endUndoGroup();
+    }
+    raw = runOps(
+      [{ op: "renameItem", item: { id: solidSource.id }, name: "GuardClipFinal" + nonce }],
+      null
+    );
+    check(
+      raw.indexOf('"status":"ok"') >= 0 &&
+        raw.indexOf('"warnings":[]') >= 0 &&
+        solidSource.name === "GuardClipFinal" + nonce,
+      "renameItem without a quoting expression applies cleanly"
+    );
   } catch (error) {
     failed += 1;
     lines[lines.length] = String(error);

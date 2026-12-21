@@ -57,6 +57,8 @@ let review;
 try {
   await withAeSession("motion-mcp-compiled-plans", async (session) => {
     await mkdir(resolve(root, ".local/stage-2"), { recursive: true });
+    // The Retime harness writes its evidence here; ExtendScript creates no folders.
+    await mkdir(resolve(root, ".local/stage-4"), { recursive: true });
     await build({
       entryPoints: [resolve(root, "scripts/compile-ae-plans.ts")],
       bundle: true,
