@@ -94,3 +94,4 @@ export {
   type FontSearch,
   type InstalledFont
 } from "./fonts";
+export { readTokenFile } from "./token-file";

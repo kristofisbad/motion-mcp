@@ -2,10 +2,14 @@
 // comes from a private file path, never a command-line value or log line. The
 // session audit log goes to the ignored logs/audit folder beside the token.
 import { randomUUID } from "node:crypto";
-import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
-import { AeBridgeClient, applyExpressionsArg, createAuditLog } from "@motion-mcp/core";
+import {
+  AeBridgeClient,
+  applyExpressionsArg,
+  createAuditLog,
+  readTokenFile
+} from "@motion-mcp/core";
 import { createAeMcpServer } from "./server";
 
 async function main(): Promise<void> {
@@ -14,7 +18,7 @@ async function main(): Promise<void> {
     throw new Error("Usage: mcp-server <pairing-token-file> [--expressions|--expressions=off]");
   // The WSL launcher read the owner's settings file and passes the result (D15).
   applyExpressionsArg(process.argv.slice(2));
-  const client = new AeBridgeClient({ token: () => readFileSync(tokenFile, "utf8").trim() });
+  const client = new AeBridgeClient({ token: () => readTokenFile(tokenFile) });
   const audit = createAuditLog(join(dirname(tokenFile), "logs", "audit"), randomUUID());
   const server = createAeMcpServer(client, {
     audit: audit.write,

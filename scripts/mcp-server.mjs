@@ -3,13 +3,13 @@
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { resolve } from "node:path";
+import { pairingSource } from "./pairing-source.mjs";
 import { expressionsOn } from "./settings-path.mjs";
 import { native, root, windowsNode } from "./windows-node.mjs";
 
 const bundle = resolve(root, "dist/mcp-server.cjs");
-const token = resolve(root, ".ae-motion-agent-token");
-if (!existsSync(bundle) || !existsSync(token))
-  throw new Error("Run npm run build and npm run panel:install first.");
+if (!existsSync(bundle)) throw new Error("Run npm run build first.");
+const token = pairingSource(resolve(root, ".ae-motion-agent-token"));
 // stdout is relayed, not inherited: MCP clients make their stdout pipe
 // non-blocking, and WSL interop drops a Windows process's writes that hit
 // EAGAIN ("write failed 11: Resource temporarily unavailable"), which hung or

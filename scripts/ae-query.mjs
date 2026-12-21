@@ -1,12 +1,12 @@
 import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { resolve } from "node:path";
+import { pairingSource } from "./pairing-source.mjs";
 
 const root = resolve(import.meta.dirname, "..");
 const bundle = resolve(root, "dist/query-client.cjs");
-const token = resolve(root, ".ae-motion-agent-token");
-if (!existsSync(bundle) || !existsSync(token))
-  throw new Error("Run npm run build and npm run panel:install first.");
+if (!existsSync(bundle)) throw new Error("Run npm run build first.");
+const token = pairingSource(resolve(root, ".ae-motion-agent-token"));
 const args = process.argv.slice(2);
 if (process.platform === "win32") {
   const result = spawnSync(process.execPath, [bundle, token, ...args], { stdio: "inherit" });

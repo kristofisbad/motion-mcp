@@ -1,5 +1,4 @@
-import { readFileSync } from "node:fs";
-import { AeBridgeClient } from "@motion-mcp/core";
+import { AeBridgeClient, readTokenFile } from "@motion-mcp/core";
 import { HOST_CONTRACT, isRecord, type HostMethod, type HostParams } from "@motion-mcp/contracts";
 
 async function main(): Promise<void> {
@@ -17,7 +16,7 @@ async function main(): Promise<void> {
     );
   const params: unknown = JSON.parse(raw);
   if (!isRecord(params)) throw new Error("Parameters must be a JSON object.");
-  const client = new AeBridgeClient({ token: () => readFileSync(tokenFile, "utf8").trim() });
+  const client = new AeBridgeClient({ token: () => readTokenFile(tokenFile) });
   try {
     const response = await client.call(method as HostMethod, params as HostParams[HostMethod]);
     process.stdout.write(JSON.stringify(response, null, 2) + "\n");
