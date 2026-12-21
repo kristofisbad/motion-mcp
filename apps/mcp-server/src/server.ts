@@ -41,7 +41,8 @@ import {
   type HostReply,
   type HostRequest,
   type JsonValue,
-  type SceneSpec
+  type SceneSpec,
+  type ToolResult
 } from "@motion-mcp/contracts";
 import {
   DESCRIBE_EFFECT_SCHEMA,
@@ -63,6 +64,8 @@ import {
   applyPlan,
   cancellable,
   capturePlanContext,
+  ShownState,
+  type CompRead,
   captureProjectContext,
   chunks,
   buildScene,
@@ -91,7 +94,7 @@ import effectsGuide from "../../../guides/effects.md";
 export const SERVER_INSTRUCTIONS = `Motion MCP controls the user's open After Effects project through validated plans. You never send scripts.
 Workflow: find the comp with ae_list_comps when the user names one, call ae_inspect_comp (or ae_status for new comps) and ae_inspect_layers for the layers you edit, then write ONE EditPlan and call ae_apply_plan. Use dryRun to check a plan without changing AE. Read the guide resource ${"`"}motion-mcp://guides/using-motion-mcp${"`"} for plan examples. When layers should follow a leader's animation, react to a moving layer, or move as a carousel, use the owner action from ${"`"}motion-mcp://guides/owner-tools${"`"}; never key it by hand. For effect recipes (glow, drop shadow, gradients, displacement, Colorama, motion blur, light sweep), read ${"`"}motion-mcp://guides/effects${"`"}. After visual changes follow ${"`"}motion-mcp://guides/self-check${"`"}: read Check warnings, ae_render_frame, fix at most twice, then stop. To recreate a reference image or video, follow ${"`"}motion-mcp://guides/recreation-workflow${"`"} (video: every frame).
 - Address existing layers by their numeric id from the inspection ({"id": 431}); layers created in the same plan by {"ref": "name"}. Never guess ids or use names as identity.
-- target: {"compId", "expectRevision"} from ae_inspect_comp; after an applied plan, the result's revision is that comp's new expectRevision, and after a project plan that creates comps, each new comp's revision is in data.createdCompRevisions[compId]. Any applied plan changes every other comp's revision, so inspect another comp again before planning there. Project targets {"project": true, "expectRevision": projectRevision from ae_status, ae_list_comps or ae_list_items} run createComp, createFolder, moveItems, renameItem, importFile, placeItem, replaceFootage, or cross-comp copyAnimation / copyEffects / recolor / createImage (with like) (addressing layers as {"compId", "id"} or {"comps", "match"}).
+- target: {"compId", "expectRevision"} from ae_inspect_comp; after an applied plan, the result's revision is that comp's new expectRevision, and after a project plan that creates comps, each new comp's revision is in data.createdCompRevisions[compId]. Any applied plan changes every other comp's revision, but an older revision still works while nothing the plan uses (its layers, their parents and mattes, comp settings) changed; STALE_STATE names what to inspect again. Project targets {"project": true, "expectRevision": projectRevision from ae_status, ae_list_comps or ae_list_items} run createComp, createFolder, moveItems, renameItem, importFile, placeItem, replaceFootage, or cross-comp copyAnimation / copyEffects / recolor / createImage (with like) (addressing layers as {"compId", "id"} or {"comps", "match"}).
 - Frames are integers at the comp's real frame rate; colors are "#RRGGBB"; text fonts must be exact PostScript names from ae_list_fonts.
 - Properties: anchorPoint, position, scale, rotation, opacity; on 3D layers also rotationX, rotationY, orientation, and position/anchorPoint/scale take [x, y, z] (switch with setLayerSwitches {threeD: true}). Remove keys before setting a static value. Ease: linear, hold, ease, easeIn, easeOut, custom.
 - Fill/stroke address shape contents by vectors paths from ae_inspect_layers; a setStroke patch may also set lineCap, lineJoin, miterLimit and dashes (null clears them). precompose returns movedLayerIds (old -> new ids).
@@ -909,6 +912,8 @@ export function createAeMcpServer(host: PlanHost, options: ServerOptions = {}): 
     compId: number | null;
     frames: number[];
   } | null = null;
+  // What this client was last shown of each comp (STALE_STATE per layer).
+  const seen = new ShownState();
   // Images already returned for an unchanged comp (key: what was rendered and
   // the comp revision); repeating them only re-spends the AI's tokens.
   const shown = new Set<string>();
@@ -1045,6 +1050,13 @@ export function createAeMcpServer(host: PlanHost, options: ServerOptions = {}): 
     const size = limit ?? INSPECT_PAGE;
     const page = all.slice(offset, offset + size).map((layer) => layer.id);
     const { summary, comp, layers } = await inspect(compId, page, summaryReply);
+    seen.showComp((comp as { id: number }).id, {
+      hostSessionId: summary.hostSessionId,
+      revision: summary.result.revision!,
+      comp,
+      order: all.map((layer) => layer.id),
+      layers
+    });
     const next = offset + page.length < all.length ? offset + page.length : null;
     const types: Record<string, number> = {};
     for (const layer of all) types[layer.type] = (types[layer.type] ?? 0) + 1;
@@ -1129,6 +1141,15 @@ export function createAeMcpServer(host: PlanHost, options: ServerOptions = {}): 
       shown.push(layer);
       size += length;
     }
+    seen.showLayers(
+      (comp as { id: number }).id,
+      {
+        hostSessionId: summary.hostSessionId,
+        revision: summary.result.revision!,
+        layers: layers.slice(0, shown.length)
+      },
+      dropped
+    );
     const omitted = kept.slice(shown.length).map((layer) => layer.id as number);
     const warnings: string[] = [];
     if (layers.length === 0)
@@ -1608,6 +1629,10 @@ export function createAeMcpServer(host: PlanHost, options: ServerOptions = {}): 
             .filter((frame) => frame < (spec as SceneSpec).comp.durationFrames)
         )
       };
+    if (build.status === "ok" && build.compId !== null) {
+      const state = await readBack(build.compId, undefined, undefined);
+      if (state) seen.showComp(build.compId, state);
+    }
     const summary = sceneSummary(build) as { error?: AgentError };
     if (summary.error) summary.error = withHint(summary.error);
     return text(summary, build.status !== "ok");
@@ -1728,6 +1753,63 @@ export function createAeMcpServer(host: PlanHost, options: ServerOptions = {}): 
       ]
     });
   }
+  // Read-only follow-ups of an applied plan. They never change its result: what
+  // cannot be read back is only treated as not inspected later.
+  async function readBack(
+    compId: number,
+    revision: string | undefined,
+    hostSessionId: string | undefined,
+    only?: readonly number[]
+  ): Promise<CompRead | null> {
+    try {
+      const summary = await read("inspectComp", { compId }, hostSessionId);
+      if (revision !== undefined && summary.result.revision !== revision) return null;
+      const data = summary.result.data as { layers: { id: number }[] };
+      const order = data.layers.map((layer) => layer.id);
+      const wanted = only === undefined ? order : order.filter((id) => only.includes(id));
+      const { comp, layers } = await inspect(compId, wanted, summary);
+      return {
+        hostSessionId: summary.hostSessionId,
+        revision: summary.result.revision!,
+        comp,
+        order,
+        layers
+      };
+    } catch {
+      return null;
+    }
+  }
+  async function rememberApplied(
+    result: ToolResult,
+    plan: EditPlan,
+    before: CompRead | undefined
+  ): Promise<void> {
+    const { target } = plan;
+    if (result.error?.partialChanges === true) {
+      if ("compId" in target) seen.forget(target.compId);
+      return;
+    }
+    const { hostSessionId, revision } = result;
+    if (result.status !== "ok" || hostSessionId === undefined) return;
+    if ("compId" in target) {
+      if (before === undefined || revision === undefined) return;
+      const touched = [...result.createdLayerIds, ...result.changedLayerIds];
+      seen.applied(
+        target.compId,
+        plan,
+        before,
+        touched,
+        await readBack(target.compId, revision, hostSessionId, touched)
+      );
+      return;
+    }
+    const created = isRecord(result.data) ? result.data.createdCompRevisions : undefined;
+    if (!isRecord(created)) return;
+    for (const [id, createdRevision] of Object.entries(created)) {
+      const state = await readBack(Number(id), createdRevision as string, hostSessionId);
+      if (state) seen.showComp(Number(id), state);
+    }
+  }
   async function apply(
     plan: unknown,
     dryRun: unknown,
@@ -1736,11 +1818,24 @@ export function createAeMcpServer(host: PlanHost, options: ServerOptions = {}): 
     const issue = resolvedPlanProblem(plan);
     if (issue) return refusal(withPlanHint(issue, plan));
     const target = (plan as EditPlan).target;
+    let before: CompRead | undefined;
     const context =
       "project" in target
         ? await captureProjectContext(planHost)
-        : await capturePlanContext(planHost, target.compId);
-    const result = await applyPlan(planHost, plan, context, {
+        : await capturePlanContext(planHost, target.compId, (read) => void (before = read));
+    // An older revision is fine when nothing the plan depends on changed; the
+    // plan then carries the fresh revision, which the host still fences.
+    let current = plan as EditPlan;
+    let notes: string[] = [];
+    if ("compId" in target && before !== undefined) {
+      const verdict = seen.check(current, before);
+      if (verdict.kind === "refuse") return refusal(verdict.error);
+      if (verdict.kind === "current") {
+        notes = verdict.notes;
+        current = { ...current, target: { ...target, expectRevision: before.revision } };
+      }
+    }
+    const result = await applyPlan(planHost, current, context, {
       requestId: randomUUID(),
       ...(dryRun === undefined ? {} : { dryRun: dryRun as boolean })
     });
@@ -1752,6 +1847,8 @@ export function createAeMcpServer(host: PlanHost, options: ServerOptions = {}): 
         compId: "compId" in target ? target.compId : null,
         frames: planFrames(plan as EditPlan)
       };
+    if (dryRun !== true) await rememberApplied(result, plan as EditPlan, before);
+    if (result.status === "ok") result.warnings = [...result.warnings, ...notes];
     if (result.status === "ok" && dryRun !== true)
       result.warnings = [...result.warnings, "One Ctrl+Z in After Effects reverts this plan."];
     if (result.error) result.error = withPlanHint(result.error, plan);

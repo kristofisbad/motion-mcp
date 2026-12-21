@@ -53,8 +53,11 @@ items, keyable).
 }
 ```
 
-- `target.compId` and `expectRevision` come from the latest inspection. Any
-  change in AE after that inspection makes the plan stale: inspect again.
+- `target.compId` and `expectRevision` come from the latest inspection. An
+  older revision still works while nothing the plan uses changed since you last
+  saw it: its layers, their parents and track mattes, the comp settings (and
+  the stack order for ordering operations). Otherwise `STALE_STATE` names what
+  to inspect again.
 - New comp settings: ask the user for resolution, frame rate and duration in
   one question unless the request states them or says to match an existing
   comp; never pick defaults.
@@ -522,8 +525,9 @@ ease}` keys. Gradient colour stops (`colors`) are not scriptable and refuse
 - `status: "ok"` — applied as one undo step. `data.createdRefs` maps each
   plan ref to its new layer id; `revision` is the comp's new revision: use
   it as `expectRevision` for the next plan in the same comp without
-  inspecting again. Revisions also track project-wide changes: after a plan
-  in one comp, inspect any other comp again before targeting it.
+  inspecting again. A plan in one comp does not force you to inspect another
+  comp again. A warning may name layers someone else changed: inspect those
+  before editing them. Project plans always need the current `projectRevision`.
 - Created text is center-justified on its baseline, so `position` places the
   baseline, not the visual middle. To center it, set `anchorPoint` to the
   middle of the inspected `sourceRect`.

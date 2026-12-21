@@ -28,6 +28,7 @@ import {
   isProjectRevisionForComp,
   PROJECT_REVISION_FOR_COMP_MESSAGE
 } from "./stale-state";
+import type { CompRead } from "./shown-state";
 import { checkFrames, checkTargets, opacityKeys, structuralWarnings } from "./checks";
 
 export interface PlanHost {
@@ -92,7 +93,12 @@ export function chunks(ids: number[], size: number = LIMITS.inspectChunk): numbe
 // A multi-call read must describe ONE project revision and host session. Full
 // comp details are bounded by the inspection limit and read in revision-checked
 // chunks; no mixed-revision snapshots. Fonts are exact installed PostScript names.
-export async function capturePlanContext(host: PlanHost, compId: number): Promise<PlanContext> {
+// onRead receives the raw comp read the context was built from (ShownState).
+export async function capturePlanContext(
+  host: PlanHost,
+  compId: number,
+  onRead?: (read: CompRead) => void
+): Promise<PlanContext> {
   if (!Number.isSafeInteger(compId) || compId < 1)
     fail("INVALID_VALUE", "Expected a positive comp ID.");
   const first = await read(host, request("inspectComp", { compId }));
@@ -176,6 +182,13 @@ export async function capturePlanContext(host: PlanHost, compId: number): Promis
   if (last.result.revision !== first.result.revision)
     fail("STALE_STATE", "The comp changed during inspection.");
   const comp = record(firstData.comp!);
+  onRead?.({
+    hostSessionId: first.hostSessionId,
+    revision: first.result.revision,
+    comp,
+    order: ids as number[],
+    layers: detailLayers
+  });
   const layers = detailData.layers.map((layer) => {
     const entry = record(layer);
     if (!Array.isArray(entry.properties)) fail("PROTOCOL_MISMATCH", "Missing property inspection.");

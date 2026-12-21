@@ -69,6 +69,7 @@ export {
   RENDER_FOLDER,
   type RenderedFrame
 } from "./render";
+export { ShownState, type CompRead, type ShownVerdict } from "./shown-state";
 export {
   capturePlanContext,
   chunks,

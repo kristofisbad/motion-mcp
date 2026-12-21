@@ -212,13 +212,20 @@ test("an MCP plan equals the direct core call on an identical fake", async () =>
 });
 test("dry run, stale revisions, raw scripts and invalid plans never mutate", async () => {
   const ae = new FakeAe();
+  const edited = ae.addLayer("shape");
   const { call } = await connect(ae);
   const inspection = await call("ae_inspect_comp");
   const dry = await call("ae_apply_plan", { plan: plan(inspection.data, [card]), dryRun: true });
   assert.equal(dry.isError, false);
   assert.equal(dry.data.data.dryRun, true);
-  ae.addLayer("shape");
-  const stale = await call("ae_apply_plan", { plan: plan(inspection.data, [card]) });
+  ae.edit(edited, (layer) => {
+    layer.name = "Renamed by the owner";
+  });
+  const stale = await call("ae_apply_plan", {
+    plan: plan(inspection.data, [
+      { op: "setTiming", layer: { id: edited.id }, timing: { startFrame: 3 } }
+    ])
+  });
   assert.equal(stale.isError, true);
   assert.equal(stale.data.error.code, "STALE_STATE");
   const fresh = await call("ae_inspect_comp");

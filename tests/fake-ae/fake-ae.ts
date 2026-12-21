@@ -2474,7 +2474,7 @@ export class FakeAe implements PlanHost {
     return footage;
   }
   revision(compId: number | "p") {
-    return "r1-fake_" + this.generation + "_" + this.revisionNumber + "_" + compId;
+    return "r1-fake_0_" + this.generation + "_" + this.revisionNumber + "_0_" + compId + "_0";
   }
   addLayer(type: FakeLayer["type"] = "text", comment = ""): FakeLayer {
     const layer = newLayer(this.nextId++, type, [0, 0], this.comps.get(12)!.durationSeconds);
