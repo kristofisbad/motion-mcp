@@ -137,6 +137,10 @@ test("fixture preparation uses the real compiler and writes only ignored trusted
       resolve(directory, "tests/host/TransformControl-SelfTest.jsx")
     );
     await cp(
+      "tests/host/ThreeDLayers-SelfTest.jsx",
+      resolve(directory, "tests/host/ThreeDLayers-SelfTest.jsx")
+    );
+    await cp(
       "tests/host/TextAnimators-SelfTest.jsx",
       resolve(directory, "tests/host/TextAnimators-SelfTest.jsx")
     );
@@ -454,6 +458,14 @@ test("fixture preparation uses the real compiler and writes only ignored trusted
     assert.match(transformControl, /"op":"setAutoOrient"/);
     assert.match(transformControl, /"replace":true/);
     assert.match(transformControl, /"spatial":"bezier"/);
+    const threeD = await readFile(
+      resolve(directory, ".local/stage-2/CompiledThreeDLayers-SelfTest.jsx"),
+      "utf8"
+    );
+    assert.ok(!threeD.includes("/* @THREE_D_PLANS@ */ []"));
+    for (const name of ["threeDStatic", "threeDKeys"])
+      assert.ok(threeD.includes('"name":"' + name + '"'), name);
+    assert.match(threeD, /"value":\[300,200,-450\]/);
     const textAnimators = await readFile(
       resolve(directory, ".local/stage-2/CompiledTextAnimators-SelfTest.jsx"),
       "utf8"

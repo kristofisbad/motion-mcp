@@ -2036,3 +2036,43 @@ export function gradientPlans(context: PlanContext): Record<string, EditPlan> {
     ])
   };
 }
+
+// The inspected layer 431 as a 3D layer: Position is [x, y, z].
+export function threeDContext(): PlanContext {
+  const context = planContext();
+  const layer = context.layers[0]!;
+  layer.threeD = true;
+  for (const property of layer.properties)
+    if (["ADBE Position", "ADBE Anchor Point", "ADBE Scale"].includes(property.path[1]!))
+      property.value = [100, 100, 100];
+  return context;
+}
+export function threeDPlans(context: PlanContext): Record<string, EditPlan> {
+  const layer = { id: 431 };
+  return {
+    threeDStatic: editPlan(context, [
+      { op: "rename", layer, name: "Depth card" },
+      { op: "setBlendMode", layer, mode: "screen" },
+      { op: "setLayerEnabled", layer, enabled: false },
+      { op: "setGuideLayer", layer, guide: true },
+      { op: "setTiming", layer, timing: { inFrame: 5, outFrame: 50 } },
+      { op: "setProperty", layer, property: "position", value: [300, 200, -450] },
+      { op: "setProperty", layer, property: "opacity", value: 60 },
+      { op: "addEffect", layer, effect: "ADBE Gaussian Blur 2", params: { Blurriness: 7 } }
+    ]),
+    threeDKeys: editPlan(context, [
+      {
+        op: "setKeyframes",
+        layer,
+        property: "position",
+        keys: [
+          { frame: 0, value: [0, 0, 900], ease: "easeOut" },
+          { frame: 20, value: [100, 50, 0], ease: "easeIn" },
+          { frame: 30, value: [100, 50, -80], ease: "linear" }
+        ]
+      },
+      { op: "removeKeyframes", layer, property: "position", frames: [30] },
+      { op: "setKeyEase", layer, property: "position", frames: [20], ease: "ease" }
+    ])
+  };
+}

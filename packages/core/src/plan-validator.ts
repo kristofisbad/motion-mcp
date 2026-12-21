@@ -6,7 +6,9 @@ import {
   PROPERTY_ALIASES,
   KEY_PROPERTY_ALIASES,
   SEPARATED_POSITION_ALIASES,
+  positionLengthProblem,
   propertySpec,
+  threeDEditAllowed,
   TEXT_DOCUMENT_PATH,
   agentError,
   contextProblem,
@@ -193,6 +195,8 @@ export function effectSlots(state: EffectsState | null): Model["effects"] {
 }
 const SEALED_EFFECTS_MESSAGE =
   "applyPreset adds effects this plan cannot address; apply it last on the layer and inspect it again before editing its effects.";
+const THREE_D_HINT =
+  "On 3D layers only rename, blend mode, enabled, guide, switches, timing, markers, effects, replaceSource, opacity and position [x, y, z] are editable; cameras and lights take only markers and non-AV switches.";
 function addedEffect(matchName: string, token: string): EffectSlot {
   const effect = EFFECT_CATALOG.effects.find((entry) => entry.matchName === matchName);
   return {
@@ -693,7 +697,7 @@ export function validatePlan(
       !allowThreeD &&
       (model.state.threeD || model.state.type === "camera" || model.state.type === "light")
     )
-      reject("UNSUPPORTED", "Only 2D layers are writable.");
+      reject("UNSUPPORTED", "Only 2D layers are writable.", THREE_D_HINT);
     return model;
   }
   function resolve(target: LayerTarget): Model {
@@ -1603,7 +1607,20 @@ export function validatePlan(
           );
         continue;
       }
-      const model = resolve(op.layer);
+      const inspected = models.get(layerIdentity(op.layer))?.state;
+      const model = resolveTarget(
+        op.layer,
+        // AE reports cameras and lights as 3D too; they stay read-only here.
+        inspected?.threeD === true &&
+          inspected.type !== "camera" &&
+          inspected.type !== "light" &&
+          threeDEditAllowed(
+            op.op,
+            "property" in op && typeof op.property === "string"
+              ? KEY_PROPERTY_ALIASES[op.property as keyof typeof KEY_PROPERTY_ALIASES]
+              : undefined
+          )
+      );
       const identity = layerIdentity(op.layer);
       if (op.op === "duplicate") {
         if (++layerCount > LIMITS.inspectLayers)
@@ -2484,7 +2501,9 @@ export function validatePlan(
             "UNSUPPORTED",
             "The " +
               op.property +
-              " property has separated dimensions; use positionX/positionY instead."
+              (model.state.threeD
+                ? " property of this 3D layer has separated dimensions, which are not writable."
+                : " property has separated dimensions; use positionX/positionY instead.")
           );
       }
       if (property.expressionEnabled)
@@ -2500,11 +2519,22 @@ export function validatePlan(
           "The " + op.property + " property has roving keys, which are not writable."
         );
       const spec = propertySpec(path)!;
+      const nativeLength =
+        model.state.threeD && "threeDDimensions" in spec ? spec.threeDDimensions : 2;
+      const lengthIssue =
+        op.op === "setProperty" || op.op === "setKeyframes"
+          ? positionLengthProblem(
+              path,
+              op.op === "setProperty" ? [op.value] : op.keys.map((key) => key.value),
+              model.state.threeD
+            )
+          : undefined;
+      if (lengthIssue) reject("INVALID_VALUE", lengthIssue);
       if (
         spec.dimensions === 1
           ? typeof property.value !== "number"
           : !Array.isArray(property.value) ||
-            property.value.length !== 2 ||
+            property.value.length !== nativeLength ||
             !property.value.every((part) => typeof part === "number")
       )
         reject("INVALID_VALUE", "The inspected native value has unexpected dimensions.");

@@ -72,9 +72,14 @@ items, keyable).
 - Positions are comp pixels with the origin top-left; the center is
   `[width / 2, height / 2]`. Scale is percent `[100, 100]`; rotation is
   degrees; opacity is 0–100.
-- Moving a layer in Z (work the user does in After Effects; plans cannot write
-  Z yet) changes its screen position and size. To keep the layout, scale its
-  XY offset from the camera axis by (distance + z) / distance.
+- 3D layers (`threeD: true` in the inspection): `position` is `[x, y, z]`, in
+  `setProperty` and `setKeyframes`; read the current values first, because a
+  two-value position is refused. Rename, blend mode, enabled, guide, switches,
+  timing, markers, effects, `replaceSource` and opacity also work. Everything
+  else refuses (scale, rotation, anchor, parenting, duplicate, layout, text and
+  shape edits, separated Position), and plans cannot turn the 3D switch on.
+- Moving a layer in Z changes its screen position and size. To keep the
+  layout, scale its XY offset from the camera axis by (distance + z) / distance.
 - Colors are `"#RRGGBB"`.
 - Properties: `anchorPoint`, `position`, `scale`, `rotation`, `opacity`.
 - Ease: `linear`, `hold`, `ease`, `easeIn`, `easeOut`, or `custom` with explicit
@@ -530,4 +535,4 @@ ease}` keys. Gradient colour stops (`colors`) are not scriptable and refuse
 - Never claim the project was saved; this tool never saves, closes or replaces
   the user's project.
 - If a request needs something not in `ae_capabilities` (expressions,
-  third-party effects, 3D), say so instead of approximating it.
+  third-party effects, most 3D work), say so instead of approximating it.

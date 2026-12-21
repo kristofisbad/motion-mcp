@@ -16,7 +16,9 @@ import {
   errorResult,
   footageKindChangeRefused,
   importFileExtension,
+  positionLengthProblem,
   propertySpec,
+  threeDEditAllowed,
   validateHostRequest,
   wildcardMatches,
   type AgentError,
@@ -2935,11 +2937,15 @@ export class FakeAe implements PlanHost {
       [...models.values()].map((model) => model.layer),
       animatorTokens
     );
-    function target(target: LayerTarget): Shadow {
+    function target(target: LayerTarget, threeDAllowed = false): Shadow {
       const model = models.get(identity(target));
       if (!model?.alive) reject("LAYER_NOT_FOUND", "Target missing or deleted.");
       if (model.layer.locked) reject("LAYER_LOCKED", "Target is locked.");
-      if (model.layer.threeD || model.layer.type === "camera" || model.layer.type === "light")
+      if (
+        (model.layer.threeD && !threeDAllowed) ||
+        model.layer.type === "camera" ||
+        model.layer.type === "light"
+      )
         reject("UNSUPPORTED", "Only 2D targets supported.");
       return model;
     }
@@ -3083,7 +3089,7 @@ export class FakeAe implements PlanHost {
         }
         if (op.op === "precompose") {
           const ids = new Set(op.layers.map(identity));
-          op.layers.forEach(target);
+          op.layers.forEach((entry) => target(entry));
           if (op.moveAttributes === false && ids.size !== 1)
             reject("INVALID_VALUE", "precompose moveAttributes: false accepts exactly one layer.");
           for (const [key, entry] of models)
@@ -3124,7 +3130,7 @@ export class FakeAe implements PlanHost {
         if (op.op === "ownerAction") {
           if (!this.ownerActionHandlers.has(op.action))
             reject("UNSUPPORTED", `Owner action "${op.action}" has no fake host handler.`);
-          op.targets.forEach(target);
+          op.targets.forEach((entry) => target(entry));
           if (++layerCount > LIMITS.inspectLayers)
             reject("LIMIT_EXCEEDED", "Comp layer limit exceeded.");
           if (op.ref !== null) {
@@ -3287,7 +3293,11 @@ export class FakeAe implements PlanHost {
           models.set("ref:" + op.ref, { layer, parent: null, alive: true });
           continue;
         }
-        const model = target(op.layer);
+        const model = target(
+          op.layer,
+          threeDEditAllowed(op.op, "path" in op ? (op.path as readonly string[]) : undefined) ||
+            (op.op === "applyPreset" && op.keep !== null)
+        );
         if (isEffectOp(op)) {
           if (++effectOpsState.count > BATCH_CONTRACT.limits.effectOperations)
             reject("LIMIT_EXCEEDED", "Too many effect operations in one batch.");
@@ -3653,9 +3663,20 @@ export class FakeAe implements PlanHost {
         if (
           spec.dimensions === 1
             ? typeof property.value !== "number"
-            : !Array.isArray(property.value) || property.value.length !== 2
+            : !Array.isArray(property.value) ||
+              property.value.length !==
+                (model.layer.threeD && "threeDDimensions" in spec ? spec.threeDDimensions : 2)
         )
           reject("INVALID_VALUE", "Unexpected native dimensions.");
+        const lengthIssue =
+          op.op === "setProperty" || op.op === "setKeyframes"
+            ? positionLengthProblem(
+                op.path,
+                op.op === "setProperty" ? [op.value] : op.keys.map((key) => key.value),
+                model.layer.threeD
+              )
+            : undefined;
+        if (lengthIssue) reject("INVALID_VALUE", lengthIssue);
         if (op.op !== "setProperty" && !property.canVaryOverTime)
           reject("PROPERTY_NOT_ANIMATABLE", "Static-only property.");
         if (op.op === "setProperty" && property.keys.length)

@@ -640,7 +640,7 @@ function capabilities(): JsonValue {
     unsupported: [
       ...(expr ? [] : ["expressions"]),
       "third-party effects (remove, enable or reorder only) and mask, custom or button effect parameters",
-      "3D layers",
+      "3D layers beyond rename, blend mode, enabled, guide, switches, timing, markers, effects, replaceSource, opacity and position [x, y, z]; the 3D switch and X/Y rotation",
       "cameras and lights",
       "saving the project"
     ]

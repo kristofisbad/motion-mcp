@@ -252,7 +252,7 @@ const invalid: {
     label: "3D layer",
     code: "UNSUPPORTED",
     index: 0,
-    operations: [existing],
+    operations: [{ op: "setProperty", layer: { id: 431 }, property: "rotation", value: 50 }],
     context: (c) => {
       c.layers[0]!.threeD = true;
     }

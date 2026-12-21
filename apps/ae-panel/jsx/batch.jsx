@@ -178,7 +178,45 @@ function writeSpec(path) {
 }
 function writeValueMatches(value, spec) {
   if (spec.dimensions === 1) return boundedNumber(value, spec.min, spec.max);
-  return vectorMatches(value, spec.dimensions, spec.min, spec.max);
+  return (
+    vectorMatches(value, spec.dimensions, spec.min, spec.max) ||
+    (own(spec, "threeDDimensions") &&
+      vectorMatches(value, spec.threeDDimensions, spec.min, spec.max))
+  );
+}
+// Whether an operation may edit a 3D AV layer (contract.batch.threeDLayers).
+// addEffect with an Output Cycle compiles to applyPreset with a keep list; a
+// plan's own applyPreset on a 3D layer (keep null) can carry transform keys.
+function threeDEditAllowed(op) {
+  var rules = contract.batch.threeDLayers,
+    i;
+  if (listed(rules.operations, op.op)) return true;
+  if (op.op === "applyPreset") return op.keep !== null;
+  if (!listed(rules.propertyOperations, op.op)) return false;
+  for (i = 0; i < rules.properties.length; i += 1)
+    if (rules.properties[i].join("/") === op.path.join("/")) return true;
+  return false;
+}
+// A 2-element Position write on a 3D layer would silently reset its Z.
+function checkPositionLength(op, layer) {
+  var spec = writeSpec(op.path),
+    threeD = !!(layer && layer.threeDLayer),
+    size,
+    i;
+  if (!own(spec, "threeDDimensions")) return;
+  size = threeD ? spec.threeDDimensions : spec.dimensions;
+  if (op.op === "setProperty") {
+    if (op.value.length === size) return;
+  } else if (op.op === "setKeyframes") {
+    for (i = 0; i < op.keys.length && op.keys[i].value.length === size; i += 1);
+    if (i === op.keys.length) return;
+  } else return;
+  fail(
+    "INVALID_VALUE",
+    threeD
+      ? "The layer is 3D: its position values are [x, y, z]."
+      : "The layer is 2D: its position values are [x, y]."
+  );
 }
 // Stage 9b effect values: number, checkbox boolean, "#RRGGBB", 2D/3D point,
 // same-comp layer target or null. The native parameter type is checked in AE.
@@ -764,7 +802,11 @@ function batchField(value, type) {
   if (type === "parent") return value === null || batchField(value, "layer");
   if (type === "path") return !!writeSpec(value);
   if (type === "value")
-    return boundedNumber(value, -1000000, 1000000) || vectorMatches(value, 2, -1000000, 1000000);
+    return (
+      boundedNumber(value, -1000000, 1000000) ||
+      vectorMatches(value, 2, -1000000, 1000000) ||
+      vectorMatches(value, 3, -1000000, 1000000)
+    );
   if (type === "keys" || type === "frames") {
     if (!(value instanceof Array) || value.length < 1 || value.length > contract.batch.limits.keys)
       return false;
@@ -3263,6 +3305,8 @@ function installedFont(name) {
     }
   fail("FONT_MISSING", "The requested PostScript font is not installed.");
 }
+// anyKind: true accepts every layer, "threeD" accepts 3D AV layers but not
+// cameras and lights, anything falsy accepts 2D layers only.
 function targetLayer(comp, target, anyKind, ignoreLock) {
   var layer;
   if (typeof project().layerByID !== "function")
@@ -3272,8 +3316,10 @@ function targetLayer(comp, target, anyKind, ignoreLock) {
     fail("LAYER_NOT_FOUND", "A target layer is missing from the requested comp.");
   if (!ignoreLock && layer.locked) fail("LAYER_LOCKED", "The target layer is locked.");
   if (
-    !anyKind &&
-    (layer.threeDLayer || layer instanceof CameraLayer || layer instanceof LightLayer)
+    anyKind !== true &&
+    ((layer.threeDLayer && anyKind !== "threeD") ||
+      layer instanceof CameraLayer ||
+      layer instanceof LightLayer)
   )
     fail("UNSUPPORTED", "Writes support 2D layers only.");
   return layer;
@@ -6789,7 +6835,7 @@ function preflightBatch(batch) {
         continue;
       }
       identity = targetIdentity(op.layer);
-      layer = resolve(op.layer);
+      layer = resolve(op.layer, threeDEditAllowed(op) ? "threeD" : false);
       if (op.op === "offsetKeys" || op.op === "scaleKeyTiming") {
         if (op.properties && op.properties.length > 0) {
           for (j = 0; j < op.properties.length; j += 1) {
@@ -7359,6 +7405,7 @@ function preflightBatch(batch) {
           op.op !== "setProperty",
           expressionModels[identity + "/" + op.path.join("/")] === false
         );
+      checkPositionLength(op, layer);
       timing = timingModels[identity];
       identity += "/" + op.path.join("/");
       if (!own(models, identity)) {

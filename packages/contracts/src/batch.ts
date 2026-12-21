@@ -401,6 +401,8 @@ export const BATCH_CONTRACT = {
     {
       path: ["ADBE Transform Group", "ADBE Position"],
       dimensions: 2,
+      // [x, y, z] on a 3D layer; core and host match the length to the layer.
+      threeDDimensions: 3,
       temporalDimensions: 1,
       min: -100000,
       max: 100000,
@@ -453,6 +455,28 @@ export const BATCH_CONTRACT = {
       spatial: true
     }
   ],
+  // Edits allowed on 3D AV layers: nothing here reads or writes 2D geometry.
+  // Property edits are limited to these paths; every other operation refuses.
+  threeDLayers: {
+    operations: [
+      "rename",
+      "setBlendMode",
+      "setLayerEnabled",
+      "setGuideLayer",
+      "setTiming",
+      "addEffect",
+      "setEffectParams",
+      "setEffectKeys",
+      "removeEffect",
+      "setEffectEnabled",
+      "setEffectOrder"
+    ],
+    propertyOperations: ["setProperty", "setKeyframes", "removeKeyframes", "setKeyEase"],
+    properties: [
+      ["ADBE Transform Group", "ADBE Position"],
+      ["ADBE Transform Group", "ADBE Opacity"]
+    ]
+  },
   // Per-key spatial interpolation modes for setKeyframes keys (D27).
   spatialModes: ["linear", "bezier", "auto", "continuous"],
   // setAutoOrient modes mapped to AE's AutoOrientType enum keys (D27; AE 26.5
@@ -1531,7 +1555,8 @@ export interface BatchMarker {
 export type PropertyPath =
   | (typeof BATCH_CONTRACT.properties)[number]["path"]
   | (typeof BATCH_CONTRACT.separatedProperties)[number]["path"];
-export type PropertyValue = number | Pair;
+// The triple is Position on a 3D layer.
+export type PropertyValue = number | Pair | [number, number, number];
 export type FillRule = keyof typeof BATCH_CONTRACT.fillRules;
 export type StarType = keyof typeof BATCH_CONTRACT.starTypes;
 export interface BezierGeometry {
@@ -2257,7 +2282,34 @@ export function propertySpec(path: unknown): PropertySpec | undefined {
 function valueMatches(value: unknown, spec: PropertySpec): boolean {
   return spec.dimensions === 1
     ? number(value, spec.min, spec.max)
-    : vector(value, spec.dimensions, spec.min, spec.max);
+    : vector(value, spec.dimensions, spec.min, spec.max) ||
+        ("threeDDimensions" in spec && vector(value, spec.threeDDimensions, spec.min, spec.max));
+}
+// Whether an operation may edit a 3D AV layer. path: the matchName path of a
+// property operation, undefined for every other operation.
+export function threeDEditAllowed(op: string, path?: readonly string[]): boolean {
+  const { operations, propertyOperations, properties } = BATCH_CONTRACT.threeDLayers;
+  if ((operations as readonly string[]).includes(op)) return true;
+  return (
+    path !== undefined &&
+    (propertyOperations as readonly string[]).includes(op) &&
+    properties.some((entry) => entry.join("/") === path.join("/"))
+  );
+}
+// Refusal text when Position values do not have the layer's own length: a
+// 2-element write on a 3D layer would silently reset its Z.
+export function positionLengthProblem(
+  path: readonly string[],
+  values: readonly unknown[],
+  threeD: boolean
+): string | undefined {
+  const spec = propertySpec(path);
+  if (!spec || !("threeDDimensions" in spec)) return undefined;
+  const length = threeD ? spec.threeDDimensions : spec.dimensions;
+  if (values.every((value) => Array.isArray(value) && value.length === length)) return undefined;
+  return threeD
+    ? "The layer is 3D: its position values are [x, y, z] (ae_inspect_layers shows the current ones)."
+    : "The layer is 2D: its position values are [x, y].";
 }
 export function presetFile(value: unknown): value is string {
   if (typeof value !== "string" || value.length === 0 || value.includes("\0")) return false;
@@ -2567,7 +2619,11 @@ function field(value: unknown, kind: string): boolean {
     case "path":
       return propertySpec(value) !== undefined;
     case "value":
-      return number(value, -1000000, 1000000) || vector(value, 2, -1000000, 1000000);
+      return (
+        number(value, -1000000, 1000000) ||
+        vector(value, 2, -1000000, 1000000) ||
+        vector(value, 3, -1000000, 1000000)
+      );
     case "keys":
       return (
         Array.isArray(value) &&

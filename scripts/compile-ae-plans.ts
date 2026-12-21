@@ -12,6 +12,8 @@ import {
   resourcePlans,
   timingPlans,
   retimePlans,
+  threeDContext,
+  threeDPlans,
   transformControlPlans,
   vectorStylePlans,
   effectPlans,
@@ -311,6 +313,21 @@ if (retimeSource.split(retimeMarker).length !== 2)
 writeFileSync(
   ".local/stage-2/CompiledRetime-SelfTest.jsx",
   retimeSource.replace(retimeMarker, () => JSON.stringify(retimes)),
+  "utf8"
+);
+// 3D layers: geometry-free edits and [x, y, z] Position on a layer inspected as 3D.
+const threeDFixture = threeDContext();
+const threeDBatches = Object.entries(threeDPlans(threeDFixture)).map(([name, plan]) => ({
+  name,
+  batch: compilePlan(plan, threeDFixture).batch
+}));
+const threeDSource = readFileSync("tests/host/ThreeDLayers-SelfTest.jsx", "utf8"),
+  threeDMarker = "/* @THREE_D_PLANS@ */ []";
+if (threeDSource.split(threeDMarker).length !== 2)
+  throw new Error("Expected one 3D layer fixture marker.");
+writeFileSync(
+  ".local/stage-2/CompiledThreeDLayers-SelfTest.jsx",
+  threeDSource.replace(threeDMarker, () => JSON.stringify(threeDBatches)),
   "utf8"
 );
 // Stage 17 item 4 (D27): transform control targets inspected layer 431, so it

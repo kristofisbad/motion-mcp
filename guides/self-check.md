@@ -73,7 +73,7 @@ Stop and tell the user when:
 - the result looks right — say what you checked;
 - a good scene needed no changes — say so and change nothing;
 - 2 passes did not fix it, or the fix needs something plans cannot do
-  (expressions when disabled, 3D, third-party effects) — say what remains and why.
+  (expressions when disabled, most 3D edits, third-party effects) — say what remains and why.
 
 Each plan is one undo step: tell the user how many Ctrl+Z presses revert the
 whole request (the original plan plus each correction).

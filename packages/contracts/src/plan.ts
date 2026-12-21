@@ -3284,7 +3284,9 @@ const markerSchema = objectSchema(
 const valueSchema = {
   oneOf: [
     { type: "number", minimum: -1000000, maximum: 1000000 },
-    vectorSchema(2, -1000000, 1000000)
+    vectorSchema(2, -1000000, 1000000),
+    // [x, y, z]: position on 3D layers only.
+    vectorSchema(3, -1000000, 1000000)
   ]
 };
 // D27: setProperty/setKeyframes/removeKeyframes/setKeyEase also accept the

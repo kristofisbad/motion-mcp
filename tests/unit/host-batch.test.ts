@@ -203,7 +203,12 @@ for (const [setup, operation, code] of [
   ],
   [
     "user.threeDLayer=true",
-    { op: "setProperty", layer: { id: 431 }, path: opacity, value: 50 },
+    {
+      op: "setProperty",
+      layer: { id: 431 },
+      path: ["ADBE Transform Group", "ADBE Rotate Z"],
+      value: 50
+    },
     "UNSUPPORTED"
   ],
   [
@@ -471,4 +476,37 @@ test("operation, creation, cumulative key budgets and empty batches fail before 
     assert.equal(f.apply(value).error?.code, expected.code);
     assert.deepEqual(f.events(), []);
   }
+});
+
+// 3D layers: the host allows exactly contract.batch.threeDLayers.
+test("a 3D layer takes rename, opacity and [x, y, z] position, not other writes", () => {
+  const f = fixture();
+  f.evaluate(
+    "user.threeDLayer=true; user.transforms['ADBE Position'].isSpatial=true; user.transforms['ADBE Position'].value=[1,2,3]"
+  );
+  const layer = { id: 431 };
+  const done = f.apply(
+    f.batch([
+      { op: "rename", layer, name: "Card" },
+      { op: "setProperty", layer, path: opacity, value: 50 },
+      { op: "setProperty", layer, path: position, value: [5, 6, -70] }
+    ] as BatchOperation[])
+  );
+  assert.equal(done.status, "ok", done.error?.message);
+  assert.equal(f.evaluate("user.name"), "Card");
+  assert.equal(f.evaluate("user.transforms['ADBE Position'].value.join()"), "5,6,-70");
+  for (const [operation, code] of [
+    [{ op: "setProperty", layer, path: position, value: [5, 6] }, "INVALID_VALUE"],
+    [{ op: "setAutoOrient", layer, mode: "off" }, "UNSUPPORTED"],
+    [{ op: "setSeparateDimensions", layer, separate: true }, "UNSUPPORTED"]
+  ] as [BatchOperation, string][]) {
+    const refused = f.apply(f.batch([operation]));
+    assert.equal(refused.error?.code, code, JSON.stringify(operation));
+    assert.equal(f.evaluate("user.transforms['ADBE Position'].value.join()"), "5,6,-70");
+  }
+  f.evaluate("user.threeDLayer=false");
+  assert.equal(
+    f.apply(f.batch([{ op: "setProperty", layer, path: position, value: [5, 6, 7] }])).error?.code,
+    "INVALID_VALUE"
+  );
 });
