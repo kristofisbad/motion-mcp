@@ -3,7 +3,14 @@ import { test } from "node:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { agentError, type SceneSpec } from "@motion-mcp/contracts";
-import { MotionAgentError, buildScene, fitText, installedFonts, safeArea } from "@motion-mcp/core";
+import {
+  MotionAgentError,
+  buildScene,
+  compileScene,
+  fitText,
+  installedFonts,
+  safeArea
+} from "@motion-mcp/core";
 import { createAeMcpServer } from "../../apps/mcp-server/src/server";
 import { FakeAe } from "../fake-ae/fake-ae";
 
@@ -384,4 +391,235 @@ test("buildScene inspects the new comp again for a fractional frame rate", async
   assert.equal(build.status, "ok", JSON.stringify(build.error));
   assert.ok(ae.requests.filter((entry) => entry.method === "inspectComp").length >= 2);
   assert.ok(ae.requests.filter((entry) => entry.method === "listFonts").length >= 2);
+});
+
+// Frames the fit pass itself asked checkLayers for, in request order. Its
+// hostRead calls carry no session pin; the plans' own structural checks do.
+const recordFitFrames = (ae: FakeAe): number[] => {
+  const frames: number[] = [];
+  const original = ae.request.bind(ae);
+  ae.request = async (input, pin) => {
+    if (input.method === "checkLayers" && pin === undefined)
+      frames.push(...(input.params as { frames: number[] }).frames);
+    return original(input, pin);
+  };
+  return frames;
+};
+const textLayer = (ae: FakeAe) =>
+  [...ae.comps.values()].at(-1)!.layers.find((entry) => entry.text)!;
+const textPosition = (ae: FakeAe): number[] =>
+  textLayer(ae).properties.find((property) => property.path[1] === "ADBE Position")!
+    .value as number[];
+
+test("the fit pass measures a scale-in text at its last key frame, as before", async () => {
+  const ae = fake();
+  const frames = recordFitFrames(ae);
+  const build = await buildScene(
+    ae,
+    scene(
+      [
+        { id: "t", type: "text", text: "HI", size: 100, layout: { align: { h: "left", v: "top" } } }
+      ],
+      [
+        {
+          target: "t",
+          property: "scale",
+          keys: [
+            { frame: 0, value: [0, 0], ease: "linear" },
+            { frame: 12, value: [100, 100], ease: "linear" }
+          ]
+        }
+      ]
+    ),
+    "scale-in"
+  );
+  assert.equal(build.status, "ok", JSON.stringify(build.error));
+  assert.ok(frames.length > 0);
+  assert.ok(
+    frames.every((frame) => frame === 12),
+    JSON.stringify(frames)
+  );
+});
+
+test("a text that scales in and out lands where the same text without the exit lands", async () => {
+  const element: SceneSpec["elements"][number] = {
+    id: "t",
+    type: "text",
+    text: "HELLO WORLD",
+    size: 100,
+    layout: { align: { h: "left", v: "top" } }
+  };
+  const pop = (exit: boolean): SceneSpec["animations"] => [
+    {
+      target: "t",
+      property: "scale",
+      keys: exit
+        ? [
+            { frame: 0, value: [0, 0], ease: "linear" },
+            { frame: 12, value: [100, 100], ease: "linear" },
+            { frame: 75, value: [100, 100], ease: "linear" },
+            { frame: 85, value: [0, 0], ease: "linear" }
+          ]
+        : [
+            { frame: 0, value: [0, 0], ease: "linear" },
+            { frame: 12, value: [100, 100], ease: "linear" }
+          ]
+    }
+  ];
+  const plain = fake(),
+    exiting = fake();
+  const frames = recordFitFrames(exiting);
+  const a = await buildScene(plain, scene([element], pop(false)), "fit-plain");
+  const b = await buildScene(exiting, scene([element], pop(true)), "fit-exit");
+  assert.equal(a.status, "ok", JSON.stringify(a.error));
+  assert.equal(b.status, "ok", JSON.stringify(b.error));
+  // The exit is measured at its last visible frame (75), not at the zero-size
+  // end of the exit (85), where the old rule placed the text on the safe edge.
+  assert.ok(frames.length > 0);
+  assert.ok(
+    frames.every((frame) => frame === 75),
+    JSON.stringify(frames)
+  );
+  assert.deepEqual(textPosition(exiting), textPosition(plain));
+  assert.equal(textLayer(exiting).text!.size, textLayer(plain).text!.size);
+  assert.deepEqual(b.fitted, a.fitted);
+});
+
+test("a too wide text with a scale exit is shrunk like the one without", async () => {
+  const wide = (exit: boolean): SceneSpec =>
+    scene(
+      [
+        {
+          id: "t",
+          type: "text",
+          text: "A VERY LONG HEADLINE THAT NEVER FITS",
+          size: 200,
+          maxWidth: 1000,
+          layout: { align: { h: "left", v: "top" } }
+        }
+      ],
+      exit
+        ? [
+            {
+              target: "t",
+              property: "scale",
+              keys: [
+                { frame: 0, value: [100, 100], ease: "linear" },
+                { frame: 40, value: [100, 100], ease: "linear" },
+                { frame: 85, value: [0, 0], ease: "linear" }
+              ]
+            }
+          ]
+        : []
+    );
+  const plain = fake(),
+    exiting = fake();
+  const a = await buildScene(plain, wide(false), "wide-plain");
+  const b = await buildScene(exiting, wide(true), "wide-exit");
+  assert.equal(a.status, "ok", JSON.stringify(a.error));
+  assert.equal(b.status, "ok", JSON.stringify(b.error));
+  assert.ok(a.fitted[0]!.size! < 200, "the plain text is shrunk");
+  // Width 0 at the end of the exit used to look like it fits: no shrink at all.
+  assert.equal(textLayer(exiting).text!.size, textLayer(plain).text!.size);
+  assert.deepEqual(b.fitted, a.fitted);
+});
+
+test("an exit by an ancestor group's scale is measured at the last visible frame", async () => {
+  const ae = fake();
+  const frames = recordFitFrames(ae);
+  const build = await buildScene(
+    ae,
+    scene(
+      [
+        { id: "g", type: "group", layout: { position: [960, 540] } },
+        {
+          id: "t",
+          type: "text",
+          text: "HI",
+          size: 100,
+          parent: "g",
+          layout: { position: [960, 600] }
+        }
+      ],
+      [
+        {
+          target: "g",
+          property: "scale",
+          keys: [
+            { frame: 0, value: [100, 100], ease: "linear" },
+            { frame: 20, value: [100, 100], ease: "linear" },
+            { frame: 30, value: [0, 0], ease: "linear" }
+          ]
+        }
+      ]
+    ),
+    "group-exit"
+  );
+  assert.equal(build.status, "ok", JSON.stringify(build.error));
+  // FakeAe's checkLayers measures a layer's own transform only (deliberately
+  // independent geometry), so the frame asked for is what proves the rule here.
+  assert.ok(frames.length > 0);
+  assert.ok(
+    frames.every((frame) => frame === 20),
+    JSON.stringify(frames)
+  );
+});
+
+test("a text that fades in and out is measured at its last visible frame", async () => {
+  const ae = fake();
+  const frames = recordFitFrames(ae);
+  const build = await buildScene(
+    ae,
+    scene(
+      [{ id: "t", type: "text", text: "HI", size: 100, layout: { position: [960, 540] } }],
+      [
+        {
+          target: "t",
+          property: "opacity",
+          keys: [
+            { frame: 0, value: 0, ease: "linear" },
+            { frame: 10, value: 100, ease: "linear" },
+            { frame: 20, value: 100, ease: "linear" },
+            { frame: 30, value: 0, ease: "linear" }
+          ]
+        }
+      ]
+    ),
+    "fade-in-out"
+  );
+  assert.equal(build.status, "ok", JSON.stringify(build.error));
+  assert.ok(frames.length > 0);
+  assert.ok(
+    frames.every((frame) => frame === 20),
+    JSON.stringify(frames)
+  );
+});
+
+test("a text at zero scale throughout is not moved and warns it could not be measured", async () => {
+  const ae = fake();
+  const spec = scene(
+    [{ id: "t", type: "text", text: "HI", size: 100, layout: { align: { h: "left", v: "top" } } }],
+    [
+      {
+        target: "t",
+        property: "scale",
+        keys: [
+          { frame: 0, value: [0, 0], ease: "linear" },
+          { frame: 30, value: [0, 0], ease: "linear" }
+        ]
+      }
+    ]
+  );
+  const build = await buildScene(ae, spec, "zero-scale");
+  assert.equal(build.status, "ok", JSON.stringify(build.error));
+  assert.deepEqual(build.fitted, [], "nothing is moved or resized");
+  assert.ok(
+    build.warnings.some((warning) => /^Text t could not be measured/.test(warning)),
+    build.warnings.join("\n")
+  );
+  // The layer keeps the position it was created with.
+  const created = compileScene(spec, ["ArialMT", "Arial-BoldMT"]).operations.find(
+    (op) => op.op === "createText"
+  ) as { position: number[] };
+  assert.deepEqual(textPosition(ae), created.position);
 });

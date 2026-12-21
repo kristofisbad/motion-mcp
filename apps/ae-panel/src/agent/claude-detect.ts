@@ -91,7 +91,7 @@ function readOverride(settingsPath: string, fs: DetectFs): { present: boolean; v
   const raw = fs.readFile(settingsPath);
   if (raw === null) return { present: false, value: undefined };
   try {
-    const parsed = JSON.parse(raw) as unknown;
+    const parsed = JSON.parse(raw.replace(/^\uFEFF/, "")) as unknown;
     if (typeof parsed !== "object" || parsed === null) return { present: false, value: undefined };
     const value = (parsed as { claudePath?: unknown }).claudePath;
     if (value === undefined || value === null || value === "")

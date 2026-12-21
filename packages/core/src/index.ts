@@ -17,12 +17,15 @@ export {
   SETTINGS_ENV,
   applyExpressionsArg,
   askBeforeApplying,
+  damagedSettingsMessage,
   expressionsEnabled,
   readClaudePathSetting,
+  readSettingsFile,
   setExpressionsOverride,
   settingsFile,
   writeAskSetting,
-  writeExpressionsSetting
+  writeExpressionsSetting,
+  type SettingsRead
 } from "./settings";
 export {
   EXAMPLE_SKILL_FILE,

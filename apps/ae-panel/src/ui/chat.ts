@@ -595,6 +595,19 @@ export function startChat(
   function saveAskSafe(on: boolean): void {
     runner?.saveAskBeforeApplying?.(on);
   }
+  // A settings write throws when settings.json is damaged. Re-render the page
+  // either way, so the switch shows its real (unchanged) state, and name the
+  // problem instead of failing silently.
+  function saveSwitch(panel: Item, fill: (panel: Item) => void, save: () => void): void {
+    let failure: string | null = null;
+    try {
+      save();
+    } catch (error) {
+      failure = error instanceof Error ? error.message : String(error);
+    }
+    openSubmenu(panel, fill);
+    if (failure !== null) panel.appendChild(make("p", "menu-note warn", failure));
+  }
   // WSL Claude Code runs its MCP server outside the panel and cannot ask.
   function wslSubscription(): boolean {
     if ((agent?.backend ?? "subscription") !== "subscription") return false;
@@ -953,8 +966,7 @@ export function startChat(
     askRow.addEventListener("click", (event) => {
       event.stopPropagation();
       if (wsl) return;
-      saveAskSafe(!readAskSafe());
-      openSubmenu(panel, openSettingsRoot);
+      saveSwitch(panel, openSettingsRoot, () => saveAskSafe(!readAskSafe()));
     });
     panel.appendChild(backendRow);
     panel.appendChild(modelRow);
@@ -1145,8 +1157,7 @@ export function startChat(
       node.addEventListener("click", (event) => {
         event.stopPropagation();
         if (skill.problem) return;
-        runner?.saveSkillOn(skill.file, !skill.on);
-        openSubmenu(panel, openSkillsPage);
+        saveSwitch(panel, openSkillsPage, () => runner?.saveSkillOn(skill.file, !skill.on));
       });
       panel.appendChild(node);
     }
@@ -1186,8 +1197,9 @@ export function startChat(
       node.disabled = !runner?.saveExpressions;
       node.addEventListener("click", (event) => {
         event.stopPropagation();
-        if (on !== current) runner?.saveExpressions?.(on);
-        openSubmenu(panel, openExpressionsPage);
+        saveSwitch(panel, openExpressionsPage, () => {
+          if (on !== current) runner?.saveExpressions?.(on);
+        });
       });
       panel.appendChild(node);
     }
@@ -2450,7 +2462,12 @@ export function startChat(
       cmd: "/ask",
       hint: () => (wslSubscription() ? "Not with WSL" : readAskSafe() ? "On" : "Off"),
       run: () => {
-        if (!wslSubscription()) saveAskSafe(!readAskSafe());
+        if (wslSubscription()) return;
+        try {
+          saveAskSafe(!readAskSafe());
+        } catch (error) {
+          flash(error instanceof Error ? error.message : String(error));
+        }
       }
     },
     {

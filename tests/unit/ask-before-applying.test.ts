@@ -97,7 +97,7 @@ test("askBeforeApplying reads the switch; writeAskSetting keeps the other keys",
     const file = join(dir, "settings.json");
     assert.equal(askBeforeApplying(file), false, "missing file");
     writeFileSync(file, "{not json");
-    assert.equal(askBeforeApplying(file), false, "unreadable file");
+    assert.equal(askBeforeApplying(file), true, "a damaged file asks (the safe side)");
     writeFileSync(file, JSON.stringify({ expressions: true, claudePath: "C:\\tools\\claude.exe" }));
     assert.equal(askBeforeApplying(file), false, "key absent");
     writeAskSetting(true, file);

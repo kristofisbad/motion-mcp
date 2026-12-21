@@ -167,6 +167,18 @@ test("settings.json claudePath overrides detection and rejects invalid paths", (
     }),
     customWin
   );
+  // A BOM (Notepad, PowerShell 5) does not hide the override.
+  assert.equal(
+    detectNativeClaude({
+      platform: "win32",
+      env: winEnv,
+      home: "C:\\Users\\alice",
+      fs: fakeDetectFs([defaultWin, customWin], {
+        [winSettings]: "\uFEFF" + JSON.stringify({ claudePath: customWin })
+      })
+    }),
+    customWin
+  );
 
   // Invalid overrides return null rather than falling back to the default binary.
   for (const bad of [

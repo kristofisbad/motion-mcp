@@ -3,7 +3,7 @@
 // model sees names and descriptions and reads one only when a request matches.
 import { mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
-import { settingsFile, updateSettings } from "./settings";
+import { settingsFile, readSettingsFile, updateSettings } from "./settings";
 import { userPaths } from "./user-paths";
 
 export const SKILL_LIMITS = {
@@ -70,14 +70,15 @@ export function parseSkill(source: string): { name: string; description: string;
   };
 }
 
+// A damaged settings file keeps today's result (no skill is off): skillsOff is
+// a preference over the owner's own text files, not a safety gate, the panel
+// shows every skill's state, and any toggle on a damaged file throws instead of
+// silently rewriting it.
 function readOff(settings: string): Set<string> {
-  try {
-    const parsed = JSON.parse(readFileSync(settings, "utf8")) as { skillsOff?: unknown } | null;
-    const off = parsed?.skillsOff;
-    return new Set(Array.isArray(off) ? off.filter((item) => typeof item === "string") : []);
-  } catch {
-    return new Set();
-  }
+  const read = readSettingsFile(settings);
+  if (read.kind !== "ok") return new Set();
+  const off = read.settings.skillsOff;
+  return new Set(Array.isArray(off) ? off.filter((item) => typeof item === "string") : []);
 }
 function load(paths: SkillPaths): ParsedSkill[] {
   const dir = paths.dir ?? userPaths().skillsDir;

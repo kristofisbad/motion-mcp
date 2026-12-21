@@ -11,16 +11,49 @@ export const SETTINGS_ENV = "AE_MOTION_EXPRESSIONS";
 export function settingsFile(dir?: string): string {
   return userPaths(dir).settingsFile;
 }
-/** Optional native Claude Code binary override from settings.json, or null when unset. */
-export function readClaudePathSetting(file: string = settingsFile()): string | null {
+// One reader for every settings function. A leading BOM (Notepad, PowerShell 5)
+// is stripped, and the file is classified so a damaged file is never mistaken
+// for an empty one: treating damage as "no settings" lost every other key on
+// the next write and silently turned the ask-first switch off.
+export type SettingsRead =
+  | { kind: "missing" } // No file, or an empty/whitespace-only one: no settings.
+  | { kind: "ok"; settings: Record<string, unknown> }
+  | { kind: "damaged" }; // Bad JSON, an array or a non-object, or another read error.
+export function readSettingsFile(file: string = settingsFile()): SettingsRead {
+  let text: string;
   try {
-    const parsed = JSON.parse(readFileSync(file, "utf8")) as unknown;
-    if (typeof parsed !== "object" || parsed === null) return null;
-    const value = (parsed as { claudePath?: unknown }).claudePath;
-    return typeof value === "string" && value.length > 0 ? value : null;
-  } catch {
-    return null;
+    text = readFileSync(file, "utf8");
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "ENOENT"
+      ? { kind: "missing" }
+      : { kind: "damaged" };
   }
+  const stripped = text.replace(/^\uFEFF/, "");
+  if (stripped.trim() === "") return { kind: "missing" };
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(stripped);
+  } catch {
+    return { kind: "damaged" };
+  }
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed))
+    return { kind: "damaged" };
+  return { kind: "ok", settings: parsed as Record<string, unknown> };
+}
+/** The one message a damaged settings file produces; nothing may overwrite it. */
+export function damagedSettingsMessage(file: string): string {
+  return (
+    "Settings file " +
+    file +
+    " is damaged (not a JSON object); nothing was changed. Fix or delete the file, then try again."
+  );
+}
+/** Optional native Claude Code binary override from settings.json, or null when unset or unreadable. */
+export function readClaudePathSetting(file: string = settingsFile()): string | null {
+  const read = readSettingsFile(file);
+  if (read.kind !== "ok") return null;
+  const value = read.settings.claudePath;
+  return typeof value === "string" && value.length > 0 ? value : null;
 }
 let override: boolean | undefined;
 /** Test and launcher hook: force the setting; undefined restores env/file lookup. */
@@ -40,30 +73,17 @@ export function expressionsEnabled(
   if (override !== undefined) return override;
   if (env[SETTINGS_ENV] === "1") return true;
   if (env[SETTINGS_ENV] === "0") return false;
-  try {
-    const parsed = JSON.parse(readFileSync(file, "utf8")) as unknown;
-    return (
-      typeof parsed === "object" &&
-      parsed !== null &&
-      (parsed as { expressions?: unknown }).expressions === true
-    );
-  } catch {
-    return false;
-  }
+  const read = readSettingsFile(file);
+  return read.kind === "ok" && read.settings.expressions === true;
 }
-/** Merges keys into the settings file, keeping every other key; an unreadable file starts empty. */
+/** Merges keys into the settings file, keeping every other key. A damaged file is never overwritten: it throws instead. */
 export function updateSettings(
   patch: Record<string, unknown>,
   file: string = settingsFile()
 ): void {
-  let settings: Record<string, unknown> = {};
-  try {
-    const parsed = JSON.parse(readFileSync(file, "utf8")) as unknown;
-    if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed))
-      settings = parsed as Record<string, unknown>;
-  } catch {
-    settings = {};
-  }
+  const read = readSettingsFile(file);
+  if (read.kind === "damaged") throw new Error(damagedSettingsMessage(file));
+  const settings = read.kind === "ok" ? read.settings : {};
   mkdirSync(dirname(file), { recursive: true });
   const tmp = file + ".tmp";
   writeFileSync(tmp, JSON.stringify({ ...settings, ...patch }, null, 2) + "\n", { mode: 0o600 });
@@ -80,19 +100,14 @@ export function writeExpressionsSetting(on: boolean, file: string = settingsFile
 /**
  * "Ask before applying" (Stage 1, owner-approved option 2B): the panel's own
  * chat waits for the owner before applying a plan or scene. Read at each plan,
- * so flipping the switch counts at once; false when the file is unreadable.
+ * so flipping the switch counts at once. False when the file is missing or the
+ * key is absent; a damaged file asks (true), the safe side, so damage can never
+ * silently turn the switch off.
  */
 export function askBeforeApplying(file: string = settingsFile()): boolean {
-  try {
-    const parsed = JSON.parse(readFileSync(file, "utf8")) as unknown;
-    return (
-      typeof parsed === "object" &&
-      parsed !== null &&
-      (parsed as { askBeforeApplying?: unknown }).askBeforeApplying === true
-    );
-  } catch {
-    return false;
-  }
+  const read = readSettingsFile(file);
+  if (read.kind === "damaged") return true;
+  return read.kind === "ok" && read.settings.askBeforeApplying === true;
 }
 /** Writes {"askBeforeApplying": on}, keeping every other settings key. */
 export function writeAskSetting(on: boolean, file: string = settingsFile()): void {

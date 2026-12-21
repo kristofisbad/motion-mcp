@@ -67,18 +67,78 @@ export async function installedFonts(host: PlanHost): Promise<string[]> {
 function plan(target: EditPlan["target"], intent: string, operations: PlanOperation[]): EditPlan {
   return { schemaVersion: 1, target, intent: intent.slice(0, 200), assumptions: [], operations };
 }
-// Frame where a text has settled: the last key of it or its ancestors (a
-// group's fade or move), else frame 0.
+// The value of one animation at a frame: linear between keys (a hold key holds
+// until the next key), the end value before the first and after the last key.
+type SceneKey = { frame: number; value: unknown; ease?: unknown };
+function keyValueAt(keys: readonly SceneKey[], frame: number): unknown {
+  const sorted = [...keys].sort((a, b) => a.frame - b.frame);
+  const first = sorted[0]!,
+    last = sorted[sorted.length - 1]!;
+  if (frame <= first.frame) return first.value;
+  if (frame >= last.frame) return last.value;
+  const next = sorted.findIndex((key) => key.frame > frame);
+  const a = sorted[next - 1]!,
+    b = sorted[next]!;
+  if (a.ease === "hold") return a.value;
+  const t = (frame - a.frame) / (b.frame - a.frame);
+  const mix = (x: number, y: number): number => x + (y - x) * t;
+  return Array.isArray(a.value)
+    ? (a.value as number[]).map((value, index) => mix(value, (b.value as number[])[index]!))
+    : mix(a.value as number, b.value as number);
+}
+// Whether the text is actually visible at a frame: its own scale times every
+// ancestor's scale is at least 1% on both axes (absolute values) and its
+// opacity is above 0. Scale stays on each element and multiplies through the
+// parent chain. A group, null or rig fade is compiled onto its visible
+// descendants (scene.ts sceneTracks), so only the text's own opacity keys and
+// fades on those ancestors count; a shape's or solid's opacity never reaches a
+// child in AE. A rig's static scale is baked into its geometry, not inherited.
+function textVisibleAt(spec: SceneSpec, chain: string[], frame: number): boolean {
+  const elements = new Map(spec.elements.map((element) => [element.id, element]));
+  let scaleX = 1,
+    scaleY = 1;
+  for (const id of chain) {
+    const animation = spec.animations.find(
+      (entry) => entry.target === id && entry.property === "scale"
+    );
+    const value = animation ? keyValueAt(animation.keys, frame) : [100, 100];
+    const pair = (Array.isArray(value) ? value : [value, value]) as unknown[];
+    scaleX *= Number(pair[0] ?? 100) / 100;
+    scaleY *= Number(pair[1] ?? pair[0] ?? 100) / 100;
+  }
+  if (Math.abs(scaleX) < 0.01 || Math.abs(scaleY) < 0.01) return false;
+  for (const animation of spec.animations) {
+    if (animation.property !== "opacity") continue;
+    const target = elements.get(animation.target);
+    const reaches =
+      animation.target === chain[0] ||
+      (target !== undefined &&
+        chain.includes(animation.target) &&
+        (target.type === "null" || target.type === "group" || target.type === "rig"));
+    if (reaches && !(Number(keyValueAt(animation.keys, frame)) > 0)) return false;
+  }
+  return true;
+}
+// Frame where a text has settled: the last key frame (frame 0 also counts) at
+// which the text is actually visible, so a pop that exits again is measured at
+// full size instead of at the zero-size end of the exit. When no candidate is
+// visible the old rule (the last key frame) applies, so a scene without exits
+// picks exactly the same frame as before.
 function settledFrame(spec: SceneSpec, id: string): number {
-  const chain = new Set<string>();
-  for (let at: string | undefined = id; at !== undefined && !chain.has(at);) {
-    chain.add(at);
+  const chain: string[] = [];
+  for (let at: string | undefined = id; at !== undefined && !chain.includes(at);) {
+    chain.push(at);
     at = spec.elements.find((element) => element.id === at)?.parent;
   }
+  const last = spec.comp.durationFrames - 1;
+  const clamp = (frame: number): number => Math.min(Math.max(frame, 0), last);
   const frames = spec.animations
-    .filter((animation) => chain.has(animation.target))
+    .filter((animation) => chain.includes(animation.target))
     .flatMap((animation) => animation.keys.map((key) => key.frame));
-  return frames.length ? Math.min(Math.max(...frames), spec.comp.durationFrames - 1) : 0;
+  const today = frames.length ? clamp(Math.max(...frames)) : 0;
+  const candidates = [...new Set([0, ...frames.map(clamp)])].sort((a, b) => a - b);
+  const visible = candidates.filter((frame) => textVisibleAt(spec, chain, frame));
+  return visible.length ? visible[visible.length - 1]! : today;
 }
 // Measured box -> size and (static) position corrections. `bounds` is the
 // comp-space box at the settled frame; parented text also needs `rect`, its
@@ -284,6 +344,19 @@ export async function buildScene(
         .layers[0];
       const bounds = layer?.frames?.[0]?.bounds;
       if (!bounds) continue;
+      const [left, top, right, bottom] = bounds as [number, number, number, number];
+      if (right - left < 0.5 || bottom - top < 0.5) {
+        // A zero-size box (the end of a scale exit) would misplace the text and
+        // never shrink it: leave it alone and say so.
+        result.warnings.push(
+          "Text " +
+            text.id +
+            " could not be measured (its box is under 0.5 px at frame " +
+            frame +
+            "); left unchanged."
+        );
+        continue;
+      }
       const created = compiled.operations.find(
         (op) => op.op === "createText" && op.ref === text.id
       ) as { position: Pair } | undefined;

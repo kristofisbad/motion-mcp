@@ -319,7 +319,7 @@ test("settings: override, AE_MOTION_EXPRESSIONS and the settings file decide in 
   }
 });
 
-test("writeExpressionsSetting keeps other settings, replaces unreadable files and reports the effect", () => {
+test("writeExpressionsSetting keeps other settings, refuses a damaged file and reports the effect", () => {
   const dir = mkdtempSync(join(tmpdir(), "ae-settings-"));
   try {
     setExpressionsOverride(undefined);
@@ -331,9 +331,11 @@ test("writeExpressionsSetting keeps other settings, replaces unreadable files an
       claudePath: "C:/claude.exe",
       expressions: false
     });
+    // A damaged file is never overwritten: the write throws and the bytes stay.
     writeFileSync(file, "not json");
-    assert.equal(writeExpressionsSetting(true, file), true);
-    assert.deepEqual(JSON.parse(readFileSync(file, "utf8")), { expressions: true });
+    const before = readFileSync(file);
+    assert.throws(() => writeExpressionsSetting(true, file), /nothing was changed/);
+    assert.deepEqual(readFileSync(file), before);
   } finally {
     setExpressionsOverride(false);
     rmSync(dir, { recursive: true, force: true });

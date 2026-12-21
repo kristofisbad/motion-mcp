@@ -2657,6 +2657,39 @@ test("the Ask before applying row switches in place, the menu stays open, and /a
   assert.equal(state.ask.on, true);
 });
 
+test("a damaged settings file shows the write error and the switch keeps its real state", async () => {
+  const { module, state } = fakeRunner(false);
+  const message =
+    "Settings file C:/data/settings.json is damaged (not a JSON object); nothing was changed. Fix or delete the file, then try again.";
+  module.saveAskBeforeApplying = () => {
+    throw new Error(message);
+  };
+  const { elements } = setup();
+  const { startChat } = await import("../../apps/ae-panel/src/ui/chat");
+  startChat(() => module, "C:/ext", { host: fakeHost().host });
+  elements["settings-button"]!.click();
+  const popup = elements.popup!;
+  const row = popup.children[6]!;
+  assert.equal(row.className, "item ask");
+  assert.equal(row.getAttribute("aria-checked"), "false");
+  row.click();
+  // The save threw: the menu re-rendered with the real state and the message.
+  assert.deepEqual(state.ask.saved, [], "nothing was saved");
+  assert.equal(popup.hidden, false);
+  assert.equal(popup.children[6]!.getAttribute("aria-checked"), "false", "the switch did not flip");
+  const note = popup.children[7]!;
+  assert.equal(note.className, "menu-note warn");
+  assert.equal(note.textContent, message);
+  // /ask shows the same message as a flash note instead of failing silently.
+  const input = elements.prompt!;
+  input.value = "/ask";
+  input.listeners.get("input")?.({});
+  assert.equal(popup.children.length, 1);
+  popup.children[0]!.click();
+  assert.equal(elements["chat-note"]!.hidden, false);
+  assert.equal(elements["chat-note"]!.textContent, message);
+});
+
 test("with WSL Claude Code the Ask row is disabled and says Not with WSL", async () => {
   // The default fake agent.json carries the WSL fields: the subscription
   // backend runs outside the panel and cannot ask.
