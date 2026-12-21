@@ -25,6 +25,7 @@ import {
   type NativePrepFs,
   type Spawn
 } from "../../apps/ae-panel/src/agent/runner";
+import { currentApprovalTurn, openApprovalTurn } from "../../apps/ae-panel/src/agent/approval";
 import { listCoveredOwnerActions } from "@motion-mcp/contracts";
 import {
   MAX_INSTRUCTIONS_CHARS,
@@ -1184,4 +1185,122 @@ test("native Claude Code spawns with MCP_TOOL_TIMEOUT so waiting for Apply canno
   assert.equal(calls[0]!.command, "C:\\Users\\alice\\.local\\bin\\claude.exe");
   assert.equal(calls[0]!.options.env?.MCP_TOOL_TIMEOUT, String(NATIVE_MCP_TOOL_TIMEOUT_MS));
   assert.equal(calls[0]!.options.env?.MCP_TOOL_TIMEOUT, "7200000");
+});
+
+// --- The approval turn (approval.ts): open while a message runs, closed when it ends ---
+
+// Force a clean slate: open and at once close a turn, which settles anything
+// an earlier test left queued and clears the current turn.
+const resetTurns = () => openApprovalTurn()();
+
+test("the approval turn is open while a message runs and closed when it ends (WSL backend)", async () => {
+  resetTurns();
+  assert.equal(currentApprovalTurn(), null);
+  const { agent, children } = harness();
+  agent.send("first");
+  assert.ok(currentApprovalTurn() !== null, "open while the message runs");
+  children[0]!.emitLines([{ type: "result", subtype: "success", is_error: false }]);
+  await tick();
+  assert.equal(currentApprovalTurn(), null, "closed after the result event");
+  // The idle process takes the next message; cancel closes the turn at once.
+  agent.send("second");
+  assert.ok(currentApprovalTurn() !== null);
+  agent.cancel();
+  assert.equal(currentApprovalTurn(), null, "closed at once on cancel");
+  await tick();
+  // The client process exiting (crash) closes the turn.
+  agent.send("third");
+  assert.ok(currentApprovalTurn() !== null);
+  children[1]!.emit("close", 1);
+  await tick();
+  assert.equal(currentApprovalTurn(), null, "closed on client process exit");
+  // A spawn error closes it too.
+  agent.send("fourth");
+  assert.ok(currentApprovalTurn() !== null);
+  children[2]!.emit("error", new Error("boom"));
+  await tick();
+  assert.equal(currentApprovalTurn(), null, "closed on client process error");
+  // dispose() closes it.
+  agent.send("fifth");
+  assert.ok(currentApprovalTurn() !== null);
+  agent.dispose();
+  assert.equal(currentApprovalTurn(), null, "closed on dispose");
+});
+
+test("the approval turn follows the native backend's message lifecycle", async () => {
+  resetTurns();
+  const children: FakeChild[] = [];
+  const spawn = (() => {
+    const child = new FakeChild();
+    children.push(child);
+    return child;
+  }) as unknown as Spawn;
+  const fakeFs: NativePrepFs = {
+    mkdirSync() {},
+    writeFileSync() {},
+    chmodSync() {},
+    renameSync() {}
+  };
+  const agent = createAgent(
+    {
+      schemaVersion: 1,
+      extensionPath: "C:/ext",
+      nativeClaude: "C:\\Users\\alice\\.local\\bin\\claude.exe",
+      model: null
+    },
+    () => undefined,
+    spawn,
+    undefined,
+    {
+      isMcpHttpReady: () => true,
+      readToken: () => "f".repeat(64),
+      userDataDir: "C:\\Users\\alice\\AppData\\Roaming\\ae-motion-agent",
+      fs: fakeFs
+    }
+  );
+  agent.send("animate the title");
+  assert.ok(currentApprovalTurn() !== null, "open while the message runs");
+  children[0]!.emitLines([{ type: "result", subtype: "success", is_error: false }]);
+  await tick();
+  assert.equal(currentApprovalTurn(), null, "closed after the result event");
+  agent.send("again");
+  assert.ok(currentApprovalTurn() !== null);
+  agent.cancel();
+  assert.equal(currentApprovalTurn(), null, "closed at once on cancel");
+  await tick();
+  agent.send("third");
+  assert.ok(currentApprovalTurn() !== null);
+  agent.dispose();
+  assert.equal(currentApprovalTurn(), null, "closed on dispose");
+});
+
+test("the approval turn follows the API backend's message lifecycle", async () => {
+  resetTurns();
+  const apiChildren: FakeChild[] = [];
+  const apiSpawn: ApiSpawn = () => {
+    const child = new FakeChild();
+    apiChildren.push(child);
+    return child as never;
+  };
+  const agent = createAgent(
+    { schemaVersion: 1, extensionPath: "C:/ext", model: null },
+    () => undefined,
+    (() => new FakeChild()) as unknown as Spawn,
+    apiSpawn
+  );
+  assert.equal(agent.backend, "api");
+  agent.send("go");
+  assert.ok(currentApprovalTurn() !== null, "open while the message runs");
+  apiChildren[0]!.emitLines([{ type: "result", subtype: "success", is_error: false }]);
+  await tick();
+  assert.equal(currentApprovalTurn(), null, "closed after the result event");
+  agent.send("next");
+  assert.ok(currentApprovalTurn() !== null);
+  agent.cancel();
+  assert.equal(currentApprovalTurn(), null, "closed at once on cancel");
+  await tick();
+  agent.send("third");
+  assert.ok(currentApprovalTurn() !== null);
+  agent.dispose();
+  assert.equal(currentApprovalTurn(), null, "closed on dispose");
 });

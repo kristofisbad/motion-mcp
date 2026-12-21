@@ -2,26 +2,31 @@ import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import type { EditPlan, SceneSpec } from "@motion-mcp/contracts";
 import {
   askBeforeApplying,
+  setAskBeforeApplyingOverride,
   setExpressionsOverride,
   writeAskSetting,
-  type AuditEntry
+  type AuditEntry,
+  type PlanHost
 } from "@motion-mcp/core";
 import {
   answerApproval,
+  currentApprovalTurn,
   onApproval,
+  openApprovalTurn,
+  panelApproval,
   requestApproval,
   PANEL_CHAT_HEADER,
   PANEL_CHAT_HEADER_VALUE,
   type PendingApproval
 } from "../../apps/ae-panel/src/agent/approval";
-import { startMcpHttp } from "../../apps/ae-panel/src/bridge/mcp-http";
+import { startMcpHttp, type McpHttpHandle } from "../../apps/ae-panel/src/bridge/mcp-http";
 import { callToolOptions, APPROVAL_CALL_TIMEOUT_MS } from "../../apps/ae-panel/src/agent/api-host";
 import {
   createAeMcpServer,
@@ -71,12 +76,11 @@ async function waitFor(condition: () => boolean): Promise<void> {
     await new Promise((resolve) => setImmediate(resolve));
   assert.ok(condition(), "condition did not arrive");
 }
-// A provider whose ask() waits until the test releases it, one promise per ask.
+// A provider whose ask waits until the test releases it, one promise per ask.
 function manualAsk(asks: ApprovalRequest[]) {
   const releases: ((apply: boolean) => void)[] = [];
   const provider: ApproveProvider = {
-    enabled: () => true,
-    ask: (request) => {
+    begin: () => (request) => {
       asks.push(request);
       return new Promise<boolean>((resolve) => releases.push(resolve));
     }
@@ -184,20 +188,19 @@ test("server: asking off means no dry run and identical host calls", async () =>
   assert.equal(applied.isError, false);
 
   const ae = new FakeAe();
-  const asks: ApprovalRequest[] = [];
+  let began = 0;
   const off = await connect(ae, {
     approve: {
-      enabled: () => false,
-      ask: async (request) => {
-        asks.push(request);
-        return true;
+      begin: () => {
+        began++;
+        return null;
       }
     }
   });
   const inspection2 = await off.call("ae_inspect_comp");
   const applied2 = await off.call("ae_apply_plan", { plan: plan(inspection2.data, [title]) });
   assert.equal(applied2.isError, false);
-  assert.deepEqual(asks, [], "never asked while off");
+  assert.equal(began, 1, "begin() is read at each plan, and null means not asking");
   assert.deepEqual(
     ae.requests.map((r) => r.method),
     baseline.requests.map((r) => r.method),
@@ -269,8 +272,7 @@ test("server: an invalid plan is refused by the dry run and never asked", async 
   let asked = 0;
   const { call } = await connect(ae, {
     approve: {
-      enabled: () => true,
-      ask: async () => {
+      begin: () => async () => {
         asked++;
         return true;
       }
@@ -295,8 +297,7 @@ test("server: an explicit dryRun is never asked about", async () => {
   let asked = 0;
   const { call } = await connect(ae, {
     approve: {
-      enabled: () => true,
-      ask: async () => {
+      begin: () => async () => {
         asked++;
         return true;
       }
@@ -335,8 +336,7 @@ test("server: closing the client mid-wait aborts the ask and applies nothing", a
   try {
     const { client, call } = await connect(ae, {
       approve: {
-        enabled: () => true,
-        ask: (request, signal) => requestApproval(request, signal)
+        begin: () => (request, signal) => requestApproval(request, signal)
       }
     });
     const inspection = await call("ae_inspect_comp");
@@ -422,8 +422,7 @@ test("mcp-http: only sessions carrying the panel chat header are asked", async (
     token,
     host: ae,
     approve: {
-      enabled: () => true,
-      ask: async (request) => {
+      begin: () => async (request) => {
         asks.push(request);
         return false;
       }
@@ -476,4 +475,331 @@ test("api-host: the applying tools get a 2 h call timeout, the others the defaul
   assert.deepEqual(callToolOptions("ae_build_scene"), { timeout: APPROVAL_CALL_TIMEOUT_MS });
   assert.equal(callToolOptions("ae_status"), undefined);
   assert.equal(callToolOptions("ae_render_frame"), undefined);
+});
+
+// --- Chat turns: Stop, New chat or a dead client must not leave a bar ---
+
+const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+async function waitForMs(condition: () => boolean, timeoutMs = 5000): Promise<void> {
+  const start = Date.now();
+  while (!condition()) {
+    if (Date.now() - start > timeoutMs) throw new Error("condition did not arrive in time");
+    await wait(5);
+  }
+}
+/** A host whose every request takes ms, like a real After Effects. */
+function slowHost(ae: FakeAe, ms: number): PlanHost {
+  return {
+    request: async (request, hostSessionId) => {
+      await wait(ms);
+      return ae.request(request, hostSessionId);
+    }
+  };
+}
+/** The loopback endpoint with the panel's own provider. */
+async function startPanelServer(host: PlanHost, t: TestContext, withApprove = true) {
+  const token = "c".repeat(64); // Test-only fake value, never a real pairing token.
+  const handle = await startMcpHttp({
+    port: 0,
+    token,
+    host,
+    ...(withApprove ? { approve: panelApproval } : {})
+  });
+  t.after(async () => {
+    await handle.close();
+  });
+  return { handle, token };
+}
+/** An SDK client carrying the panel chat header, against a running endpoint. */
+async function connectPanelClient(handle: McpHttpHandle, token: string, t: TestContext) {
+  const transport = new StreamableHTTPClientTransport(
+    new URL("http://127.0.0.1:" + handle.port + "/mcp"),
+    {
+      requestInit: {
+        headers: {
+          authorization: "Bearer " + token,
+          [PANEL_CHAT_HEADER]: PANEL_CHAT_HEADER_VALUE
+        }
+      }
+    }
+  );
+  const client = new Client({ name: "test", version: "0.0.0" });
+  await client.connect(transport);
+  t.after(() => client.close());
+  const call = async (name: string, args: Record<string, unknown> = {}) => {
+    const result = (await client.callTool({ name, arguments: args })) as {
+      content: { type: string; text: string }[];
+      isError?: boolean;
+    };
+    return { isError: result.isError === true, data: JSON.parse(result.content[0]!.text) };
+  };
+  return { client, transport, call };
+}
+async function startPanelHttp(host: PlanHost, t: TestContext, withApprove = true) {
+  const { handle, token } = await startPanelServer(host, t, withApprove);
+  const connected = await connectPanelClient(handle, token, t);
+  return { handle, ...connected };
+}
+
+test("panelApproval: the switch off means begin() returns null", () => {
+  setAskBeforeApplyingOverride(false);
+  try {
+    assert.equal(panelApproval.begin(), null);
+  } finally {
+    setAskBeforeApplyingOverride(undefined);
+  }
+});
+
+test("panelApproval: no open turn declines at once, without ever showing a bar", async () => {
+  setAskBeforeApplyingOverride(true);
+  const seen: (PendingApproval | null)[] = [];
+  const off = onApproval((pending) => seen.push(pending));
+  try {
+    const ask = panelApproval.begin();
+    assert.ok(ask !== null, "the switch is on, so begin() returns an ask function");
+    assert.equal(
+      await ask(
+        { tool: "ae_apply_plan", intent: "No chat", changes: 1 },
+        new AbortController().signal
+      ),
+      false,
+      "a tool call from a chat that is not running declines"
+    );
+    assert.ok(
+      seen.every((pending) => pending === null),
+      "no bar is ever shown"
+    );
+  } finally {
+    off();
+    setAskBeforeApplyingOverride(undefined);
+  }
+});
+
+test("panelApproval: an ask whose turn has closed resolves false without a bar", async () => {
+  setAskBeforeApplyingOverride(true);
+  const seen: (PendingApproval | null)[] = [];
+  const off = onApproval((pending) => seen.push(pending));
+  const closeTurn = openApprovalTurn();
+  try {
+    // begin() runs where the tool call starts, while the turn is open.
+    const ask = panelApproval.begin();
+    assert.ok(ask !== null);
+    closeTurn(); // Stop, New chat or the client's exit closes the turn mid-call.
+    assert.equal(currentApprovalTurn(), null);
+    assert.equal(
+      await ask(
+        { tool: "ae_apply_plan", intent: "Stopped plan", changes: 2 },
+        new AbortController().signal
+      ),
+      false
+    );
+    assert.ok(
+      seen.every((pending) => pending === null),
+      "no bar is ever shown"
+    );
+  } finally {
+    off();
+    closeTurn();
+    setAskBeforeApplyingOverride(undefined);
+  }
+});
+
+test("turns: a new turn settles the old one's queue; an old close never touches a newer turn", async () => {
+  const seen: (PendingApproval | null)[] = [];
+  const off = onApproval((pending) => seen.push(pending));
+  try {
+    const closeFirst = openApprovalTurn();
+    const firstTurn = currentApprovalTurn();
+    const first = requestApproval(
+      { tool: "ae_apply_plan", intent: "One", changes: 1 },
+      new AbortController().signal,
+      firstTurn
+    );
+    assert.notEqual(seen.at(-1), null, "the first turn's bar is up");
+    // New chat: a new turn opens and settles the old turn's request as false.
+    const closeSecond = openApprovalTurn();
+    assert.equal(await first, false);
+    assert.equal(seen.at(-1), null, "the old bar is cleared");
+    const secondTurn = currentApprovalTurn();
+    assert.ok(secondTurn !== null && secondTurn !== firstTurn);
+    // Closing the OLD turn now must not touch the new one.
+    closeFirst();
+    assert.equal(currentApprovalTurn(), secondTurn);
+    const second = requestApproval(
+      { tool: "ae_apply_plan", intent: "Two", changes: 1 },
+      new AbortController().signal,
+      secondTurn
+    );
+    assert.notEqual(seen.at(-1), null);
+    closeFirst(); // idempotent, and still harmless
+    assert.equal(currentApprovalTurn(), secondTurn);
+    assert.notEqual(seen.at(-1), null, "the new turn's bar survives the old close");
+    // Closing the current turn settles its own requests as false.
+    closeSecond();
+    assert.equal(await second, false);
+    assert.equal(currentApprovalTurn(), null);
+    assert.equal(seen.at(-1), null);
+    closeSecond(); // idempotent
+  } finally {
+    off();
+  }
+});
+
+test("mcp-http: a client that dies mid-dry-run with its turn closed never shows a bar", async (t) => {
+  setAskBeforeApplyingOverride(true);
+  const ae = new FakeAe();
+  const seen: (PendingApproval | null)[] = [];
+  const off = onApproval((pending) => seen.push(pending));
+  t.after(() => {
+    off();
+    setAskBeforeApplyingOverride(undefined);
+  });
+  const { handle, token } = await startPanelServer(slowHost(ae, 150), t);
+  const { transport, call } = await connectPanelClient(handle, token, t);
+  const inspection = await call("ae_inspect_comp");
+  const closeTurn = openApprovalTurn(); // the runner opens the turn on send
+  t.after(() => closeTurn());
+  // The model's plan call; the client process dies mid dry run (Stop).
+  const pending = call("ae_apply_plan", {
+    plan: plan(inspection.data, [title])
+  }).catch(() => null);
+  await wait(60); // mid dry run: each host request takes 150 ms
+  await transport.close(); // sockets drop, like a killed claude.exe
+  closeTurn(); // the runner notices the exit and closes the turn
+  await pending;
+  // Synchronization: a gated call from a live client can only complete once
+  // the dead call's dry run has released the tool gate, and its question is
+  // asked in the same tick as that release — so it has been asked (and
+  // declined without a bar) by the time this answer arrives.
+  const liveTurn = openApprovalTurn();
+  t.after(() => liveTurn());
+  const live = await connectPanelClient(handle, token, t);
+  await live.call("ae_inspect_comp");
+  assert.ok(
+    seen.every((pending2) => pending2 === null),
+    "no listener ever sees a request"
+  );
+  assert.equal(mutations(ae), 0, "nothing is applied");
+});
+
+test("mcp-http: closing the turn while the bar waits clears it and applies nothing", async (t) => {
+  setAskBeforeApplyingOverride(true);
+  const ae = new FakeAe();
+  const seen: (PendingApproval | null)[] = [];
+  const off = onApproval((pending) => seen.push(pending));
+  t.after(() => {
+    off();
+    setAskBeforeApplyingOverride(undefined);
+  });
+  const { call } = await startPanelHttp(ae, t);
+  const inspection = await call("ae_inspect_comp");
+  const closeTurn = openApprovalTurn();
+  t.after(() => closeTurn());
+  const pending = call("ae_apply_plan", { plan: plan(inspection.data, [title]) });
+  await waitForMs(() => seen.at(-1) !== null);
+  const barId = seen.at(-1)!.id;
+  closeTurn(); // Stop, New chat or the client's exit
+  assert.equal(seen.at(-1), null, "the bar is cleared");
+  const result = await pending;
+  assert.equal(result.isError, false);
+  assert.equal(result.data.status, "declined");
+  answerApproval(barId, true); // a stale bar id answers nothing
+  assert.equal(mutations(ae), 0, "nothing is applied");
+  assert.equal(currentApprovalTurn(), null);
+});
+
+test("mcp-http: an old turn's request never blocks a new turn's request", async (t) => {
+  setAskBeforeApplyingOverride(true);
+  const ae = new FakeAe();
+  const seen: (PendingApproval | null)[] = [];
+  const off = onApproval((pending) => seen.push(pending));
+  t.after(() => {
+    off();
+    setAskBeforeApplyingOverride(undefined);
+  });
+  const { call } = await startPanelHttp(ae, t);
+  const inspection = await call("ae_inspect_comp");
+  const closeOld = openApprovalTurn();
+  const oldPending = call("ae_apply_plan", { plan: plan(inspection.data, [title]) });
+  await waitForMs(() => seen.at(-1) !== null);
+  const oldBarId = seen.at(-1)!.id;
+  // New chat: a new turn opens; the old turn's request settles as false.
+  const closeNew = openApprovalTurn();
+  t.after(() => {
+    closeOld();
+    closeNew();
+  });
+  assert.equal(seen.at(-1), null, "the old bar is cleared");
+  const oldResult = await oldPending;
+  assert.equal(oldResult.data.status, "declined");
+  // The new turn's question is the head now, not blocked by the old request.
+  const newPending = call("ae_apply_plan", { plan: plan(inspection.data, [title]) });
+  await waitForMs(() => seen.at(-1) !== null);
+  const newBar = seen.at(-1)!;
+  assert.notEqual(newBar.id, oldBarId);
+  assert.deepEqual(newBar.request, { tool: "ae_apply_plan", intent: "MCP test plan", changes: 1 });
+  // Apply in the open turn still applies exactly once.
+  answerApproval(newBar.id, true);
+  const newResult = await newPending;
+  assert.equal(newResult.isError, false);
+  assert.equal(newResult.data.status, "ok");
+  assert.equal(mutations(ae), 1, "only the new turn's plan applied, exactly once");
+  closeNew();
+  assert.equal(currentApprovalTurn(), null);
+});
+
+test("mcp-http: a tool call with no open turn is declined without a bar", async (t) => {
+  setAskBeforeApplyingOverride(true);
+  const ae = new FakeAe();
+  const seen: (PendingApproval | null)[] = [];
+  const off = onApproval((pending) => seen.push(pending));
+  t.after(() => {
+    off();
+    setAskBeforeApplyingOverride(undefined);
+  });
+  const { call } = await startPanelHttp(ae, t);
+  const inspection = await call("ae_inspect_comp");
+  // No turn is open: no chat is running, so no bar may ever appear.
+  const result = await call("ae_apply_plan", { plan: plan(inspection.data, [title]) });
+  assert.equal(result.isError, false, "declined is not an error");
+  assert.equal(result.data.status, "declined");
+  assert.ok(
+    seen.every((pending) => pending === null),
+    "no bar is ever shown"
+  );
+  assert.equal(mutations(ae), 0);
+});
+
+test("mcp-http: the switch off means no dry run and identical host calls", async (t) => {
+  setAskBeforeApplyingOverride(false);
+  t.after(() => setAskBeforeApplyingOverride(undefined));
+  const baseline = new FakeAe();
+  const base = await startPanelHttp(baseline, t, false);
+  const baseInspection = await base.call("ae_inspect_comp");
+  const baseApplied = await base.call("ae_apply_plan", {
+    plan: plan(baseInspection.data, [title])
+  });
+  assert.equal(baseApplied.isError, false);
+
+  const ae = new FakeAe();
+  const seen: (PendingApproval | null)[] = [];
+  const off = onApproval((pending) => seen.push(pending));
+  t.after(() => off());
+  const { call } = await startPanelHttp(ae, t);
+  const closeTurn = openApprovalTurn(); // a chat is running; the switch is just off
+  t.after(() => closeTurn());
+  const inspection = await call("ae_inspect_comp");
+  const applied = await call("ae_apply_plan", { plan: plan(inspection.data, [title]) });
+  assert.equal(applied.isError, false);
+  assert.equal(applied.data.status, "ok");
+  assert.ok(
+    seen.every((pending) => pending === null),
+    "never asked while off"
+  );
+  assert.deepEqual(
+    ae.requests.map((r) => r.method),
+    baseline.requests.map((r) => r.method),
+    "identical host calls, no extra dry run"
+  );
+  assert.equal(mutations(ae), 1);
 });

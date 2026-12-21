@@ -11,6 +11,7 @@ import {
   type HostResult
 } from "@motion-mcp/contracts";
 import type * as BridgeModule from "../bridge/embedded";
+import { cepExtensionPath, cepPickedImagePath } from "./cep-path";
 import { createBusyFlag } from "./host-busy";
 import { startChat, type Chat, type CompEntry, type PanelContext } from "./chat";
 
@@ -112,7 +113,7 @@ async function callPanelHost(host: CepHost, request: HostRequest): Promise<HostR
 function extensionPath(): string {
   const raw = window.__adobe_cep__?.getSystemPath("extension");
   if (raw === undefined) throw new Error("CEP host API is unavailable.");
-  return decodeURI(raw.replace(/^file:\/\/\//, ""));
+  return cepExtensionPath(raw);
 }
 function send(target: WebSocket, message: Parameters<typeof JSON.stringify>[0]): void {
   if (!disposed && target === socket && target.readyState === 1)
@@ -335,7 +336,7 @@ try {
           "jpeg"
         ]);
         const path = result && result.err === 0 ? result.data[0] : undefined;
-        return path ? path.replace(/\//g, "\\") : null;
+        return path ? cepPickedImagePath(path) : null;
       },
       async layerNames(compId, layerIds) {
         const data = (await readHost("inspectComp", { compId })) as {

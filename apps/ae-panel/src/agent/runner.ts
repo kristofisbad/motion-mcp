@@ -32,6 +32,7 @@ import {
   type ProviderId
 } from "../../../../scripts/api-providers.mjs";
 import { readPairing } from "../bridge/embedded";
+import { openApprovalTurn } from "./approval";
 import {
   inPanelSpawn,
   type CompChoiceMatch,
@@ -684,6 +685,16 @@ export function createAgent(
   let child: ChildProcessWithoutNullStreams | null = null;
   let sessionId: string | null = null;
   let busy = false;
+  // The approval turn of the running message (approval.ts): open while busy
+  // and closed wherever busy is cleared, so Stop, New chat, dispose or a dead
+  // client process settles its Apply bar as skipped instead of leaving it
+  // behind. Both backends share the one turn on globalThis.
+  let closeTurn: (() => void) | null = null;
+  const endTurn = (): void => {
+    const close = closeTurn;
+    closeTurn = null;
+    close?.();
+  };
   let pendingRestart = false;
   // Names and descriptions the running process was started with: it lists
   // tools once, so a changed set needs a restart (same session).
@@ -838,6 +849,9 @@ export function createAgent(
           );
     if (event.type === "result") {
       busy = false;
+      // The result event follows every tool result, so the last tool call has
+      // finished before the turn closes.
+      endTurn();
       const ok = event.subtype === "success" && event.is_error !== true;
       onEvent({
         type: "turn-end",
@@ -939,6 +953,7 @@ export function createAgent(
       if (child === process) child = null;
       if (busy && !retired.has(process)) {
         busy = false;
+        endTurn();
         onEvent({
           type: "turn-end",
           ok: false,
@@ -950,6 +965,7 @@ export function createAgent(
       if (child === process) child = null;
       if (busy && !retired.has(process)) {
         busy = false;
+        endTurn();
         onEvent({ type: "turn-end", ok: false, error: "The assistant stopped before finishing." });
       }
       if (!retired.has(process)) {
@@ -984,6 +1000,7 @@ export function createAgent(
       }
       child ??= start();
       busy = true;
+      closeTurn = openApprovalTurn();
       child.stdin.write(
         JSON.stringify({
           type: "user",
@@ -1021,6 +1038,9 @@ export function createAgent(
     },
     // Stops the current turn; a plan already sent to AE still completes there.
     cancel() {
+      // Close the approval turn at once, before the kill lands: a dry run
+      // still finishing for the stopped message must not put up an Apply bar.
+      endTurn();
       child?.kill();
     },
     dispose() {
@@ -1029,6 +1049,7 @@ export function createAgent(
       const current = child;
       child = null;
       busy = false;
+      endTurn();
       if (current) retired.add(current);
       current?.stdin.end();
       current?.kill();

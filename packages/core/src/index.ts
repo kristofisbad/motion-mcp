@@ -21,6 +21,7 @@ export {
   expressionsEnabled,
   readClaudePathSetting,
   readSettingsFile,
+  setAskBeforeApplyingOverride,
   setExpressionsOverride,
   settingsFile,
   writeAskSetting,

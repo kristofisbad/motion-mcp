@@ -938,11 +938,12 @@ export interface ServerOptions {
   /** The user's own skills (tests replace the per-user folder). */
   skills?: SkillPaths;
   /**
-   * "Ask before applying" (Stage 1, owner-approved option 2B): when defined and
-   * enabled(), ae_apply_plan and ae_build_scene with dryRun not true first run
-   * as a dry run under the gate, then ask without holding it, and run for real
-   * only when ask() approves. Undefined for stdio and every client but the
-   * panel's own chat, whose behaviour stays byte-identical.
+   * "Ask before applying" (Stage 1, owner-approved option 2B): when defined
+   * and begin() returns an ask function, ae_apply_plan and ae_build_scene
+   * with dryRun not true first run as a dry run under the gate, then ask
+   * without holding it, and run for real only when the ask approves. Undefined
+   * for stdio and every client but the panel's own chat, whose behaviour
+   * stays byte-identical.
    */
   approve?: ApproveProvider;
 }
@@ -954,9 +955,14 @@ export interface ApprovalRequest {
   changes: number;
 }
 export interface ApproveProvider {
-  /** Read at each plan, so flipping the panel's switch counts at once. */
-  enabled(): boolean;
-  ask(request: ApprovalRequest, signal: AbortSignal): Promise<boolean>;
+  /**
+   * Called once where a plan or scene tool call starts (the old enabled()
+   * read), before the dry run. Null means not asking, byte-identical to no
+   * provider; otherwise the returned function asks and resolves false at once,
+   * without showing anything, when the chat turn it belongs to is over (Stop,
+   * New chat, a dead client), so a stopped chat never leaves an Apply bar.
+   */
+  begin(): ((request: ApprovalRequest, signal: AbortSignal) => Promise<boolean>) | null;
 }
 // User skills (Stage 21): offered as one extra tool, only while a skill is on,
 // so a user without skills pays no tokens for it.
@@ -2417,11 +2423,12 @@ export function createAeMcpServer(host: PlanHost, options: ServerOptions = {}): 
       return refusal(busyRefusal().detail);
     };
     const approve = options.approve;
-    if (
-      approve !== undefined &&
-      wantsApproval(name, request.params.arguments) &&
-      approve.enabled()
-    ) {
+    const args = request.params.arguments;
+    // begin() runs where the tool call starts, before the dry run, so the
+    // question belongs to the chat turn that was open then.
+    const asking = approve !== undefined && wantsApproval(name, args);
+    const ask = asking ? approve.begin() : null;
+    if (ask !== null && asking) {
       // Dry run under the gate, through call() directly: it leaves no audit
       // entry, lastPlan or ShownState trace a real run would misread. A refused
       // dry run is returned as-is; an invalid plan is never asked about.
@@ -2429,7 +2436,7 @@ export function createAeMcpServer(host: PlanHost, options: ServerOptions = {}): 
       if (refused !== null) return refused;
       let dry: CallToolResult;
       try {
-        dry = await call(name, dryRunArguments(request.params.arguments), extra.signal);
+        dry = await call(name, dryRunArguments(args), extra.signal);
       } finally {
         gate.release();
       }
@@ -2438,10 +2445,7 @@ export function createAeMcpServer(host: PlanHost, options: ServerOptions = {}): 
       // as long as the owner thinks.
       let approved = false;
       try {
-        approved = await approve.ask(
-          approvalRequest(name as ApprovalRequest["tool"], request.params.arguments),
-          extra.signal
-        );
+        approved = await ask(approvalRequest(name as ApprovalRequest["tool"], args), extra.signal);
       } catch {
         approved = false;
       }

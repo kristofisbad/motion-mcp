@@ -60,6 +60,11 @@ let override: boolean | undefined;
 export function setExpressionsOverride(value: boolean | undefined): void {
   override = value;
 }
+let askOverride: boolean | undefined;
+/** Test hook: force "Ask before applying"; undefined restores settings-file lookup. */
+export function setAskBeforeApplyingOverride(value: boolean | undefined): void {
+  askOverride = value;
+}
 /** Launcher CLI hook (D15): --expressions=off forces false; --expressions forces true. */
 export function applyExpressionsArg(args: readonly string[]): void {
   if (args.includes("--expressions=off")) setExpressionsOverride(false);
@@ -105,6 +110,7 @@ export function writeExpressionsSetting(on: boolean, file: string = settingsFile
  * silently turn the switch off.
  */
 export function askBeforeApplying(file: string = settingsFile()): boolean {
+  if (askOverride !== undefined) return askOverride;
   const read = readSettingsFile(file);
   if (read.kind === "damaged") return true;
   return read.kind === "ok" && read.settings.askBeforeApplying === true;
