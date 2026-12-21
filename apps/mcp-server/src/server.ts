@@ -57,8 +57,11 @@ import {
   AE_NOT_CONNECTED_HINT,
   MISMATCH_HINT,
   MotionAgentError,
+  isDialogError,
   scanAeDialogs,
+  withDialogWatch,
   type AeDialog,
+  type DialogWatchOptions,
   enabledSkills,
   expressionsEnabled,
   readSkill,
@@ -868,6 +871,8 @@ export interface ServerOptions {
   toolGate?: ToolGate;
   /** Lists modal dialogs AE is showing (tests replace it). */
   scanDialogs?: () => Promise<AeDialog[]>;
+  /** Dialog watch delays in ms (tests shrink them); defaults 2500/5000. */
+  dialogWatch?: DialogWatchOptions;
   /** The user's own skills (tests replace the per-user folder). */
   skills?: SkillPaths;
 }
@@ -895,6 +900,8 @@ async function explainDialog(
   scan: () => Promise<AeDialog[]>
 ): Promise<AgentError> {
   if (error.code !== "TIMEOUT" && error.code !== "AE_BUSY") return error;
+  // The dialog watch already named the dialog; never scan again or rewrite it.
+  if (isDialogError(error)) return error;
   const dialogs = await scan();
   if (dialogs.length === 0) return error;
   const said = dialogs.map((dialog) => JSON.stringify(dialog.text)).join("; ");
@@ -930,7 +937,18 @@ const RECOVERY: Partial<Record<AgentError["code"], string[]>> = {
     "Call ae_status again, then inspect before any new plan."
   ]
 };
+// A modal dialog blocks every host call; the error names the dialog's text.
+const DIALOG_RECOVERY = [
+  "Close the dialog in After Effects (the error above names its text).",
+  "Call ae_status again, then inspect before any new plan."
+];
 export function createAeMcpServer(host: PlanHost, options: ServerOptions = {}): Server {
+  // Fail fast when AE shows a modal dialog: read-only host calls are cut short
+  // with the dialog's text instead of waiting out the request timeout, so a
+  // plan stops at its first read before anything is sent. Mutating calls are
+  // never cut short (see withDialogWatch). Both the stdio server and the
+  // panel's HTTP server come through here.
+  host = withDialogWatch(host, options.scanDialogs ?? scanAeDialogs, options.dialogWatch);
   const skillNames = enabledSkills(options.skills).map((skill) => skill.name);
   const server = new Server(
     { name: "motion-mcp", version: VERSION },
@@ -1008,6 +1026,15 @@ export function createAeMcpServer(host: PlanHost, options: ServerOptions = {}): 
     try {
       state = await read("status", {});
     } catch (error) {
+      // A modal dialog: AE is connected, but no host call runs until it closes.
+      if (error instanceof MotionAgentError && isDialogError(error.detail))
+        return text({
+          connected: true,
+          serverBuild: BUILD_ID,
+          panelBuild: options.panelBuild?.() ?? null,
+          error: error.detail,
+          recovery: DIALOG_RECOVERY
+        });
       // Busy: answer from the bridge's own state, without the host.
       if (error instanceof MotionAgentError && error.detail.busy !== undefined)
         return text({

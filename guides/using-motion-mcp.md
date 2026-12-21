@@ -624,6 +624,9 @@ ease}` keys. Gradient colour stops (`colors`) are not scriptable and refuse
   repeat the plan. Inspect again and tell the user; one Ctrl+Z reverts the
   partial undo group.
 - `AE_BUSY` — a previous request is still running in AE. Wait, then inspect.
+  When `aeDetail` starts with `AE dialog open:`, AE is showing a modal dialog:
+  ask the owner to close it in After Effects, then inspect and retry. Nothing
+  was changed unless the error reports `partialChanges`.
 - `CANCELLED` — the user stopped the plan. `operationIndex` is the first
   operation that did not run; earlier ones stay applied in one undo step. Tell
   the user what completed and do not re-apply unless they ask.

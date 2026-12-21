@@ -3,6 +3,12 @@ export { startBridge, type BridgeHandle, type BridgeOptions } from "./bridge-ser
 export { AE_NOT_CONNECTED_HINT, MISMATCH_HINT, MotionAgentError } from "./errors";
 export { cancellable } from "./cancel";
 export { parseDialogScan, scanAeDialogs, type AeDialog } from "./ae-dialogs";
+export {
+  DIALOG_DETAIL_PREFIX,
+  isDialogError,
+  withDialogWatch,
+  type DialogWatchOptions
+} from "./dialog-watch";
 export { USER_DATA_FOLDER, userDataDir, userPaths, type UserPaths } from "./user-paths";
 export { callHost, hostScript, type CepHost } from "./host-call";
 export { validatePlan } from "./plan-validator";
