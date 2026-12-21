@@ -228,6 +228,23 @@ test("server: on + Apply dry-runs, asks with intent and count, then applies once
   assert.equal(audit.length, auditedBefore + 1, "only the real call is audited");
 });
 
+test("server: a plan with proofFrame is asked about, then proven", async () => {
+  const ae = new FakeAe();
+  const asks: ApprovalRequest[] = [];
+  const { provider, release } = manualAsk(asks);
+  const { call } = await connect(ae, { approve: provider });
+  const inspection = await call("ae_inspect_comp");
+  const pending = call("ae_apply_plan", {
+    plan: plan(inspection.data, [title, card]),
+    proofFrame: 0
+  });
+  await waitFor(() => asks.length === 1);
+  release(true);
+  const result = await pending;
+  assert.equal(result.data.status, "ok");
+  assert.equal((result.data.data as { proof: { frame: number } }).proof.frame, 0);
+});
+
 test("server: on + Skip applies nothing and answers declined, not an error", async () => {
   const ae = new FakeAe();
   const audit: AuditEntry[] = [];
