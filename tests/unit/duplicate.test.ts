@@ -140,6 +140,8 @@ for (const type of ["camera", "light"] as const)
     const context = planContext();
     Object.assign(context.layers[0]!, {
       type,
+      lightType: type === "light" ? "spot" : null,
+      oneNode: type === "camera" ? false : null,
       effects: null,
       maskItems: null,
       textAnimators: null

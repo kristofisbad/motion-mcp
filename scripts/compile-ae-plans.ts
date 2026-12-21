@@ -15,6 +15,9 @@ import {
   threeDContext,
   threeDFlipPlan,
   threeDPlans,
+  camerasLightsContext,
+  camerasLightsExpressionPlan,
+  camerasLightsPlans,
   transformControlPlans,
   vectorStylePlans,
   effectPlans,
@@ -334,6 +337,33 @@ if (threeDSource.split(threeDMarker).length !== 2)
 writeFileSync(
   ".local/stage-2/CompiledThreeDLayers-SelfTest.jsx",
   threeDSource.replace(threeDMarker, () => JSON.stringify(threeDBatches)),
+  "utf8"
+);
+// Cameras, lights and lens/light/material options: created refs plus two
+// inspected layers (an existing spot light, an existing 2D solid) the harness
+// rebinds to its native scratch layers.
+const camerasLightsFixture = camerasLightsContext();
+const camerasLightsBatches = Object.entries(camerasLightsPlans(camerasLightsFixture)).map(
+  ([name, plan]) => ({
+    name,
+    batch: compilePlan(plan, camerasLightsFixture).batch
+  })
+);
+// The expression plan compiles with the server-side expressions gate open,
+// like the ExpressionsPresets fixtures; the host enforces its own guards.
+setExpressionsOverride(true);
+camerasLightsBatches.push({
+  name: "lightIntensityExpression",
+  batch: compilePlan(camerasLightsExpressionPlan(camerasLightsFixture), camerasLightsFixture).batch
+});
+setExpressionsOverride(false);
+const camerasLightsSource = readFileSync("tests/host/CamerasLights-SelfTest.jsx", "utf8"),
+  camerasLightsMarker = "/* @CAMERAS_LIGHTS_PLANS@ */ []";
+if (camerasLightsSource.split(camerasLightsMarker).length !== 2)
+  throw new Error("Expected one cameras/lights fixture marker.");
+writeFileSync(
+  ".local/stage-2/CompiledCamerasLights-SelfTest.jsx",
+  camerasLightsSource.replace(camerasLightsMarker, () => JSON.stringify(camerasLightsBatches)),
   "utf8"
 );
 // Stage 17 item 4 (D27): transform control targets inspected layer 431, so it

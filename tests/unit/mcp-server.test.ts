@@ -110,9 +110,11 @@ test("lists exactly the Stage 3-4 tools with the contracts' EditPlan schema and 
       assert.ok(apply.description!.includes('{op: "' + name + '"'));
     }
   }
-  // Deduplicated descriptions + complete overrides/list_items schemas: about 16,970 chars (+~1% headroom).
+  // Deduplicated descriptions + complete overrides/list_items schemas: about
+  // 17,344 chars after the cameras/lights batch (2 operations, 31 option
+  // aliases, #RRGGBB light color) raised the old ~16,970 (+~1% headroom).
   assert.ok(
-    JSON.stringify(tools).length < 17150,
+    JSON.stringify(tools).length < 17400,
     `tool definitions stay compact (${JSON.stringify(tools).length} chars)`
   );
   assert.ok(!apply.description!.includes("MaskSpec ="));
@@ -131,7 +133,7 @@ test("tool definitions stay compact when expressions are enabled", async () => {
     assert.ok(apply.description!.includes("setExpression"));
     // Stage 17 D23 + D28: detail op names are listed, signatures on demand.
     assert.ok(
-      JSON.stringify(tools).length < 17200,
+      JSON.stringify(tools).length < 17450,
       `tool definitions with expressions ON stay compact (${JSON.stringify(tools).length} chars)`
     );
   } finally {
@@ -381,7 +383,9 @@ test("capabilities come from the contracts and need no AE call", async () => {
   const { call } = await connect(ae);
   const capabilities = await call("ae_capabilities");
   assert.equal(capabilities.isError, false);
-  assert.equal(capabilities.data.operations.length, 80);
+  assert.equal(capabilities.data.operations.length, 82);
+  assert.ok(capabilities.data.operations.includes("createCamera"));
+  assert.ok(capabilities.data.operations.includes("createLight"));
   assert.ok(capabilities.data.operations.includes("importFile"));
   assert.ok(capabilities.data.operations.includes("placeItem"));
   assert.ok(capabilities.data.operations.includes("replaceSource"));
@@ -427,7 +431,39 @@ test("capabilities come from the contracts and need no AE call", async () => {
     "positionZ",
     "rotationX",
     "rotationY",
-    "orientation"
+    "orientation",
+    "zoom",
+    "depthOfField",
+    "focusDistance",
+    "aperture",
+    "blurLevel",
+    "irisShape",
+    "irisRotation",
+    "irisRoundness",
+    "irisAspectRatio",
+    "irisDiffractionFringe",
+    "highlightGain",
+    "highlightThreshold",
+    "highlightSaturation",
+    "lightIntensity",
+    "lightColor",
+    "coneAngle",
+    "coneFeather",
+    "lightFalloff",
+    "falloffRadius",
+    "falloffDistance",
+    "lightCastsShadows",
+    "shadowDarkness",
+    "shadowDiffusion",
+    "castsShadows",
+    "acceptsShadows",
+    "acceptsLights",
+    "lightTransmission",
+    "ambient",
+    "diffuse",
+    "specularIntensity",
+    "specularShininess",
+    "metal"
   ]);
   assert.ok(capabilities.data.easeClasses.includes("custom"));
   assert.equal(capabilities.data.limits.operations, 300);

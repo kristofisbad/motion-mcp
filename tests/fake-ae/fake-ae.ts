@@ -17,6 +17,8 @@ import {
   footageKindChangeRefused,
   importFileExtension,
   cameraLightEditAllowed,
+  optionSpec,
+  transformHidden,
   propertySpec,
   threeDOnly,
   valueLengthProblem,
@@ -1424,6 +1426,9 @@ export interface FakeLayer {
   id: number;
   name: string;
   type: "text" | "shape" | "null" | "footage" | "precomp" | "camera" | "light";
+  // Lights only: the native light type; cameras carry oneNode instead.
+  lightType?: "parallel" | "spot" | "point" | "ambient" | "environment";
+  oneNode?: boolean;
   comment: string;
   locked: boolean;
   threeD: boolean;
@@ -1580,6 +1585,52 @@ function properties(position: Pair): FakeProperty[] {
     canVaryOverTime: true,
     rovingKeys: false
   }));
+}
+// A created camera's or light's transform properties: the five base paths as
+// [x, y, z] plus the 3D rotations (cameras and lights are spatial layers).
+function cameraLightProperties(
+  position: [number, number, number],
+  anchorPoint: [number, number, number]
+): FakeProperty[] {
+  const values: FakeProperty["value"][] = [anchorPoint, position, [100, 100, 100], 0, 100];
+  return [
+    ...BATCH_CONTRACT.properties.map((spec, index) => ({
+      path: spec.path,
+      value: values[index]!,
+      keys: [],
+      expressionEnabled: false,
+      dimensionsSeparated: false,
+      canVaryOverTime: true,
+      rovingKeys: false
+    })),
+    ...BATCH_CONTRACT.threeDProperties.map((spec) => ({
+      path: spec.path,
+      value: (spec.dimensions === 1 ? 0 : [0, 0, 0]) as FakeProperty["value"],
+      keys: [],
+      expressionEnabled: false,
+      dimensionsSeparated: false,
+      canVaryOverTime: true,
+      rovingKeys: false
+    }))
+  ];
+}
+// A created camera's or light's option properties with AE's fresh defaults.
+function fakeOptionProperties(
+  on: "camera" | "light",
+  defaults: Record<string, number | string | number[]>
+): FakeProperty[] {
+  return BATCH_CONTRACT.optionProperties
+    .filter((spec) => spec.on === on)
+    .map((spec) => ({
+      path: spec.path,
+      value: (defaults[spec.path[1]] ??
+        (spec.dimensions === 1 ? 0 : [0, 0, 0])) as FakeProperty["value"],
+      keys: [],
+      expressionEnabled: false,
+      dimensionsSeparated: false,
+      canVaryOverTime: !("static" in spec && spec.static === true),
+      rovingKeys: false
+    }));
 }
 function newLayer(
   id: number,
@@ -2294,13 +2345,22 @@ function retime(layer: FakeLayer, patch: TimingPatch, frameDuration: number) {
   for (const marker of layer.markers ?? []) marker.time += offset;
 }
 // Independent mirror of the host's per-key easing report and planEase.
+function fakeHexColor(value: number[]): string {
+  let text = "#";
+  for (let i = 0; i < 3; i += 1) {
+    let part = Math.round(Math.max(0, Math.min(1, value[i] ?? 0)) * 255)
+      .toString(16)
+      .toUpperCase();
+    if (part.length < 2) part = "0" + part;
+    text += part;
+  }
+  return text;
+}
 function fakeKeyEasing(
   property: FakeProperty,
   entry: FakeProperty["keys"][number]
 ): Record<string, JsonValue> {
-  const dimensions =
-    BATCH_CONTRACT.properties.find((spec) => spec.path[1] === property.path[1])
-      ?.temporalDimensions ?? 1;
+  const dimensions = propertySpec(property.path)?.temporalDimensions ?? 1;
   const flat = () => Array.from({ length: dimensions }, () => ({ speed: 0, influence: 100 / 6 }));
   const key = entry.key;
   const automatic = !!entry.temporalAutoBezier,
@@ -2882,12 +2942,49 @@ export class FakeAe implements PlanHost {
   private layerData(layer: FakeLayer, comp: FakeComp, detail = false): JsonValue {
     const source = this.layerSourceSummary(layer);
     const av = layer.type !== "camera" && layer.type !== "light";
+    // Option properties list like the host: cameras and lights list every
+    // visible one (light-type flags and falloff state decide); 3D AV layers
+    // list a material option only when it differs from the default, is keyed
+    // or carries an expression. lightColor reports as "#RRGGBB".
+    const falloff = layer.properties.find(
+      (entry) => entry.path.join("/") === "ADBE Light Options Group/ADBE Light Falloff Type"
+    );
+    const falloffOn =
+      falloff !== undefined &&
+      ((typeof falloff.value === "number" && falloff.value > 1) ||
+        falloff.keys.some((key) => typeof key.value === "number" && key.value > 1));
+    const listedProperties = layer.properties.filter((property) => {
+      const spec = optionSpec(property.path);
+      if (spec === undefined) return true;
+      if (spec.on === "material")
+        return (
+          av &&
+          layer.threeD &&
+          (property.value !== ("default" in spec ? spec.default : undefined) ||
+            property.keys.length > 0 ||
+            property.expressionEnabled)
+        );
+      if (spec.on === "camera") return layer.type === "camera";
+      if (layer.type !== "light") return false;
+      if ("lights" in spec && spec.lights !== undefined)
+        return (spec.lights as readonly string[]).includes(layer.lightType ?? "");
+      if ("needsFalloff" in spec && spec.needsFalloff === true) return falloffOn;
+      return true;
+    });
+    const optionValue = (property: FakeProperty, value: FakeProperty["value"]): JsonValue => {
+      const spec = optionSpec(property.path);
+      if (spec !== undefined && "color" in spec && spec.color === true && Array.isArray(value))
+        return fakeHexColor(value as number[]);
+      return value as JsonValue;
+    };
     return {
       id: layer.id,
       name: layer.name,
       index: comp.layers.indexOf(layer) + 1,
       parentId: layer.parentId,
       type: layer.type,
+      lightType: layer.type === "light" ? (layer.lightType ?? "spot") : null,
+      oneNode: layer.type === "camera" ? layer.oneNode === true : null,
       locked: layer.locked,
       threeD: layer.threeD,
       selected: layer.selected,
@@ -2910,9 +3007,9 @@ export class FakeAe implements PlanHost {
             ...(av ? { canSetCollapseTransformation: this.canCollapseLayer(layer) } : {}),
             markers: (layer.markers ?? []).length,
             ownedMarkers: ownedMarkerCount(layer.markers),
-            properties: layer.properties.map((property) => ({
+            properties: listedProperties.map((property) => ({
               path: [...property.path],
-              value: property.value,
+              value: optionValue(property, property.value),
               expressionEnabled: property.expressionEnabled,
               ...(property.expressionEnabled
                 ? {
@@ -2925,8 +3022,8 @@ export class FakeAe implements PlanHost {
                         }),
                     preExpressionValue:
                       property.preExpressionValue !== undefined
-                        ? property.preExpressionValue
-                        : property.value
+                        ? optionValue(property, property.preExpressionValue)
+                        : optionValue(property, property.value)
                   }
                 : {}),
               ...(property.expressionError ? { expressionError: property.expressionError } : {}),
@@ -2936,7 +3033,7 @@ export class FakeAe implements PlanHost {
               keys: property.keys.map((key) => ({
                 timeSeconds: key.time,
                 frame: key.time / comp.frameDuration,
-                value: key.value,
+                value: optionValue(property, key.value),
                 ...fakeKeyEasing(property, key)
               }))
             })),
@@ -3100,6 +3197,23 @@ export class FakeAe implements PlanHost {
     }
     // Layers whose 3D switch changed in this batch.
     const switched = new Set<FakeLayer>();
+    // Falloff state per light identity: whether Falloff is not None as this
+    // batch's own writes left it (mirrors the host's falloffState and the core
+    // validator). After removeKeyframes AE keeps a value at the current time,
+    // which is not modelled, so the falloff options wait for a new write.
+    const falloffState = new Map<string, boolean>();
+    function falloffOn(target: LayerTarget, layer: FakeLayer): boolean {
+      const tracked = falloffState.get(identity(target));
+      if (tracked !== undefined) return tracked;
+      const falloff = layer.properties.find(
+        (entry) => entry.path.join("/") === "ADBE Light Options Group/ADBE Light Falloff Type"
+      );
+      return (
+        falloff !== undefined &&
+        ((typeof falloff.value === "number" && falloff.value > 1) ||
+          falloff.keys.some((key) => typeof key.value === "number" && key.value > 1))
+      );
+    }
     function refuseThreeDPivot(layer: FakeLayer, op: string): void {
       if (layer.autoOrient === "towardCamera")
         reject("UNSUPPORTED", op + " refuses layers auto-oriented toward the camera.");
@@ -3430,6 +3544,66 @@ export class FakeAe implements PlanHost {
                 reject("LAYER_NOT_FOUND", "The above layer is missing or was deleted earlier.");
             }
             placedItemSource = foundComp ?? foundItem;
+          }
+          if (op.op === "createCamera" || op.op === "createLight") {
+            // Model the created camera/light like execute does (spatial
+            // transforms plus option defaults), so later operations in this
+            // batch see the same state.
+            const width = comp.width,
+              height = comp.height,
+              center3: [number, number, number] = [width / 2, height / 2, 0];
+            let camLight: FakeLayer;
+            if (op.op === "createCamera") {
+              const zoom = op.zoom ?? (width * 50) / 36,
+                position = op.position ?? [width / 2, height / 2, -zoom],
+                pointOfInterest = op.pointOfInterest ?? center3;
+              camLight = newLayer(0, "camera", [0, 0], comp.durationSeconds);
+              camLight.properties = [
+                ...cameraLightProperties(position, pointOfInterest),
+                ...fakeOptionProperties("camera", {
+                  "ADBE Camera Zoom": zoom,
+                  "ADBE Camera Depth of Field": 0,
+                  "ADBE Camera Focus Distance": zoom,
+                  "ADBE Camera Aperture": 0,
+                  "ADBE Camera Blur Level": 100,
+                  "ADBE Iris Shape": 1,
+                  "ADBE Iris Rotation": 0,
+                  "ADBE Iris Roundness": 0,
+                  "ADBE Iris Aspect Ratio": 1,
+                  "ADBE Iris Diffraction Fringe": 0,
+                  "ADBE Iris Highlight Gain": 0,
+                  "ADBE Iris Highlight Threshold": 1,
+                  "ADBE Iris Hightlight Saturation": 0
+                })
+              ];
+              camLight.oneNode = op.oneNode === true;
+            } else {
+              const position = op.position ?? [width / 2, height / 2, (-width * 25) / 36],
+                pointOfInterest = op.pointOfInterest ?? center3;
+              camLight = newLayer(0, "light", [0, 0], comp.durationSeconds);
+              camLight.lightType = op.type;
+              camLight.properties = [
+                ...cameraLightProperties(
+                  op.type === "ambient" ? [0, 0, (-width * 25) / 36] : position,
+                  pointOfInterest
+                ),
+                ...fakeOptionProperties("light", {
+                  "ADBE Light Intensity": op.intensity ?? 100,
+                  "ADBE Light Color": op.color ?? [1, 1, 1],
+                  "ADBE Light Cone Angle": 90,
+                  "ADBE Light Cone Feather 2": 50,
+                  "ADBE Light Falloff Type": 1,
+                  "ADBE Light Falloff Start": 500,
+                  "ADBE Light Falloff Distance": 500,
+                  "ADBE Casts Shadows": 0,
+                  "ADBE Light Shadow Darkness": 100,
+                  "ADBE Light Shadow Diffusion": 0
+                })
+              ];
+            }
+            camLight.comment = "AEMotionAgent:v1 task=" + batch.taskId;
+            models.set("ref:" + op.ref, { layer: camLight, parent: null, alive: true });
+            continue;
           }
           const layer = newLayer(
             0,
@@ -3862,11 +4036,64 @@ export class FakeAe implements PlanHost {
           editTextAnimator(model.layer, op, animatorTokens, (frame) => frame * comp.frameDuration);
           continue;
         }
-        const property = model.layer.properties.find(
+        let property = model.layer.properties.find(
           (property) => property.path.join("/") === op.path.join("/")
         );
         if (threeDOnly(op.path) && !spatialLayer(model.layer))
           reject("UNSUPPORTED", "This property needs a 3D layer.");
+        if (
+          transformHidden(
+            {
+              lightType: model.layer.lightType ?? null,
+              oneNode: model.layer.type === "camera" ? model.layer.oneNode === true : null
+            },
+            op.path
+          )
+        )
+          reject("UNSUPPORTED", op.path[1] + " is hidden on this camera or light.");
+        // Lens, light and material options: kind, light-type visibility,
+        // falloff and static rules, mirroring the core validator.
+        const option = optionSpec(op.path);
+        if (option !== undefined) {
+          const kind =
+            model.layer.type === "camera" || model.layer.type === "light" ? model.layer.type : "av";
+          if (option.on === "camera" && kind !== "camera")
+            reject("UNSUPPORTED", op.path[1] + " is a camera option; target a camera layer.");
+          if (option.on === "light" && kind !== "light")
+            reject("UNSUPPORTED", op.path[1] + " is a light option; target a light layer.");
+          if (option.on === "material") {
+            if (kind !== "av") reject("UNSUPPORTED", op.path[1] + " is for 3D AV layers.");
+            if (!model.layer.threeD) reject("UNSUPPORTED", "This property needs a 3D layer.");
+          }
+          if (
+            option.on === "light" &&
+            "lights" in option &&
+            option.lights !== undefined &&
+            !(option.lights as readonly string[]).includes(model.layer.lightType ?? "")
+          )
+            reject(
+              "UNSUPPORTED",
+              op.path[1] + " is hidden on a " + (model.layer.lightType ?? "this") + " light."
+            );
+          if ("static" in option && option.static === true)
+            if (op.op === "setKeyframes" || op.op === "removeKeyframes" || op.op === "setKeyEase")
+              reject("UNSUPPORTED", op.path[1] + " cannot be keyframed; set it statically.");
+          if ("hold" in option && option.hold === true) {
+            if (op.op === "setKeyframes")
+              for (const key of op.keys)
+                if (key.interpolation !== "hold")
+                  reject("INVALID_VALUE", op.path[1] + ' keeps only hold keys; use "hold".');
+            if (op.op === "setKeyEase" && op.ease.interpolation !== "hold")
+              reject("INVALID_VALUE", op.path[1] + ' keeps only hold keys; use "hold".');
+          }
+          if ("needsFalloff" in option && option.needsFalloff === true) {
+            if (!falloffOn(op.layer, model.layer))
+              reject(
+                "INVALID_VALUE",
+                op.path[1] + " is hidden while Falloff is None; set lightFalloff above 1 first."
+              );
+          }
+        }
         // D27: the separated X/Y children exist only while Position is separated.
         if (
           /^ADBE Position_[012]$/.test(op.path[1]!) &&
@@ -3874,11 +4101,29 @@ export class FakeAe implements PlanHost {
             !model.layer.properties.find((p) => p.path[1] === "ADBE Position")?.dimensionsSeparated)
         )
           reject("UNSUPPORTED", "Position is not separated on this layer.");
+        // Material options inspect only when non-default; an absent one is the
+        // default, unkeyed (mirror of the core validator).
+        if (!property && option !== undefined && option.on === "material") {
+          property = {
+            path: [...op.path],
+            value: ("default" in option ? option.default : 0) as FakeProperty["value"],
+            keys: [],
+            expressionEnabled: false,
+            dimensionsSeparated: false,
+            canVaryOverTime: !("static" in option && option.static === true),
+            rovingKeys: false
+          };
+          model.layer.properties.push(property);
+        }
         if (!property) reject("PROPERTY_NOT_FOUND", "Missing property.");
         if (property.expressionEnabled || property.dimensionsSeparated || property.rovingKeys)
           reject("UNSUPPORTED", "Unsafe property.");
         const spec = propertySpec(op.path)!;
-        if (
+        const colorOption = option !== undefined && "color" in option && option.color === true;
+        if (colorOption) {
+          if (!Array.isArray(property.value) || property.value.length !== 3)
+            reject("INVALID_VALUE", "Unexpected native dimensions.");
+        } else if (
           spec.dimensions === 1
             ? typeof property.value !== "number"
             : !Array.isArray(property.value) ||
@@ -3889,7 +4134,7 @@ export class FakeAe implements PlanHost {
         )
           reject("INVALID_VALUE", "Unexpected native dimensions.");
         const lengthIssue =
-          op.op === "setProperty" || op.op === "setKeyframes"
+          !colorOption && (op.op === "setProperty" || op.op === "setKeyframes")
             ? valueLengthProblem(
                 op.path,
                 op.op === "setProperty" ? [op.value] : op.keys.map((key) => key.value),
@@ -3951,6 +4196,19 @@ export class FakeAe implements PlanHost {
           for (const entry of property.keys)
             if (targetTime(entry.time))
               entry.key = { ...entry.key, ...op.ease } as FakeProperty["keys"][number]["key"];
+        }
+        // Same-plan lightFalloff writes update the tracked falloff state, so
+        // later falloff option operations see them (the host's falloffState).
+        if (option !== undefined && option.path[1] === "ADBE Light Falloff Type") {
+          const key = identity(op.layer);
+          let on = falloffOn(op.layer, model.layer);
+          if (op.op === "setProperty") on = (op.value as number) > 1;
+          else if (op.op === "removeKeyframes") on = false;
+          else if (op.op === "setKeyframes") {
+            if (op.replace === true) on = false;
+            for (const keyframe of op.keys) if ((keyframe.value as number) > 1) on = true;
+          }
+          falloffState.set(key, on);
         }
         if (op.op === "setKeyframes" || op.op === "removeKeyframes" || op.op === "setKeyEase")
           for (const entry of property.keys) {
@@ -6301,6 +6559,69 @@ export class FakeAe implements PlanHost {
           } else {
             comp.layers.unshift(createdLayer);
           }
+        } else if (op.op === "createCamera" || op.op === "createLight") {
+          // Mirror of the host's applyCreateCamera/applyCreateLight: AE's own
+          // defaults are never assumed; zoom, position, point of interest,
+          // intensity and color are written explicitly.
+          const width = comp.width,
+            height = comp.height,
+            center: [number, number, number] = [width / 2, height / 2, 0];
+          let createdLayer: FakeLayer;
+          if (op.op === "createCamera") {
+            const zoom = op.zoom ?? (width * 50) / 36,
+              position = op.position ?? [width / 2, height / 2, -zoom],
+              pointOfInterest = op.pointOfInterest ?? center;
+            createdLayer = newLayer(this.nextId++, "camera", [0, 0], comp.durationSeconds);
+            createdLayer.properties = [
+              ...cameraLightProperties(position, pointOfInterest),
+              ...fakeOptionProperties("camera", {
+                "ADBE Camera Zoom": zoom,
+                "ADBE Camera Depth of Field": 0,
+                "ADBE Camera Focus Distance": zoom,
+                "ADBE Camera Aperture": 0,
+                "ADBE Camera Blur Level": 100,
+                "ADBE Iris Shape": 1,
+                "ADBE Iris Rotation": 0,
+                "ADBE Iris Roundness": 0,
+                "ADBE Iris Aspect Ratio": 1,
+                "ADBE Iris Diffraction Fringe": 0,
+                "ADBE Iris Highlight Gain": 0,
+                "ADBE Iris Highlight Threshold": 1,
+                "ADBE Iris Hightlight Saturation": 0
+              })
+            ];
+            createdLayer.oneNode = op.oneNode === true;
+            if (op.oneNode === true) createdLayer.autoOrient = "off";
+          } else {
+            const position = op.position ?? [width / 2, height / 2, (-width * 25) / 36],
+              pointOfInterest = op.pointOfInterest ?? center;
+            createdLayer = newLayer(this.nextId++, "light", [0, 0], comp.durationSeconds);
+            createdLayer.lightType = op.type;
+            createdLayer.properties = [
+              ...cameraLightProperties(
+                op.type === "ambient" ? [0, 0, (-width * 25) / 36] : position,
+                pointOfInterest
+              ),
+              ...fakeOptionProperties("light", {
+                "ADBE Light Intensity": op.intensity ?? 100,
+                "ADBE Light Color": op.color ?? [1, 1, 1],
+                "ADBE Light Cone Angle": 90,
+                "ADBE Light Cone Feather 2": 50,
+                "ADBE Light Falloff Type": 1,
+                "ADBE Light Falloff Start": 500,
+                "ADBE Light Falloff Distance": 500,
+                "ADBE Casts Shadows": 0,
+                "ADBE Light Shadow Darkness": 100,
+                "ADBE Light Shadow Diffusion": 0
+              })
+            ];
+          }
+          createdLayer.name = op.name ?? op.ref;
+          createdLayer.comment = "AEMotionAgent:v1 task=" + batch.taskId;
+          created.push(createdLayer.id);
+          changed.push(createdLayer.id);
+          refs[op.ref] = createdLayer.id;
+          comp.layers.unshift(createdLayer);
         } else if ("ref" in op && op.op !== "addMask" && op.op !== "addTextAnimator") {
           const createdLayer = newLayer(
             this.nextId++,
@@ -6835,7 +7156,26 @@ export class FakeAe implements PlanHost {
             target.sourceId = op.item.id;
             target.type = srcComp ? "precomp" : "footage";
           } else {
-            const property = target.properties.find((property) => property.path[1] === op.path[1])!;
+            let property = target.properties.find(
+              (entry) => entry.path.join("/") === op.path.join("/")
+            );
+            // Material options exist natively on every AV layer but inspect
+            // only when they differ from the default; a write creates the
+            // stored property (core treats an absent one as the default).
+            if (!property && optionSpec(op.path)?.on === "material") {
+              const spec = optionSpec(op.path)!;
+              property = {
+                path: [...op.path],
+                value: ("default" in spec ? spec.default : 0) as FakeProperty["value"],
+                keys: [],
+                expressionEnabled: false,
+                dimensionsSeparated: false,
+                canVaryOverTime: !("static" in spec && spec.static === true),
+                rovingKeys: false
+              };
+              target.properties.push(property);
+            }
+            if (!property) reject("PROPERTY_NOT_FOUND", "Missing property.");
             if (op.op === "setProperty") property.value = structuredClone(op.value);
             if (op.op === "setKeyframes") {
               // D27: replace removes every existing key before the new keys land.

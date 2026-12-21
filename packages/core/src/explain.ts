@@ -1,4 +1,4 @@
-import { BATCH_CONTRACT, PROPERTY_ALIASES, type JsonValue } from "@motion-mcp/contracts";
+import { BATCH_CONTRACT, KEY_PROPERTY_ALIASES, type JsonValue } from "@motion-mcp/contracts";
 
 interface SummaryLayer {
   id: number;
@@ -19,14 +19,18 @@ interface ExplainedLayer extends SummaryLayer {
   truncated: boolean;
   incomplete: boolean;
 }
-const transformMatchNames = new Set<string>(Object.values(PROPERTY_ALIASES).map((path) => path[1]));
+const transformMatchNames = new Set<string>(
+  Object.values(KEY_PROPERTY_ALIASES).map((path) => path[1])
+);
 
 // What a plan cannot change on this layer, in words the AI can repeat.
 function unsupported(layer: ExplainedLayer): string[] {
   const notes: string[] = [];
   // setLayerSwitches (shy, locked, label) still works on these layers.
   if (layer.type === "camera" || layer.type === "light")
-    notes.push("camera or light layer (switches only)");
+    notes.push(
+      "camera or light layer (transform, lens or light options, timing, order and switches only)"
+    );
   if (layer.threeD) notes.push("3D layer (values are [x, y, z])");
   if (layer.locked) notes.push("locked (unlock with setLayerSwitches first)");
   if (layer.expressions.length > 0) notes.push("expressions (read-only)");

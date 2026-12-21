@@ -75,6 +75,8 @@ test("cameras and lights take their own edits and nothing else", () => {
     const context = threeDContext();
     Object.assign(context.layers[0]!, {
       type,
+      lightType: type === "light" ? "spot" : null,
+      oneNode: type === "camera" ? false : null,
       threeD: false,
       effects: null,
       maskItems: null,

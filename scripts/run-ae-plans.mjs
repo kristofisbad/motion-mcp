@@ -43,6 +43,7 @@ const harnesses = [
   "CompiledShapeModifiers-SelfTest.jsx",
   "CompiledTransformControl-SelfTest.jsx",
   "CompiledThreeDLayers-SelfTest.jsx",
+  "CompiledCamerasLights-SelfTest.jsx",
   "CompiledTextAnimators-SelfTest.jsx",
   "CompiledTimeOps-SelfTest.jsx",
   "CompiledDashKeys-SelfTest.jsx",

@@ -141,6 +141,10 @@ test("fixture preparation uses the real compiler and writes only ignored trusted
       resolve(directory, "tests/host/ThreeDLayers-SelfTest.jsx")
     );
     await cp(
+      "tests/host/CamerasLights-SelfTest.jsx",
+      resolve(directory, "tests/host/CamerasLights-SelfTest.jsx")
+    );
+    await cp(
       "tests/host/TextAnimators-SelfTest.jsx",
       resolve(directory, "tests/host/TextAnimators-SelfTest.jsx")
     );
@@ -466,6 +470,13 @@ test("fixture preparation uses the real compiler and writes only ignored trusted
     for (const name of ["threeDStatic", "threeDKeys", "threeDTransform", "threeDFlip"])
       assert.ok(threeD.includes('"name":"' + name + '"'), name);
     assert.match(threeD, /"value":\[300,200,-450\]/);
+    const camerasLights = await readFile(
+      resolve(directory, ".local/stage-2/CompiledCamerasLights-SelfTest.jsx"),
+      "utf8"
+    );
+    assert.ok(!camerasLights.includes("/* @CAMERAS_LIGHTS_PLANS@ */ []"));
+    assert.match(camerasLights, /"op":"createCamera"/);
+    assert.match(camerasLights, /"op":"createLight"/);
     const textAnimators = await readFile(
       resolve(directory, ".local/stage-2/CompiledTextAnimators-SelfTest.jsx"),
       "utf8"

@@ -199,6 +199,14 @@ export async function capturePlanContext(
       locked: entry.locked,
       threeD: entry.threeD,
       owned: entry.owned,
+      lightType:
+        entry.lightType === undefined
+          ? fail("PROTOCOL_MISMATCH", "Missing light type inspection.")
+          : entry.lightType,
+      oneNode:
+        entry.oneNode === undefined
+          ? fail("PROTOCOL_MISMATCH", "Missing camera node inspection.")
+          : entry.oneNode,
       ...(entry.markers === undefined
         ? {}
         : { markers: entry.markers, ownedMarkers: entry.ownedMarkers }),

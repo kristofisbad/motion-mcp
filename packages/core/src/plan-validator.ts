@@ -5,8 +5,11 @@ import {
   OWNER_ACTIONS,
   PROPERTY_ALIASES,
   KEY_PROPERTY_ALIASES,
+  OPTION_ALIASES,
   SEPARATED_POSITION_ALIASES,
   cameraLightEditAllowed,
+  transformHidden,
+  optionSpec,
   propertySpec,
   threeDOnly,
   valueLengthProblem,
@@ -20,6 +23,8 @@ import {
   projectContextProblem,
   type AgentError,
   type EditPlan,
+  type KeyPropertyAlias,
+  type PlanOperation,
   type JsonValue,
   type PlanTrimKey,
   type PlanShapeModifierParams,
@@ -565,6 +570,54 @@ export function defaultProperties(
     rovingKeys: false
   }));
 }
+// A created camera's or light's transform properties: the five base paths as
+// [x, y, z] (cameras and lights are spatial) plus the 3D rotations.
+function cameraLightTransformProperties(
+  position: [number, number, number],
+  anchorPoint: [number, number, number]
+): PropertyState[] {
+  const values: PropertyState["value"][] = [anchorPoint, position, [100, 100, 100], 0, 100];
+  return [
+    ...BATCH_CONTRACT.properties.map((spec, index) => ({
+      path: [...spec.path],
+      value: values[index]!,
+      keys: [],
+      expressionEnabled: false,
+      dimensionsSeparated: false,
+      canVaryOverTime: true,
+      rovingKeys: false
+    })),
+    ...BATCH_CONTRACT.threeDProperties.map((spec) => ({
+      path: [...spec.path],
+      value: spec.dimensions === 1 ? 0 : ([0, 0, 0] as [number, number, number]),
+      keys: [],
+      expressionEnabled: false,
+      dimensionsSeparated: false,
+      canVaryOverTime: true,
+      rovingKeys: false
+    }))
+  ];
+}
+// A created camera's or light's option properties with AE's fresh defaults
+// (the host writes zoom/position/point of interest, intensity and color
+// explicitly; the rest keep AE's defaults). Values matter for validation
+// only where a rule reads them (lightFalloff for the falloff options).
+function createdOptionProperties(
+  on: "camera" | "light",
+  defaults: Record<string, number | string>
+): PropertyState[] {
+  return BATCH_CONTRACT.optionProperties
+    .filter((spec) => spec.on === on)
+    .map((spec) => ({
+      path: [...spec.path],
+      value: defaults[spec.path[1]] ?? (spec.dimensions === 1 ? 0 : [0, 0, 0]),
+      keys: [],
+      expressionEnabled: false,
+      dimensionsSeparated: false,
+      canVaryOverTime: !("static" in spec && spec.static === true),
+      rovingKeys: false
+    }));
+}
 // Semantic preflight against an inspected snapshot, never an AE mutation. The
 // independent native preflight repeats authority checks at dispatch time.
 export function validatePlan(
@@ -668,6 +721,28 @@ export function validatePlan(
   // copyAnimation needs their final state first.
   const switchedInPlan = new Set<LayerState>();
   const syntheticChildren = new Set<string>();
+  // Material options inspection lists only when they differ from the default,
+  // are keyed or carry an expression; an absent one synthesizes as the
+  // default, unkeyed (the host preflight is authoritative for inspected layers).
+  const ensureOptionChild = (model: Model, childPath: string[]) => {
+    let child = model.state.properties.find(
+      (entry) => entry.path.join("/") === childPath.join("/")
+    );
+    if (!child) {
+      const spec = optionSpec(childPath)!;
+      child = {
+        path: [...childPath],
+        value: "default" in spec ? spec.default : 0,
+        keys: [],
+        expressionEnabled: false,
+        dimensionsSeparated: false,
+        canVaryOverTime: !("static" in spec && spec.static === true),
+        rovingKeys: false
+      };
+      model.state.properties.push(child);
+    }
+    return child;
+  };
   const ensureSeparatedChild = (model: Model, identity: string, childPath: string[]) => {
     let child = model.state.properties.find(
       (entry) => entry.path.join("/") === childPath.join("/")
@@ -722,6 +797,68 @@ export function validatePlan(
   >();
   function reject(code: AgentError["code"], message: string, hint?: string): never {
     throw new MotionAgentError(agentError(code, message, hint ? { hint } : {}));
+  }
+  // Lights whose falloff keys were removed: AE keeps the value at the current
+  // time, which is not modelled, so the falloff options wait for a new write.
+  const falloffUnknown = new WeakSet<LayerState>();
+  // Lens, light and material options and the transforms of cameras and lights:
+  // the layer must show the property, and the option must take the operation.
+  function checkPropertyShown(op: PlanOperation, name: KeyPropertyAlias, state: LayerState): void {
+    const path = KEY_PROPERTY_ALIASES[name];
+    const option = optionSpec(path);
+    const light = state.lightType ?? "";
+    if (option === undefined) {
+      if (transformHidden(state, path))
+        reject(
+          "UNSUPPORTED",
+          name + " is hidden on this " + (state.oneNode ? "one-node camera." : light + " light.")
+        );
+      return;
+    }
+    const kind = state.type === "camera" || state.type === "light" ? state.type : "material";
+    if (option.on !== kind)
+      reject(
+        "UNSUPPORTED",
+        name +
+          (option.on === "material"
+            ? " is a material option of 3D layers."
+            : " is a " + option.on + " option; target a " + option.on + " layer."),
+        kind === "material" ? undefined : CAMERA_LIGHT_HINT
+      );
+    if (option.on === "material" && !state.threeD)
+      reject("UNSUPPORTED", name + " needs a 3D layer.", THREE_D_ONLY_HINT);
+    if ("lights" in option && !(option.lights as readonly string[]).includes(light))
+      reject(
+        "UNSUPPORTED",
+        name + " is hidden on a " + light + " light; it shows on " + option.lights.join(", ") + "."
+      );
+    if ("static" in option && op.op !== "setProperty")
+      reject("UNSUPPORTED", name + " takes no keys or expression; set it as a static value.");
+    if ("hold" in option) {
+      const eases =
+        op.op === "setKeyframes"
+          ? op.keys.map((key) => key.ease)
+          : op.op === "setKeyEase"
+            ? [op.ease]
+            : [];
+      if (eases.some((ease) => ease !== undefined && ease !== "hold"))
+        reject("INVALID_VALUE", name + ' keeps only hold keys; omit the ease or use "hold".');
+    }
+    if ("needsFalloff" in option) {
+      const falloff = state.properties.find(
+        (entry) => entry.path.join("/") === OPTION_ALIASES.lightFalloff.join("/")
+      );
+      const values = [falloff?.value, ...(falloff?.keys ?? []).map((key) => key.value)];
+      if (
+        falloffUnknown.has(state) ||
+        !values.some((value) => typeof value === "number" && value > 1)
+      )
+        reject(
+          "INVALID_VALUE",
+          name +
+            " is hidden while Falloff is None; set lightFalloff to 2 (smooth) or 3 (inverse square) first, in this plan or an earlier one."
+        );
+    }
   }
   function resolveTarget(target: LayerTarget, allowCameraLight = false): Model {
     const model = models.get(layerIdentity(target));
@@ -861,6 +998,8 @@ export function validatePlan(
             parentId: null,
             trackMatte: null,
             type: "precomp",
+            lightType: null,
+            oneNode: null,
             locked: false,
             threeD: false,
             owned: true,
@@ -997,6 +1136,8 @@ export function validatePlan(
               parentId: null,
               trackMatte: null,
               type: "shape",
+              lightType: null,
+              oneNode: null,
               locked: false,
               threeD: false,
               owned: true,
@@ -1062,6 +1203,8 @@ export function validatePlan(
               parentId: null,
               trackMatte: null,
               type: "precomp",
+              lightType: null,
+              oneNode: null,
               locked: false,
               threeD: false,
               owned: true,
@@ -1119,6 +1262,8 @@ export function validatePlan(
               parentId: null,
               trackMatte: null,
               type: "footage",
+              lightType: null,
+              oneNode: null,
               locked: false,
               threeD: false,
               owned: true,
@@ -1187,6 +1332,8 @@ export function validatePlan(
               parentId: likeModel.state.parentId,
               trackMatte: likeModel.state.trackMatte ? { ...likeModel.state.trackMatte } : null,
               type: "footage",
+              lightType: null,
+              oneNode: null,
               locked: false,
               threeD: likeModel.state.threeD,
               owned: true,
@@ -1196,6 +1343,115 @@ export function validatePlan(
               vectors: null,
               effects: { complete: true, items: [] },
               maskItems: { complete: true, items: [] },
+              textAnimators: null
+            }
+          });
+          continue;
+        }
+        if (op.op === "createCamera" || op.op === "createLight") {
+          // The host writes zoom, position and point of interest (camera) and
+          // type, position, point of interest, intensity and color (light)
+          // explicitly, so the model carries the plan's values or the
+          // documented defaults; AE's own dialog defaults are never assumed.
+          const width = context.comp.width;
+          const height = context.comp.height;
+          const center: [number, number, number] = [width / 2, height / 2, 0];
+          if (op.op === "createCamera") {
+            const zoom = op.zoom ?? (width * 50) / 36;
+            const position = op.position ?? [width / 2, height / 2, -zoom];
+            const pointOfInterest = op.pointOfInterest ?? center;
+            models.set("ref:" + op.ref, {
+              alive: true,
+              parent: null,
+              matte: null,
+              effects: null,
+              masks: null,
+              animators: null,
+              vectors: null,
+              state: {
+                id: 0,
+                parentId: null,
+                trackMatte: null,
+                type: "camera",
+                lightType: null,
+                oneNode: op.oneNode === true,
+                locked: false,
+                threeD: false,
+                owned: true,
+                timing: {
+                  startSeconds: 0,
+                  inSeconds: 0,
+                  outSeconds: context.comp.durationSeconds
+                },
+                properties: [
+                  ...cameraLightTransformProperties(position, pointOfInterest),
+                  ...createdOptionProperties("camera", {
+                    "ADBE Camera Zoom": zoom,
+                    "ADBE Camera Depth of Field": 0,
+                    "ADBE Camera Focus Distance": zoom,
+                    "ADBE Camera Aperture": width * BATCH_CONTRACT.cameraAperture,
+                    "ADBE Camera Blur Level": 100,
+                    "ADBE Iris Shape": 1,
+                    "ADBE Iris Rotation": 0,
+                    "ADBE Iris Roundness": 0,
+                    "ADBE Iris Aspect Ratio": 1,
+                    "ADBE Iris Diffraction Fringe": 0,
+                    "ADBE Iris Highlight Gain": 0,
+                    "ADBE Iris Highlight Threshold": 1,
+                    "ADBE Iris Hightlight Saturation": 0
+                  })
+                ],
+                vectors: null,
+                effects: null,
+                maskItems: null,
+                textAnimators: null
+              }
+            });
+            continue;
+          }
+          const type = op.type;
+          const position = op.position ?? [width / 2, height / 2, (-width * 25) / 36];
+          const pointOfInterest = op.pointOfInterest ?? center;
+          models.set("ref:" + op.ref, {
+            alive: true,
+            parent: null,
+            matte: null,
+            effects: null,
+            masks: null,
+            animators: null,
+            vectors: null,
+            state: {
+              id: 0,
+              parentId: null,
+              trackMatte: null,
+              type: "light",
+              lightType: type,
+              oneNode: null,
+              locked: false,
+              threeD: false,
+              owned: true,
+              timing: { startSeconds: 0, inSeconds: 0, outSeconds: context.comp.durationSeconds },
+              properties: [
+                ...cameraLightTransformProperties(
+                  type === "ambient" ? [0, 0, (-width * 25) / 36] : position,
+                  pointOfInterest
+                ),
+                ...createdOptionProperties("light", {
+                  "ADBE Light Intensity": op.intensity ?? 100,
+                  "ADBE Light Color": op.color ?? "#FFFFFF",
+                  "ADBE Light Cone Angle": 90,
+                  "ADBE Light Cone Feather 2": 50,
+                  "ADBE Light Falloff Type": 1,
+                  "ADBE Light Falloff Start": 500,
+                  "ADBE Light Falloff Distance": 500,
+                  "ADBE Casts Shadows": 0,
+                  "ADBE Light Shadow Darkness": 100,
+                  "ADBE Light Shadow Diffusion": 0
+                })
+              ],
+              vectors: null,
+              effects: null,
+              maskItems: null,
               textAnimators: null
             }
           });
@@ -1292,6 +1548,8 @@ export function validatePlan(
             parentId: null,
             trackMatte: null,
             type: BATCH_CONTRACT.layerTypes[op.op],
+            lightType: null,
+            oneNode: null,
             locked: false,
             threeD: false,
             owned: true,
@@ -1784,6 +2042,8 @@ export function validatePlan(
               parentId: null,
               trackMatte: null,
               type: "shape",
+              lightType: null,
+              oneNode: null,
               locked: false,
               threeD: false,
               owned: true,
@@ -2261,14 +2521,20 @@ export function validatePlan(
       if (op.op === "setExpression") {
         let target: { expressionEnabled: boolean };
         if (op.effect === undefined) {
-          const path =
-            KEY_PROPERTY_ALIASES[op.property as keyof typeof KEY_PROPERTY_ALIASES].join("/");
+          const rawPath = KEY_PROPERTY_ALIASES[op.property as keyof typeof KEY_PROPERTY_ALIASES];
+          const path = rawPath.join("/");
+          const expressionOption = optionSpec(rawPath);
+          checkPropertyShown(op, op.property as KeyPropertyAlias, model.state);
           if (separatedInPlan.has(identity) && op.property.startsWith("position"))
             reject(
               "VALIDATION_FAILED",
               "Position separation changed earlier in this plan; add Position expressions in a later plan."
             );
-          const found = model.state.properties.find((entry) => entry.path.join("/") === path);
+          const found =
+            model.state.properties.find((entry) => entry.path.join("/") === path) ??
+            (expressionOption !== undefined && expressionOption.on === "material"
+              ? ensureOptionChild(model, [...rawPath])
+              : undefined);
           if (!found)
             reject(
               "PROPERTY_NOT_FOUND",
@@ -2540,6 +2806,8 @@ export function validatePlan(
       }
       // Stage 17 item 4 (D27): layer-level transform control.
       if (op.op === "setSeparateDimensions") {
+        if (transformHidden(model.state, PROPERTY_ALIASES.position))
+          reject("UNSUPPORTED", "An ambient light has no Position.");
         const position = model.state.properties.find(
           (entry) => entry.path.join("/") === PROPERTY_ALIASES.position.join("/")
         );
@@ -2574,6 +2842,8 @@ export function validatePlan(
       const path = KEY_PROPERTY_ALIASES[op.property];
       if (threeDOnly(path) && !spatialState(model.state))
         reject("UNSUPPORTED", op.property + " needs a 3D layer.", THREE_D_ONLY_HINT);
+      const option = optionSpec(path);
+      checkPropertyShown(op, op.property, model.state);
       const separatedChild =
         op.property === "positionX" || op.property === "positionY" || op.property === "positionZ";
       let property: PropertyState | undefined;
@@ -2596,6 +2866,10 @@ export function validatePlan(
         property = ensureSeparatedChild(model, identity, [...path]);
       } else {
         property = model.state.properties.find((entry) => entry.path.join("/") === path.join("/"));
+        // Material options inspect only when they differ from the default, are
+        // keyed or carry an expression; an absent one is the default, unkeyed.
+        if (!property && option !== undefined && option.on === "material")
+          property = ensureOptionChild(model, [...path]);
         if (!property) reject("PROPERTY_NOT_FOUND", "The inspected property is unavailable.");
         if (property.dimensionsSeparated)
           reject(
@@ -2620,12 +2894,13 @@ export function validatePlan(
           "The " + op.property + " property has roving keys, which are not writable."
         );
       const spec = propertySpec(path)!;
+      const colorOption = option !== undefined && "color" in option && option.color === true;
       const nativeLength =
         spatialState(model.state) && "threeDDimensions" in spec
           ? spec.threeDDimensions
           : spec.dimensions;
       const lengthIssue =
-        op.op === "setProperty" || op.op === "setKeyframes"
+        !colorOption && (op.op === "setProperty" || op.op === "setKeyframes")
           ? valueLengthProblem(
               path,
               op.op === "setProperty" ? [op.value] : op.keys.map((key) => key.value),
@@ -2636,7 +2911,12 @@ export function validatePlan(
             )
           : undefined;
       if (lengthIssue) reject("INVALID_VALUE", lengthIssue);
-      if (
+      if (colorOption) {
+        // lightColor inspects as "#RRGGBB" (the host converts the native
+        // 4-number value) and plan values are "#RRGGBB" strings.
+        if (typeof property.value !== "string" || !/^#[0-9a-fA-F]{6}$/.test(property.value))
+          reject("INVALID_VALUE", "The inspected native value has unexpected dimensions.");
+      } else if (
         spec.dimensions === 1
           ? typeof property.value !== "number"
           : !Array.isArray(property.value) ||
@@ -2648,6 +2928,13 @@ export function validatePlan(
         reject("PROPERTY_NOT_ANIMATABLE", "The inspected property cannot be animated.");
       if (op.op === "setProperty" && property.keys.length > 0)
         reject("INVALID_VALUE", "Explicitly remove existing keys before assigning a static value.");
+      // Same-plan static writes update the modeled value, so later operations
+      // (the falloff options read lightFalloff) see them.
+      if (op.op === "setProperty") property.value = op.value;
+      if (op.property === "lightFalloff") {
+        if (op.op === "removeKeyframes") falloffUnknown.add(model.state);
+        else if (op.op !== "setKeyEase") falloffUnknown.delete(model.state);
+      }
       // D27: separated X/Y child keys are not in the normalized inspection, so
       // for those the native host preflight is authoritative for key existence.
       const syntheticChild = syntheticChildren.has(identity + "/" + path.join("/"));

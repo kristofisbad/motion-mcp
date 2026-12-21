@@ -643,6 +643,7 @@ test("semantic validator enforces camera, incomplete, keyed, expression and inde
   // Camera layer
   const camCtx = planContext();
   camCtx.layers[0]!.type = "camera";
+  camCtx.layers[0]!.oneNode = false;
   camCtx.layers[0]!.effects = null;
   camCtx.layers[0]!.maskItems = null;
   camCtx.layers[0]!.textAnimators = null;

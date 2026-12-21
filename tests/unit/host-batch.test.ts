@@ -248,7 +248,7 @@ for (const [setup, operation, code] of [
     "INVALID_VALUE"
   ],
   [
-    "user.transforms['ADBE Opacity'].isSpatial=true; user.transforms['ADBE Opacity'].keys=[{time:0,value:0}]; user.transforms['ADBE Opacity'].keyRoving=function(){return true;}",
+    "user.transforms['ADBE Opacity'].isSpatial=true; user.transforms['ADBE Opacity'].propertyValueType=PropertyValueType.TwoD_SPATIAL; user.transforms['ADBE Opacity'].keys=[{time:0,value:0}]; user.transforms['ADBE Opacity'].keyRoving=function(){return true;}",
     {
       op: "setKeyframes",
       layer: { id: 431 },

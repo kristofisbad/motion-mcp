@@ -563,7 +563,7 @@
       value = null;
     }
     for (i = 1; i <= property.numKeys; i += 1) {
-      if (property.isSpatial && property.keyRoving(i)) roving = true;
+      if (spatialValue(property) && property.keyRoving(i)) roving = true;
       keys[keys.length] = keyEasing(property, i, {
         timeSeconds: property.keyTime(i),
         frame: property.keyTime(i) / comp.frameDuration,
@@ -582,6 +582,29 @@
     expressionMeta(property, comp, snap, function (v) {
       return propertyValue(v, dimensions);
     });
+    return snap;
+  }
+  // One camera/light/material option snapshot, or null when the native
+  // property is missing or hidden. For properties that can vary,
+  // canSetExpression false means hidden (renderer or light type); static
+  // options always report false, so the contract flag decides for them.
+  // lightColor reads as 4 native numbers and reports as "#RRGGBB".
+  function optionSnapshot(layer, spec, comp) {
+    var group = layer.property(spec.path[0]),
+      property = group ? group.property(spec.path[1]) : null,
+      snap,
+      i;
+    if (!property) return null;
+    if (!(own(spec, "static") && spec["static"] === true) && property.canSetExpression === false)
+      return null;
+    snap = propertySnapshot(layer, spec.path, comp);
+    if (!snap) return null;
+    if (own(spec, "color") && spec.color === true) {
+      snap.value = snap.value instanceof Array ? hexColor(snap.value) : null;
+      for (i = 0; i < snap.keys.length; i += 1)
+        snap.keys[i].value =
+          snap.keys[i].value instanceof Array ? hexColor(snap.keys[i].value) : null;
+    }
     return snap;
   }
   function paintSnapshot(item, name, dimensions, comp) {
@@ -1398,7 +1421,9 @@
       source,
       doc,
       bounds,
-      styles;
+      styles,
+      optSpec,
+      lightTypeName;
     for (i = 0; i < readPaths.length; i += 1) {
       snapshot = propertySnapshot(layer, readPaths[i], comp);
       if (snapshot) properties[properties.length] = snapshot;
@@ -1409,6 +1434,51 @@
         snapshot = propertySnapshot(layer, contract.batch.threeDProperties[i].path, comp);
         if (snapshot) properties[properties.length] = snapshot;
       }
+    // The light type name (environment lights inspect but cannot be created).
+    lightTypeName = null;
+    if (layer instanceof LightLayer && typeof LightType !== "undefined") {
+      lightTypeName = enumName(contract.batch.lightTypes, LightType, layer.lightType);
+      if (
+        lightTypeName === null &&
+        typeof LightType.ENVIRONMENT !== "undefined" &&
+        layer.lightType === LightType.ENVIRONMENT
+      )
+        lightTypeName = "environment";
+    }
+    result.lightType = layer instanceof LightLayer ? lightTypeName : null;
+    if (layer instanceof CameraLayer) {
+      result.oneNode = false;
+      if (typeof AutoOrientType !== "undefined" && typeof layer.autoOrient !== "undefined")
+        result.oneNode = layer.autoOrient === AutoOrientType[contract.batch.autoOrient.off];
+    } else result.oneNode = null;
+    // Camera and light options list every visible one; material options on 3D
+    // AV layers list only when they differ from the default, are keyed or
+    // carry an expression (core treats an absent one as the default, unkeyed).
+    if (layer instanceof CameraLayer || layer instanceof LightLayer) {
+      for (i = 0; i < contract.batch.optionProperties.length; i += 1) {
+        optSpec = contract.batch.optionProperties[i];
+        if (optSpec.on === "material") continue;
+        if (optSpec.on === "camera" && !(layer instanceof CameraLayer)) continue;
+        if (optSpec.on === "light" && !(layer instanceof LightLayer)) continue;
+        if (own(optSpec, "lights") && !listed(optSpec.lights, lightTypeName)) continue;
+        snapshot = optionSnapshot(layer, optSpec, comp);
+        if (snapshot) properties[properties.length] = snapshot;
+      }
+    } else if (isAvLayer(layer) && layer.threeDLayer) {
+      for (i = 0; i < contract.batch.optionProperties.length; i += 1) {
+        optSpec = contract.batch.optionProperties[i];
+        if (optSpec.on !== "material") continue;
+        snapshot = optionSnapshot(layer, optSpec, comp);
+        if (!snapshot) continue;
+        if (
+          snapshot.value === optSpec["default"] &&
+          snapshot.keys.length === 0 &&
+          !snapshot.expressionEnabled
+        )
+          continue;
+        properties[properties.length] = snapshot;
+      }
+    }
     if (layer instanceof TextLayer || layer instanceof ShapeLayer) {
       try {
         bounds = layer.sourceRectAtTime(comp.time, false);

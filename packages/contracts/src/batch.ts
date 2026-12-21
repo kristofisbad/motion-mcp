@@ -221,6 +221,8 @@ export const BATCH_CONTRACT = {
     matchNames: effectNames as string[],
     valueBound: 1000000000
   },
+  // Cameras and lights are not offered through layerTypes' AV creation ops;
+  // these two create them (AE 26.5: addCamera/addLight need name and centre).
   layerTypes: {
     createText: "text",
     createShape: "shape",
@@ -229,7 +231,18 @@ export const BATCH_CONTRACT = {
     createImage: "footage",
     createAdjustment: "footage",
     placeComp: "precomp",
-    placeItem: "footage"
+    placeItem: "footage",
+    createCamera: "camera",
+    createLight: "light"
+  },
+  // Plan light type name -> native LightType enum key (AE 26.5 numbers:
+  // PARALLEL 4412, SPOT 4413, POINT 4414, AMBIENT 4415, ENVIRONMENT 4416;
+  // environment lights are not offered).
+  lightTypes: {
+    parallel: "PARALLEL",
+    spot: "SPOT",
+    point: "POINT",
+    ambient: "AMBIENT"
   },
   // Stage 9b-4: plan blend mode name -> native BlendingMode enum key (AE's own
   // spelling, including SILHOUETE_ALPHA). The host refuses a key AE lacks.
@@ -502,6 +515,417 @@ export const BATCH_CONTRACT = {
       spatial: false
     }
   ],
+  // Camera lens, light and 3D material options (probed in AE 26.5).
+  // on: which layer kind shows the option. flags: integer (whole numbers
+  // only), hold (keys work but only HOLD interpolation is valid), static (no
+  // keys, no expression; AE accepts nonsense values, so min/max bound them),
+  // color (plan value "#RRGGBB", batch value [r, g, b] 0-1, native reads
+  // 4 numbers), lights (the light types that show it; absent = every type),
+  // needsFalloff (visible only while Falloff is not 1). default: the value
+  // core assumes when inspection omits a material option. "ADBE Casts
+  // Shadows" exists in two groups: always compare BOTH path parts.
+  optionProperties: [
+    // Camera, "ADBE Camera Options Group".
+    {
+      path: ["ADBE Camera Options Group", "ADBE Camera Zoom"],
+      on: "camera",
+      dimensions: 1,
+      temporalDimensions: 1,
+      min: 1,
+      max: 1000000,
+      spatial: false
+    },
+    {
+      path: ["ADBE Camera Options Group", "ADBE Camera Depth of Field"],
+      on: "camera",
+      dimensions: 1,
+      temporalDimensions: 1,
+      min: 0,
+      max: 1,
+      spatial: false,
+      integer: true,
+      hold: true
+    },
+    {
+      path: ["ADBE Camera Options Group", "ADBE Camera Focus Distance"],
+      on: "camera",
+      dimensions: 1,
+      temporalDimensions: 1,
+      min: 0,
+      max: 1000000,
+      spatial: false
+    },
+    {
+      path: ["ADBE Camera Options Group", "ADBE Camera Aperture"],
+      on: "camera",
+      dimensions: 1,
+      temporalDimensions: 1,
+      min: 0,
+      max: 1000000,
+      spatial: false
+    },
+    {
+      path: ["ADBE Camera Options Group", "ADBE Camera Blur Level"],
+      on: "camera",
+      dimensions: 1,
+      temporalDimensions: 1,
+      min: 0,
+      max: 10000,
+      spatial: false
+    },
+    {
+      path: ["ADBE Camera Options Group", "ADBE Iris Shape"],
+      on: "camera",
+      dimensions: 1,
+      temporalDimensions: 1,
+      min: 1,
+      max: 10,
+      spatial: false,
+      integer: true,
+      hold: true
+    },
+    {
+      path: ["ADBE Camera Options Group", "ADBE Iris Rotation"],
+      on: "camera",
+      dimensions: 1,
+      temporalDimensions: 1,
+      min: -360000,
+      max: 360000,
+      spatial: false
+    },
+    {
+      path: ["ADBE Camera Options Group", "ADBE Iris Roundness"],
+      on: "camera",
+      dimensions: 1,
+      temporalDimensions: 1,
+      min: 0,
+      max: 100,
+      spatial: false
+    },
+    {
+      path: ["ADBE Camera Options Group", "ADBE Iris Aspect Ratio"],
+      on: "camera",
+      dimensions: 1,
+      temporalDimensions: 1,
+      min: 0.01,
+      max: 100,
+      spatial: false
+    },
+    {
+      path: ["ADBE Camera Options Group", "ADBE Iris Diffraction Fringe"],
+      on: "camera",
+      dimensions: 1,
+      temporalDimensions: 1,
+      min: 0,
+      max: 500,
+      spatial: false
+    },
+    {
+      path: ["ADBE Camera Options Group", "ADBE Iris Highlight Gain"],
+      on: "camera",
+      dimensions: 1,
+      temporalDimensions: 1,
+      min: 0,
+      max: 100,
+      spatial: false
+    },
+    {
+      path: ["ADBE Camera Options Group", "ADBE Iris Highlight Threshold"],
+      on: "camera",
+      dimensions: 1,
+      temporalDimensions: 1,
+      min: 0,
+      max: 1,
+      spatial: false
+    },
+    {
+      // AE's own spelling: "Hightlight".
+      path: ["ADBE Camera Options Group", "ADBE Iris Hightlight Saturation"],
+      on: "camera",
+      dimensions: 1,
+      temporalDimensions: 1,
+      min: 0,
+      max: 100,
+      spatial: false
+    },
+    // Light, "ADBE Light Options Group".
+    {
+      path: ["ADBE Light Options Group", "ADBE Light Intensity"],
+      on: "light",
+      dimensions: 1,
+      temporalDimensions: 1,
+      min: -100000,
+      max: 100000,
+      spatial: false
+    },
+    {
+      path: ["ADBE Light Options Group", "ADBE Light Color"],
+      on: "light",
+      dimensions: 3,
+      temporalDimensions: 1,
+      min: 0,
+      max: 1,
+      spatial: false,
+      color: true
+    },
+    {
+      path: ["ADBE Light Options Group", "ADBE Light Cone Angle"],
+      on: "light",
+      dimensions: 1,
+      temporalDimensions: 1,
+      min: 0,
+      max: 180,
+      spatial: false,
+      lights: ["spot"]
+    },
+    {
+      path: ["ADBE Light Options Group", "ADBE Light Cone Feather 2"],
+      on: "light",
+      dimensions: 1,
+      temporalDimensions: 1,
+      min: 0,
+      max: 100,
+      spatial: false,
+      lights: ["spot"]
+    },
+    {
+      // 1 none, 2 smooth, 3 inverse square clamped; not ambient.
+      path: ["ADBE Light Options Group", "ADBE Light Falloff Type"],
+      on: "light",
+      dimensions: 1,
+      temporalDimensions: 1,
+      min: 1,
+      max: 3,
+      spatial: false,
+      integer: true,
+      hold: true,
+      lights: ["parallel", "spot", "point"]
+    },
+    {
+      path: ["ADBE Light Options Group", "ADBE Light Falloff Start"],
+      on: "light",
+      dimensions: 1,
+      temporalDimensions: 1,
+      min: 0,
+      max: 1000000,
+      spatial: false,
+      lights: ["parallel", "spot", "point"],
+      needsFalloff: true
+    },
+    {
+      path: ["ADBE Light Options Group", "ADBE Light Falloff Distance"],
+      on: "light",
+      dimensions: 1,
+      temporalDimensions: 1,
+      min: 0,
+      max: 1000000,
+      spatial: false,
+      lights: ["parallel", "spot", "point"],
+      needsFalloff: true
+    },
+    {
+      path: ["ADBE Light Options Group", "ADBE Casts Shadows"],
+      on: "light",
+      dimensions: 1,
+      temporalDimensions: 1,
+      min: 0,
+      max: 1,
+      spatial: false,
+      integer: true,
+      static: true,
+      lights: ["parallel", "spot", "point"]
+    },
+    {
+      path: ["ADBE Light Options Group", "ADBE Light Shadow Darkness"],
+      on: "light",
+      dimensions: 1,
+      temporalDimensions: 1,
+      min: 0,
+      max: 10000,
+      spatial: false,
+      lights: ["parallel", "spot", "point"]
+    },
+    {
+      path: ["ADBE Light Options Group", "ADBE Light Shadow Diffusion"],
+      on: "light",
+      dimensions: 1,
+      temporalDimensions: 1,
+      min: 0,
+      max: 1000000,
+      spatial: false,
+      lights: ["spot", "point"]
+    },
+    // Material, "ADBE Material Options Group" (3D AV layers; hidden on 2D,
+    // and a value survives switching 3D off and on).
+    {
+      path: ["ADBE Material Options Group", "ADBE Casts Shadows"],
+      on: "material",
+      dimensions: 1,
+      temporalDimensions: 1,
+      min: 0,
+      max: 2,
+      spatial: false,
+      integer: true,
+      static: true,
+      default: 0
+    },
+    {
+      path: ["ADBE Material Options Group", "ADBE Accepts Shadows"],
+      on: "material",
+      dimensions: 1,
+      temporalDimensions: 1,
+      min: 0,
+      max: 2,
+      spatial: false,
+      integer: true,
+      static: true,
+      default: 1
+    },
+    {
+      path: ["ADBE Material Options Group", "ADBE Accepts Lights"],
+      on: "material",
+      dimensions: 1,
+      temporalDimensions: 1,
+      min: 0,
+      max: 1,
+      spatial: false,
+      integer: true,
+      static: true,
+      default: 1
+    },
+    {
+      path: ["ADBE Material Options Group", "ADBE Light Transmission"],
+      on: "material",
+      dimensions: 1,
+      temporalDimensions: 1,
+      min: 0,
+      max: 100,
+      spatial: false,
+      default: 0
+    },
+    {
+      path: ["ADBE Material Options Group", "ADBE Ambient Coefficient"],
+      on: "material",
+      dimensions: 1,
+      temporalDimensions: 1,
+      min: 0,
+      max: 100,
+      spatial: false,
+      default: 100
+    },
+    {
+      path: ["ADBE Material Options Group", "ADBE Diffuse Coefficient"],
+      on: "material",
+      dimensions: 1,
+      temporalDimensions: 1,
+      min: 0,
+      max: 100,
+      spatial: false,
+      default: 50
+    },
+    {
+      path: ["ADBE Material Options Group", "ADBE Specular Coefficient"],
+      on: "material",
+      dimensions: 1,
+      temporalDimensions: 1,
+      min: 0,
+      max: 100,
+      spatial: false,
+      default: 50
+    },
+    {
+      path: ["ADBE Material Options Group", "ADBE Shininess Coefficient"],
+      on: "material",
+      dimensions: 1,
+      temporalDimensions: 1,
+      min: 0,
+      max: 100,
+      spatial: false,
+      default: 5
+    },
+    {
+      path: ["ADBE Material Options Group", "ADBE Metal Coefficient"],
+      on: "material",
+      dimensions: 1,
+      temporalDimensions: 1,
+      min: 0,
+      max: 100,
+      spatial: false,
+      default: 100
+    }
+  ],
+  // Transform properties AE hides (and refuses to write) by light type, and on
+  // one-node cameras. An ambient light has no usable transform.
+  hiddenTransforms: {
+    oneNode: ["ADBE Anchor Point"],
+    parallel: ["ADBE Rotate X", "ADBE Rotate Y", "ADBE Rotate Z", "ADBE Orientation"],
+    point: [
+      "ADBE Anchor Point",
+      "ADBE Rotate X",
+      "ADBE Rotate Y",
+      "ADBE Rotate Z",
+      "ADBE Orientation"
+    ],
+    ambient: [
+      "ADBE Anchor Point",
+      "ADBE Position",
+      "ADBE Position_0",
+      "ADBE Position_1",
+      "ADBE Position_2",
+      "ADBE Rotate X",
+      "ADBE Rotate Y",
+      "ADBE Rotate Z",
+      "ADBE Orientation"
+    ]
+  },
+  // Options a renderer other than the default hides, by layer kind or light
+  // type (AE 26.5). Inspection does not carry the renderer: host check only.
+  rendererHidden: {
+    "ADBE Calder": {
+      camera: [
+        "ADBE Camera Blur Level",
+        "ADBE Iris Shape",
+        "ADBE Iris Rotation",
+        "ADBE Iris Roundness",
+        "ADBE Iris Aspect Ratio",
+        "ADBE Iris Diffraction Fringe",
+        "ADBE Iris Highlight Gain",
+        "ADBE Iris Highlight Threshold",
+        "ADBE Iris Hightlight Saturation"
+      ],
+      parallel: [
+        "ADBE Light Falloff Type",
+        "ADBE Light Falloff Start",
+        "ADBE Light Falloff Distance"
+      ],
+      point: ["ADBE Casts Shadows", "ADBE Light Shadow Darkness", "ADBE Light Shadow Diffusion"],
+      material: ["ADBE Light Transmission"]
+    },
+    "ADBE Ernst": {
+      camera: [
+        "ADBE Camera Depth of Field",
+        "ADBE Camera Focus Distance",
+        "ADBE Camera Aperture",
+        "ADBE Camera Blur Level",
+        "ADBE Iris Shape",
+        "ADBE Iris Rotation",
+        "ADBE Iris Roundness",
+        "ADBE Iris Aspect Ratio",
+        "ADBE Iris Diffraction Fringe",
+        "ADBE Iris Highlight Gain",
+        "ADBE Iris Highlight Threshold",
+        "ADBE Iris Hightlight Saturation"
+      ],
+      parallel: [
+        "ADBE Light Falloff Type",
+        "ADBE Light Falloff Start",
+        "ADBE Light Falloff Distance"
+      ],
+      material: ["ADBE Light Transmission"]
+    }
+  },
+  // A new camera's aperture as a fraction of the comp width (AE's own default).
+  cameraAperture: 0.0131819460067,
   // Edits allowed on existing cameras and lights (besides markers and the
   // non-AV switches). Scale and Opacity exist there only as hidden properties.
   cameraLight: {
@@ -1032,6 +1456,25 @@ export const BATCH_CONTRACT = {
     },
     // A comp-size white solid with Adjustment Layer on, centered and spanning the comp.
     createAdjustment: { ref: "ref", name: "name" },
+    // Camera and light creation (AE 26.5: addCamera/addLight need name and
+    // centre; the host writes zoom/position/point of interest explicitly).
+    createCamera: {
+      ref: "ref",
+      name: "optionalName",
+      position: "optionalVector3",
+      pointOfInterest: "optionalVector3",
+      zoom: "optionalCameraZoom",
+      oneNode: "optionalBoolean"
+    },
+    createLight: {
+      ref: "ref",
+      name: "optionalName",
+      type: "lightType",
+      position: "optionalVector3",
+      pointOfInterest: "optionalVector3",
+      intensity: "optionalIntensity",
+      color: "optionalRgb"
+    },
     // Place an existing project CompItem as a layer in the target comp (D18).
     placeComp: {
       ref: "ref",
@@ -1609,7 +2052,8 @@ export interface BatchMarker {
 export type PropertyPath =
   | (typeof BATCH_CONTRACT.properties)[number]["path"]
   | (typeof BATCH_CONTRACT.threeDProperties)[number]["path"]
-  | (typeof BATCH_CONTRACT.separatedProperties)[number]["path"];
+  | (typeof BATCH_CONTRACT.separatedProperties)[number]["path"]
+  | (typeof BATCH_CONTRACT.optionProperties)[number]["path"];
 // The triple is Position on a 3D layer.
 export type PropertyValue = number | Pair | [number, number, number];
 export type FillRule = keyof typeof BATCH_CONTRACT.fillRules;
@@ -1855,6 +2299,25 @@ export type BatchOperation =
     }
   | { op: "createSolid"; ref: string; name: string; size: Pair; fill: Rgb; position: Pair }
   | { op: "createAdjustment"; ref: string; name: string }
+  | {
+      op: "createCamera";
+      ref: string;
+      name: string | null;
+      position: [number, number, number] | null;
+      pointOfInterest: [number, number, number] | null;
+      zoom: number | null;
+      oneNode: boolean | null;
+    }
+  | {
+      op: "createLight";
+      ref: string;
+      name: string | null;
+      type: keyof typeof BATCH_CONTRACT.lightTypes;
+      position: [number, number, number] | null;
+      pointOfInterest: [number, number, number] | null;
+      intensity: number | null;
+      color: Rgb | null;
+    }
   | {
       op: "placeComp";
       ref: string;
@@ -2329,7 +2792,8 @@ function ref(value: unknown): value is string {
 export type PropertySpec =
   | (typeof BATCH_CONTRACT.properties)[number]
   | (typeof BATCH_CONTRACT.separatedProperties)[number]
-  | (typeof BATCH_CONTRACT.threeDProperties)[number];
+  | (typeof BATCH_CONTRACT.threeDProperties)[number]
+  | (typeof BATCH_CONTRACT.optionProperties)[number];
 export function propertySpec(path: unknown): PropertySpec | undefined {
   if (!Array.isArray(path) || path.length !== 2) return undefined;
   return (
@@ -2341,8 +2805,19 @@ export function propertySpec(path: unknown): PropertySpec | undefined {
     ) ??
     BATCH_CONTRACT.threeDProperties.find(
       (spec) => spec.path[0] === path[0] && spec.path[1] === path[1]
+    ) ??
+    BATCH_CONTRACT.optionProperties.find(
+      (spec) => spec.path[0] === path[0] && spec.path[1] === path[1]
     )
   );
+}
+// The option table entry for a matchName path, when it is one. Both path
+// parts compare: "ADBE Casts Shadows" exists in the light and material groups.
+export function optionSpec(
+  path: unknown
+): (typeof BATCH_CONTRACT.optionProperties)[number] | undefined {
+  const spec = propertySpec(path);
+  return spec !== undefined && "on" in spec ? spec : undefined;
 }
 function valueMatches(value: unknown, spec: PropertySpec): boolean {
   return spec.dimensions === 1
@@ -2351,16 +2826,27 @@ function valueMatches(value: unknown, spec: PropertySpec): boolean {
         ("threeDDimensions" in spec && vector(value, spec.threeDDimensions, spec.min, spec.max));
 }
 // Whether an operation may edit a camera or light. path: the matchName path of
-// a transform property operation, undefined for every other operation.
+// a transform property operation, undefined for every other operation. Option
+// paths pass only when the option belongs to cameras or lights (material
+// options refuse here); the camera-vs-light kind check runs where the layer
+// kind is known (core validator, host preflight).
 export function cameraLightEditAllowed(op: string, path?: readonly string[]): boolean {
   const { operations, propertyOperations, hiddenProperties } = BATCH_CONTRACT.cameraLight;
   if ((operations as readonly string[]).includes(op)) return true;
-  return (
-    path !== undefined &&
-    (propertyOperations as readonly string[]).includes(op) &&
-    propertySpec(path) !== undefined &&
-    !(hiddenProperties as readonly string[]).includes(path[1]!)
-  );
+  if (path === undefined || !(propertyOperations as readonly string[]).includes(op)) return false;
+  if ((hiddenProperties as readonly string[]).includes(path[1]!)) return false;
+  const spec = propertySpec(path);
+  if (spec === undefined) return false;
+  return !("on" in spec) || spec.on === "camera" || spec.on === "light";
+}
+// Whether AE hides a transform property on this camera or light.
+export function transformHidden(
+  layer: { lightType: string | null; oneNode: boolean | null },
+  path: readonly string[]
+): boolean {
+  const hidden: Record<string, readonly string[]> = BATCH_CONTRACT.hiddenTransforms;
+  const list = hidden[layer.oneNode === true ? "oneNode" : (layer.lightType ?? "")];
+  return path[0] === "ADBE Transform Group" && list !== undefined && list.includes(path[1]!);
 }
 // Transform properties AE only offers on 3D layers, cameras and lights.
 export function threeDOnly(path: readonly string[]): boolean {
@@ -2541,6 +3027,18 @@ function field(value: unknown, kind: string): boolean {
       return vector(value, 2, -100000, 100000);
     case "optionalPair":
       return value === null || vector(value, 2, -100000, 100000);
+    case "optionalVector3":
+      return value === null || vector(value, 3, -100000, 100000);
+    case "optionalCameraZoom":
+      return value === null || number(value, 1, 1000000);
+    case "optionalBoolean":
+      return value === null || typeof value === "boolean";
+    case "lightType":
+      return typeof value === "string" && own(BATCH_CONTRACT.lightTypes, value);
+    case "optionalIntensity":
+      return value === null || number(value, -100000, 100000);
+    case "optionalRgb":
+      return value === null || vector(value, 3, 0, 1);
     case "optionalCopyLayer":
       return value === null || copyLayerField(value);
     case "size":
@@ -4062,6 +4560,31 @@ export function batchProblem(
         if ("ref" in source && !refs.has(source.ref))
           return problem("VALIDATION_FAILED", "Layer reference must be created before use.", index);
       }
+      if (op.op === "createCamera") {
+        // A one-node camera has no point of interest (AE hides it).
+        if (op.oneNode === true && op.pointOfInterest !== null)
+          return problem(
+            "INVALID_VALUE",
+            "A one-node camera has no point of interest; omit pointOfInterest or oneNode.",
+            index
+          );
+      }
+      if (op.op === "createLight") {
+        // AE hides Position and the point of interest on ambient lights, and
+        // the point of interest on point lights; writing them throws.
+        if (op.type === "ambient" && (op.position !== null || op.pointOfInterest !== null))
+          return problem(
+            "INVALID_VALUE",
+            "An ambient light has no position or point of interest; omit both.",
+            index
+          );
+        if (op.type === "point" && op.pointOfInterest !== null)
+          return problem(
+            "INVALID_VALUE",
+            "A point light has no point of interest; omit pointOfInterest.",
+            index
+          );
+      }
       if (op.op === "placeComp") {
         const above = op.above as LayerTarget | null;
         if (above !== null && "ref" in above && !refs.has(above.ref))
@@ -4494,6 +5017,17 @@ export function batchProblem(
         continue;
       }
       if (op.op === "setExpression") {
+        if (op.effect === null) {
+          // Static options take no expression (AE reports canSetExpression
+          // false for them even when visible, so the flag decides).
+          const option = optionSpec(op.property);
+          if (option !== undefined && "static" in option && option.static === true)
+            return problem(
+              "UNSUPPORTED",
+              "This option takes no expression; set it as a static value.",
+              index
+            );
+        }
         const issue =
           op.effect === null ? undefined : effectProblem(op, layer, refs, effectRefs, index);
         if (issue) return issue;
@@ -4568,6 +5102,50 @@ export function batchProblem(
       )
         continue;
       const spec = propertySpec(op.path)!;
+      const option = optionSpec(op.path);
+      if (option !== undefined) {
+        // Static options take no keys or key ease (UNSUPPORTED); AE refuses
+        // keyframe operations on them natively.
+        if (
+          "static" in option &&
+          option.static === true &&
+          (op.op === "setKeyframes" || op.op === "removeKeyframes" || op.op === "setKeyEase")
+        )
+          return problem(
+            "UNSUPPORTED",
+            "This option cannot be keyframed; set it as a static value.",
+            index
+          );
+        // Hold-only options accept only HOLD interpolation (AE 26.5).
+        if ("hold" in option && option.hold === true) {
+          if (
+            op.op === "setKeyframes" &&
+            (op.keys as BatchKey[]).some((key) => key.interpolation !== "hold")
+          )
+            return problem(
+              "INVALID_VALUE",
+              'This option keeps only hold keys; omit the ease or use "hold".',
+              index
+            );
+          if (op.op === "setKeyEase" && (op.ease as BatchEase).interpolation !== "hold")
+            return problem(
+              "INVALID_VALUE",
+              'This option keeps only hold keys; use ease "hold".',
+              index
+            );
+        }
+        // Integer options refuse fractional values (AE truncates silently).
+        if ("integer" in option && option.integer === true) {
+          const values =
+            op.op === "setProperty"
+              ? [op.value]
+              : op.op === "setKeyframes"
+                ? (op.keys as BatchKey[]).map((key) => key.value)
+                : [];
+          if (values.some((value) => typeof value !== "number" || !Number.isInteger(value)))
+            return problem("INVALID_VALUE", "This option takes whole numbers only.", index);
+        }
+      }
       if (op.op === "setProperty" && !valueMatches(op.value, spec))
         return problem(
           "INVALID_VALUE",
@@ -4880,13 +5458,21 @@ function copyOperationProblem(
         "copyAnimation accepts at most " + limits.maxProperties + " property paths.",
         index
       );
-    for (const path of props)
+    for (const path of props) {
+      // Lens, light and material options are not copyable (UNSUPPORTED).
+      if (optionSpec(path.split("/")) !== undefined)
+        return problem(
+          "UNSUPPORTED",
+          "copyAnimation refuses camera, light and material options; set them on the target directly.",
+          index
+        );
       if (!(limits.roots as readonly string[]).includes(path.split("/")[0]!))
         return problem(
           "INVALID_VALUE",
           "copyAnimation property paths start at " + limits.roots.join(", ") + ".",
           index
         );
+    }
   } else if (op.effects !== null) {
     const selectors = op.effects as (number | string)[];
     if (selectors.length > BATCH_CONTRACT.limits.inspectEffects)

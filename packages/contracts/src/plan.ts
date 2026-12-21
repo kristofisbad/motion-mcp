@@ -116,10 +116,59 @@ export const THREE_D_ALIASES = {
   rotationY: BATCH_CONTRACT.threeDProperties[1].path,
   orientation: BATCH_CONTRACT.threeDProperties[2].path
 } as const;
+// Camera lens, light and material option aliases, derived from the contract
+// table so the served list cannot drift from it. Both path parts decide:
+// "ADBE Casts Shadows" exists in the light and the material group.
+function optionPath(on: "camera" | "light" | "material", matchName: string) {
+  const spec = BATCH_CONTRACT.optionProperties.find(
+    (entry) => entry.on === on && entry.path[1] === matchName
+  );
+  if (!spec) throw new Error("Unknown option " + on + "/" + matchName);
+  return spec.path;
+}
+export const OPTION_ALIASES = {
+  // Camera lens options.
+  zoom: optionPath("camera", "ADBE Camera Zoom"),
+  depthOfField: optionPath("camera", "ADBE Camera Depth of Field"),
+  focusDistance: optionPath("camera", "ADBE Camera Focus Distance"),
+  aperture: optionPath("camera", "ADBE Camera Aperture"),
+  blurLevel: optionPath("camera", "ADBE Camera Blur Level"),
+  irisShape: optionPath("camera", "ADBE Iris Shape"),
+  irisRotation: optionPath("camera", "ADBE Iris Rotation"),
+  irisRoundness: optionPath("camera", "ADBE Iris Roundness"),
+  irisAspectRatio: optionPath("camera", "ADBE Iris Aspect Ratio"),
+  irisDiffractionFringe: optionPath("camera", "ADBE Iris Diffraction Fringe"),
+  highlightGain: optionPath("camera", "ADBE Iris Highlight Gain"),
+  highlightThreshold: optionPath("camera", "ADBE Iris Highlight Threshold"),
+  highlightSaturation: optionPath("camera", "ADBE Iris Hightlight Saturation"),
+  // Light options.
+  lightIntensity: optionPath("light", "ADBE Light Intensity"),
+  lightColor: optionPath("light", "ADBE Light Color"),
+  coneAngle: optionPath("light", "ADBE Light Cone Angle"),
+  coneFeather: optionPath("light", "ADBE Light Cone Feather 2"),
+  lightFalloff: optionPath("light", "ADBE Light Falloff Type"),
+  falloffRadius: optionPath("light", "ADBE Light Falloff Start"),
+  falloffDistance: optionPath("light", "ADBE Light Falloff Distance"),
+  lightCastsShadows: optionPath("light", "ADBE Casts Shadows"),
+  shadowDarkness: optionPath("light", "ADBE Light Shadow Darkness"),
+  shadowDiffusion: optionPath("light", "ADBE Light Shadow Diffusion"),
+  // Material options (3D AV layers).
+  castsShadows: optionPath("material", "ADBE Casts Shadows"),
+  acceptsShadows: optionPath("material", "ADBE Accepts Shadows"),
+  acceptsLights: optionPath("material", "ADBE Accepts Lights"),
+  lightTransmission: optionPath("material", "ADBE Light Transmission"),
+  ambient: optionPath("material", "ADBE Ambient Coefficient"),
+  diffuse: optionPath("material", "ADBE Diffuse Coefficient"),
+  specularIntensity: optionPath("material", "ADBE Specular Coefficient"),
+  specularShininess: optionPath("material", "ADBE Shininess Coefficient"),
+  metal: optionPath("material", "ADBE Metal Coefficient")
+} as const;
+export type OptionAlias = keyof typeof OPTION_ALIASES;
 export const KEY_PROPERTY_ALIASES = {
   ...PROPERTY_ALIASES,
   ...SEPARATED_POSITION_ALIASES,
-  ...THREE_D_ALIASES
+  ...THREE_D_ALIASES,
+  ...OPTION_ALIASES
 } as const;
 export type KeyPropertyAlias = keyof typeof KEY_PROPERTY_ALIASES;
 export const NAMED_EASE_CLASSES = ["linear", "hold", "ease", "easeIn", "easeOut"] as const;
@@ -130,6 +179,12 @@ export type NamedEaseClass = (typeof NAMED_EASE_CLASSES)[number];
 // setKeyEase (D27): a named class, or custom with per-side descriptors.
 export type PlanEase =
   { ease: NamedEaseClass } | { ease: "custom"; incoming: TemporalEase[]; outgoing: TemporalEase[] };
+// setKeyframes keys and setKeyEase may omit the ease on hold-only options
+// (depthOfField, irisShape, lightFalloff); it compiles to hold. Any other
+// property needs an explicit ease (planProblem refuses the omission).
+export type OptionalPlanEase =
+  | { ease?: NamedEaseClass }
+  | { ease: "custom"; incoming: TemporalEase[]; outgoing: TemporalEase[] };
 export const STAGGER_ORDERS = ["given", "topToBottom", "bottomToTop"] as const;
 export type StaggerOrder = (typeof STAGGER_ORDERS)[number];
 // Macro operations exist only in submitted plans. The core expands them from
@@ -147,11 +202,12 @@ export const PLAN_LIMITS = {
 const STROKE_DETAIL_FIELDS = ["lineCap", "lineJoin", "miterLimit", "dashes"] as const;
 // D27: keys may also carry optional spatial interpolation (position/anchor
 // only): "linear" zeroes tangents manually, "bezier" takes inTangent/
-// outTangent, "auto"/"continuous" let AE derive them.
+// outTangent, "auto"/"continuous" let AE derive them. value is a "#RRGGBB"
+// string only for the lightColor option (compiled to [r, g, b] 0-1).
 export type PlanKey = {
   frame: number;
-  value: PropertyValue;
-} & PlanEase & {
+  value: PropertyValue | string;
+} & OptionalPlanEase & {
     spatial?: SpatialMode;
     inTangent?: Pair | [number, number, number];
     outTangent?: Pair | [number, number, number];
@@ -303,6 +359,30 @@ export type PlanOperation =
     } & ShapeGeometry)
   | { op: "createNull"; ref: string; name?: string; position: Pair }
   | { op: "createSolid"; ref: string; name?: string; size: Pair; fill: string; position: Pair }
+  // Camera and light creation. Defaults keep the Z=0 plane looking unchanged:
+  // zoom = comp width * 50 / 36, pointOfInterest = [w/2, h/2, 0], position =
+  // [w/2, h/2, -zoom] (camera) resp. [w/2, h/2, -w*25/36] (light), intensity
+  // 100, color #FFFFFF. oneNode hides the point of interest; ambient lights
+  // have no position or point of interest, point lights no point of interest.
+  | {
+      op: "createCamera";
+      ref: string;
+      name?: string;
+      position?: [number, number, number];
+      pointOfInterest?: [number, number, number];
+      zoom?: number;
+      oneNode?: boolean;
+    }
+  | {
+      op: "createLight";
+      ref: string;
+      name?: string;
+      type: "parallel" | "spot" | "point" | "ambient";
+      position?: [number, number, number];
+      pointOfInterest?: [number, number, number];
+      intensity?: number;
+      color?: string;
+    }
   // A PNG/JPEG the user named by absolute local path; size fits it into a box.
   // like matches another layer's transform, parent, timing, blend mode and track matte; position is optional with like.
   | {
@@ -330,7 +410,8 @@ export type PlanOperation =
       op: "setProperty";
       layer: LayerTarget;
       property: KeyPropertyAlias;
-      value: PropertyValue;
+      // A "#RRGGBB" string only for the lightColor option.
+      value: PropertyValue | string;
     }
   | {
       op: "setKeyframes";
@@ -347,12 +428,13 @@ export type PlanOperation =
       frames: number[];
     }
   // D27: re-ease existing keys in place; frames omitted targets every key.
+  // The ease may be omitted on hold-only options (compiles to hold).
   | ({
       op: "setKeyEase";
       layer: LayerTarget;
       property: KeyPropertyAlias;
       frames?: number[];
-    } & PlanEase)
+    } & OptionalPlanEase)
   // D27: separate/join the layer's Position dimensions.
   | { op: "setSeparateDimensions"; layer: LayerTarget; separate: boolean }
   // D27: auto-orientation mode (2D layers only, like every write).
@@ -1035,7 +1117,15 @@ function planSelectorToBatch(selector: PlanTextSelectorPatch): TextSelectorPatch
   };
 }
 // The plan ease as a batch ease (D27: shared by setKeyframes keys and setKeyEase).
-export function temporalEase(key: PlanEase, path: PropertyPath): BatchEase {
+// An omitted ease compiles to hold on hold-only options; planProblem refuses
+// the omission everywhere else, so the throw here is unreachable.
+export function temporalEase(key: OptionalPlanEase, path: PropertyPath): BatchEase {
+  if (key.ease === undefined) {
+    const spec = propertySpec(path);
+    if (spec !== undefined && "hold" in spec && spec.hold === true)
+      return { interpolation: "hold" };
+    throw new Error("ease omitted on a property that is not hold-only");
+  }
   if (key.ease === "custom")
     return {
       interpolation: "bezier",
@@ -1057,10 +1147,15 @@ export function temporalEase(key: PlanEase, path: PropertyPath): BatchEase {
     outgoing: Array.from({ length: dimensions }, () => ({ speed: 0, influence }))
   };
 }
+// A "#RRGGBB" plan value compiles to the batch's [r, g, b] 0-1 (lightColor
+// option); planProblem refuses strings on every other property.
+function planValue(value: PropertyValue | string): PropertyValue {
+  return typeof value === "string" ? colorRgb(value) : value;
+}
 export function temporalKey(key: PlanKey, path: PropertyPath): BatchKey {
   return {
     frame: key.frame,
-    value: key.value,
+    value: planValue(key.value),
     ...temporalEase(key, path),
     ...(key.spatial === undefined
       ? {}
@@ -1289,6 +1384,27 @@ export function planOperations(
       return { ...op, name: op.name ?? op.ref, fill: colorRgb(op.fill) };
     if (op.op === "createNull" || op.op === "createAdjustment" || op.op === "duplicate")
       return { ...op, name: op.name ?? op.ref };
+    if (op.op === "createCamera")
+      return {
+        op: "createCamera",
+        ref: op.ref,
+        name: op.name ?? op.ref,
+        position: op.position ?? null,
+        pointOfInterest: op.pointOfInterest ?? null,
+        zoom: op.zoom ?? null,
+        oneNode: op.oneNode ?? null
+      };
+    if (op.op === "createLight")
+      return {
+        op: "createLight",
+        ref: op.ref,
+        name: op.name ?? op.ref,
+        type: op.type,
+        position: op.position ?? null,
+        pointOfInterest: op.pointOfInterest ?? null,
+        intensity: op.intensity ?? null,
+        color: op.color === undefined ? null : colorRgb(op.color)
+      };
     if (op.op === "precompose")
       return {
         op: "precompose",
@@ -1711,7 +1827,8 @@ export function planOperations(
       };
     }
     const path = KEY_PROPERTY_ALIASES[op.property];
-    if (op.op === "setProperty") return { op: op.op, layer: op.layer, path, value: op.value };
+    if (op.op === "setProperty")
+      return { op: op.op, layer: op.layer, path, value: planValue(op.value) };
     if (op.op === "removeKeyframes") return { op: op.op, layer: op.layer, path, frames: op.frames };
     return {
       op: op.op,
@@ -1828,14 +1945,16 @@ export function planProblem(
       createShape: ["ref", "shape", "fill", "position"],
       createNull: ["ref", "position"],
       createSolid: ["ref", "size", "fill", "position"],
+      createCamera: ["ref"],
+      createLight: ["ref", "type"],
       createImage: own(op, "like") ? ["ref", "file", "like"] : ["ref", "file", "position"],
       createAdjustment: ["ref"],
       placeComp: ["ref", "comp"],
       setProperty: ["layer", "property", "value"],
       setKeyframes: ["layer", "property", "keys"],
       removeKeyframes: ["layer", "property", "frames"],
-      // Stage 17 item 4 (D27).
-      setKeyEase: ["layer", "property", "ease"],
+      // Stage 17 item 4 (D27); the ease is optional on hold-only options.
+      setKeyEase: ["layer", "property"],
       setSeparateDimensions: ["layer", "separate"],
       setAutoOrient: ["layer", "mode"],
       setParent: ["layer", "parent"],
@@ -1963,94 +2082,105 @@ export function planProblem(
                       ? own(op, "like")
                         ? ["name", "position", "size"]
                         : ["name", "size"]
-                      : op.op === "placeComp"
-                        ? ["name", "position", "startFrame", "above"]
-                        : op.op === "createShape" && op.shape === "rect"
-                          ? ["name", "roundness"]
-                          : op.op === "createShape" && op.shape === "star"
-                            ? ["name", "outerRoundness", "innerRoundness", "rotation"]
-                            : op.op === "createShape" && op.shape === "path"
-                              ? ["name", "geometry", "contours", "fillRule"]
-                              : op.op === "addEffect"
-                                ? ["effectRef", "name", "params", "outputCycle"]
-                                : op.op === "addMarkers"
-                                  ? ["replaceOwned"]
-                                  : op.op === "ownerAction"
-                                    ? ["ref", "name", "params"]
-                                    : op.op === "setLayerStyle"
-                                      ? [
-                                          ...BATCH_CONTRACT.layerStyles.writable[
-                                            op.style as LayerStyleName
-                                          ].fields,
-                                          ...((
-                                            BATCH_CONTRACT.layerStyles.refusedFields as Record<
-                                              string,
-                                              readonly string[]
-                                            >
-                                          )[op.style as string] ?? [])
-                                        ]
-                                      : op.op === "setExpression"
-                                        ? ["effect"]
-                                        : op.op === "setParent"
-                                          ? ["keep"]
-                                          : op.op === "centerAnchor"
-                                            ? ["frame"]
-                                            : op.op === "copyAnimation"
-                                              ? ["properties", "timing", "expressions"]
-                                              : op.op === "copyEffects"
-                                                ? ["effects", "keys", "replace"]
-                                                : op.op === "recolor"
-                                                  ? ["comps", "skipComps", "layers"]
-                                                  : op.op === "fitFont"
-                                                    ? ["keep", "respace", "frame"]
-                                                    : op.op === "addMask"
-                                                      ? ["ref"]
-                                                      : op.op === "createFolder"
-                                                        ? ["parent"]
-                                                        : op.op === "setCompSettings"
-                                                          ? []
-                                                          : op.op === "addShapeModifier"
-                                                            ? ["params", "group"]
-                                                            : op.op === "setKeyframes"
-                                                              ? ["replace"]
-                                                              : op.op === "setKeyEase"
-                                                                ? ["frames", "incoming", "outgoing"]
-                                                                : op.op === "precompose"
-                                                                  ? ["name", "moveAttributes"]
-                                                                  : op.op === "setTimeRemap"
-                                                                    ? ["keys"]
-                                                                    : op.op === "sequenceLayers"
-                                                                      ? [
-                                                                          "overlapFrames",
-                                                                          "startFrame"
-                                                                        ]
-                                                                      : op.op === "importFile"
-                                                                        ? [
-                                                                            "as",
-                                                                            "sequence",
-                                                                            "frameRate",
-                                                                            "folder"
-                                                                          ]
-                                                                        : op.op === "placeItem"
+                      : op.op === "createCamera"
+                        ? ["name", "position", "pointOfInterest", "zoom", "oneNode"]
+                        : op.op === "createLight"
+                          ? ["name", "position", "pointOfInterest", "intensity", "color"]
+                          : op.op === "placeComp"
+                            ? ["name", "position", "startFrame", "above"]
+                            : op.op === "createShape" && op.shape === "rect"
+                              ? ["name", "roundness"]
+                              : op.op === "createShape" && op.shape === "star"
+                                ? ["name", "outerRoundness", "innerRoundness", "rotation"]
+                                : op.op === "createShape" && op.shape === "path"
+                                  ? ["name", "geometry", "contours", "fillRule"]
+                                  : op.op === "addEffect"
+                                    ? ["effectRef", "name", "params", "outputCycle"]
+                                    : op.op === "addMarkers"
+                                      ? ["replaceOwned"]
+                                      : op.op === "ownerAction"
+                                        ? ["ref", "name", "params"]
+                                        : op.op === "setLayerStyle"
+                                          ? [
+                                              ...BATCH_CONTRACT.layerStyles.writable[
+                                                op.style as LayerStyleName
+                                              ].fields,
+                                              ...((
+                                                BATCH_CONTRACT.layerStyles.refusedFields as Record<
+                                                  string,
+                                                  readonly string[]
+                                                >
+                                              )[op.style as string] ?? [])
+                                            ]
+                                          : op.op === "setExpression"
+                                            ? ["effect"]
+                                            : op.op === "setParent"
+                                              ? ["keep"]
+                                              : op.op === "centerAnchor"
+                                                ? ["frame"]
+                                                : op.op === "copyAnimation"
+                                                  ? ["properties", "timing", "expressions"]
+                                                  : op.op === "copyEffects"
+                                                    ? ["effects", "keys", "replace"]
+                                                    : op.op === "recolor"
+                                                      ? ["comps", "skipComps", "layers"]
+                                                      : op.op === "fitFont"
+                                                        ? ["keep", "respace", "frame"]
+                                                        : op.op === "addMask"
+                                                          ? ["ref"]
+                                                          : op.op === "createFolder"
+                                                            ? ["parent"]
+                                                            : op.op === "setCompSettings"
+                                                              ? []
+                                                              : op.op === "addShapeModifier"
+                                                                ? ["params", "group"]
+                                                                : op.op === "setKeyframes"
+                                                                  ? ["replace"]
+                                                                  : op.op === "setKeyEase"
+                                                                    ? [
+                                                                        "frames",
+                                                                        "ease",
+                                                                        "incoming",
+                                                                        "outgoing"
+                                                                      ]
+                                                                    : op.op === "precompose"
+                                                                      ? ["name", "moveAttributes"]
+                                                                      : op.op === "setTimeRemap"
+                                                                        ? ["keys"]
+                                                                        : op.op === "sequenceLayers"
                                                                           ? [
-                                                                              "comp",
-                                                                              "name",
-                                                                              "position",
-                                                                              "startFrame",
-                                                                              "above"
+                                                                              "overlapFrames",
+                                                                              "startFrame"
                                                                             ]
-                                                                          : op.op ===
-                                                                              "replaceFootage"
-                                                                            ? ["sequence"]
-                                                                            : op.op ===
-                                                                                "convertToShapes"
-                                                                              ? ["ref"]
+                                                                          : op.op === "importFile"
+                                                                            ? [
+                                                                                "as",
+                                                                                "sequence",
+                                                                                "frameRate",
+                                                                                "folder"
+                                                                              ]
+                                                                            : op.op === "placeItem"
+                                                                              ? [
+                                                                                  "comp",
+                                                                                  "name",
+                                                                                  "position",
+                                                                                  "startFrame",
+                                                                                  "above"
+                                                                                ]
                                                                               : op.op ===
-                                                                                    "rename" ||
-                                                                                  op.op ===
-                                                                                    "renameItem"
-                                                                                ? ["expressions"]
-                                                                                : ["name"];
+                                                                                  "replaceFootage"
+                                                                                ? ["sequence"]
+                                                                                : op.op ===
+                                                                                    "convertToShapes"
+                                                                                  ? ["ref"]
+                                                                                  : op.op ===
+                                                                                        "rename" ||
+                                                                                      op.op ===
+                                                                                        "renameItem"
+                                                                                    ? [
+                                                                                        "expressions"
+                                                                                      ]
+                                                                                    : ["name"];
     const optionalFields =
       creation ||
       op.op === "addEffect" ||
@@ -2168,6 +2298,25 @@ export function planProblem(
       (typeof op.property !== "string" || !own(KEY_PROPERTY_ALIASES, op.property))
     )
       return issue("PROPERTY_NOT_FOUND", "Unsupported property alias.", index);
+    if (
+      op.op === "setProperty" &&
+      typeof op.property === "string" &&
+      own(KEY_PROPERTY_ALIASES, op.property)
+    ) {
+      // lightColor takes "#RRGGBB"; every other property refuses strings.
+      const spec = propertySpec(KEY_PROPERTY_ALIASES[op.property as KeyPropertyAlias]);
+      const option = spec !== undefined && "on" in spec ? spec : undefined;
+      const isColor = option !== undefined && "color" in option && option.color === true;
+      if (isColor) {
+        if (typeof op.value !== "string" || !HEX_COLOR.test(op.value))
+          return issue("INVALID_VALUE", "setProperty value must be #RRGGBB for lightColor.", index);
+      } else if (typeof op.value === "string")
+        return issue(
+          "INVALID_VALUE",
+          "setProperty value is a number or vector; only lightColor takes #RRGGBB.",
+          index
+        );
+    }
     const color = op.op === "createText" && record(op.style) ? op.style.fill : op.fill;
     if (
       own(BATCH_CONTRACT.layerTypes, op.op) &&
@@ -2176,9 +2325,48 @@ export function planProblem(
       op.op !== "createAdjustment" &&
       op.op !== "placeComp" &&
       op.op !== "placeItem" &&
+      op.op !== "createCamera" &&
+      op.op !== "createLight" &&
       (typeof color !== "string" || !/^#[0-9a-fA-F]{6}$/.test(color))
     )
       return issue("INVALID_VALUE", "Colors must be #RRGGBB.", index);
+    if (
+      op.op === "createLight" &&
+      own(op, "color") &&
+      (typeof op.color !== "string" || !/^#[0-9a-fA-F]{6}$/.test(op.color))
+    )
+      return issue("INVALID_VALUE", "Colors must be #RRGGBB.", index);
+    if (op.op === "createLight" && typeof op.type !== "string")
+      return issue(
+        "INVALID_VALUE",
+        "createLight needs a type: parallel, spot, point or ambient.",
+        index
+      );
+    if (
+      op.op === "createCamera" &&
+      own(op, "oneNode") &&
+      op.oneNode === true &&
+      own(op, "pointOfInterest")
+    )
+      return issue(
+        "INVALID_VALUE",
+        "A one-node camera has no point of interest; omit pointOfInterest or oneNode.",
+        index
+      );
+    if (op.op === "createLight") {
+      if (op.type === "ambient" && (own(op, "position") || own(op, "pointOfInterest")))
+        return issue(
+          "INVALID_VALUE",
+          "An ambient light has no position or point of interest; omit both.",
+          index
+        );
+      if (op.type === "point" && own(op, "pointOfInterest"))
+        return issue(
+          "INVALID_VALUE",
+          "A point light has no point of interest; omit pointOfInterest.",
+          index
+        );
+    }
     if (
       op.op === "createComp" &&
       own(op, "background") &&
@@ -2923,6 +3111,9 @@ export function planProblem(
       // D27: spatial key fields are valid only on spatial properties, and
       // tangents only with spatial "bezier".
       const keySpec = propertySpec(KEY_PROPERTY_ALIASES[op.property as KeyPropertyAlias]);
+      const keyOption = keySpec !== undefined && "on" in keySpec ? keySpec : undefined;
+      const keyColor = keyOption !== undefined && "color" in keyOption && keyOption.color === true;
+      const keyHold = keyOption !== undefined && "hold" in keyOption && keyOption.hold === true;
       for (const [keyIndex, key] of op.keys.entries()) {
         if (
           !record(key) ||
@@ -2930,7 +3121,9 @@ export function planProblem(
             key,
             key.ease === "custom"
               ? ["frame", "value", "ease", "incoming", "outgoing"]
-              : ["frame", "value", "ease"],
+              : key.ease === undefined
+                ? ["frame", "value"]
+                : ["frame", "value", "ease"],
             ["spatial", "inTangent", "outTangent"]
           )
         )
@@ -2938,11 +3131,36 @@ export function planProblem(
             "INVALID_VALUE",
             "keys[" +
               keyIndex +
-              "] needs exactly frame, value and ease (custom eases also incoming and outgoing, plus optional spatial/inTangent/outTangent).",
+              "] needs exactly frame, value and ease (custom eases also incoming and outgoing, plus optional spatial/inTangent/outTangent; hold-only options may omit the ease).",
             index
           );
-        if (typeof key.ease !== "string" || !(EASE_CLASSES as readonly string[]).includes(key.ease))
+        if (
+          key.ease !== undefined &&
+          (typeof key.ease !== "string" || !(EASE_CLASSES as readonly string[]).includes(key.ease))
+        )
           return issue("INVALID_VALUE", "Unknown ease class.", index);
+        if (key.ease === undefined && !keyHold)
+          return issue(
+            "INVALID_VALUE",
+            "keys[" +
+              keyIndex +
+              "] needs an ease class; only hold-only options (depthOfField, irisShape, lightFalloff) may omit it.",
+            index
+          );
+        // lightColor takes "#RRGGBB"; every other property refuses strings.
+        if (keyColor) {
+          if (typeof key.value !== "string" || !HEX_COLOR.test(key.value))
+            return issue(
+              "INVALID_VALUE",
+              "keys[" + keyIndex + "] value must be #RRGGBB for lightColor.",
+              index
+            );
+        } else if (typeof key.value === "string")
+          return issue(
+            "INVALID_VALUE",
+            "keys[" + keyIndex + "] value is a number or vector; only lightColor takes #RRGGBB.",
+            index
+          );
         if (key.ease === "custom" && (!temporalArray(key.incoming) || !temporalArray(key.outgoing)))
           return issue("INVALID_VALUE", "Invalid custom temporal easing.", index);
         if (own(key, "spatial")) {
@@ -2988,11 +3206,21 @@ export function planProblem(
       }
     }
     if (op.op === "setKeyEase") {
+      const easeSpec = propertySpec(KEY_PROPERTY_ALIASES[op.property as KeyPropertyAlias]);
+      const easeOption = easeSpec !== undefined && "on" in easeSpec ? easeSpec : undefined;
+      const easeHold = easeOption !== undefined && "hold" in easeOption && easeOption.hold === true;
       if (
-        typeof op.ease !== "string" ||
-        !(EASE_CLASSES as readonly string[]).includes(op.ease as EaseClass)
+        op.ease !== undefined &&
+        (typeof op.ease !== "string" ||
+          !(EASE_CLASSES as readonly string[]).includes(op.ease as EaseClass))
       )
         return issue("INVALID_VALUE", "Unknown ease class.", index);
+      if (op.ease === undefined && !easeHold)
+        return issue(
+          "INVALID_VALUE",
+          "setKeyEase needs an ease class; only hold-only options (depthOfField, irisShape, lightFalloff) may omit it.",
+          index
+        );
       if (op.ease === "custom" && (!temporalArray(op.incoming) || !temporalArray(op.outgoing)))
         return issue("INVALID_VALUE", "Invalid custom temporal easing.", index);
       if (
@@ -3310,7 +3538,9 @@ const valueSchema = {
     { type: "number", minimum: -1000000, maximum: 1000000 },
     vectorSchema(2, -1000000, 1000000),
     // [x, y, z]: 3D layers only (position, anchorPoint, scale, orientation).
-    vectorSchema(3, -1000000, 1000000)
+    vectorSchema(3, -1000000, 1000000),
+    // "#RRGGBB": the lightColor option only (planProblem refuses it elsewhere).
+    colorSchema
   ]
 };
 // D27: setProperty/setKeyframes/removeKeyframes/setKeyEase also accept the
@@ -3732,6 +3962,31 @@ const operationSchemas = [
   objectSchema({ op: { const: "createAdjustment" }, ref: refSchema, name: nameSchema }, ["name"]),
   objectSchema(
     {
+      op: { const: "createCamera" },
+      ref: refSchema,
+      name: nameSchema,
+      position: vectorSchema(3, -100000, 100000),
+      pointOfInterest: vectorSchema(3, -100000, 100000),
+      zoom: { type: "number", minimum: 1, maximum: 1000000 },
+      oneNode: { type: "boolean" }
+    },
+    ["name", "position", "pointOfInterest", "zoom", "oneNode"]
+  ),
+  objectSchema(
+    {
+      op: { const: "createLight" },
+      ref: refSchema,
+      name: nameSchema,
+      type: { enum: Object.keys(BATCH_CONTRACT.lightTypes) },
+      position: vectorSchema(3, -100000, 100000),
+      pointOfInterest: vectorSchema(3, -100000, 100000),
+      intensity: { type: "number", minimum: -100000, maximum: 100000 },
+      color: colorSchema
+    },
+    ["name", "position", "pointOfInterest", "intensity", "color"]
+  ),
+  objectSchema(
+    {
       op: { const: "placeComp" },
       ref: refSchema,
       comp: { type: "integer", minimum: 1, maximum: Number.MAX_SAFE_INTEGER },
@@ -3766,7 +4021,8 @@ const operationSchemas = [
                 ease: { enum: NAMED_EASE_CLASSES },
                 ...spatialKeyFields
               },
-              ["spatial", "inTangent", "outTangent"]
+              // The ease may be omitted on hold-only options (compiles to hold).
+              ["ease", "spatial", "inTangent", "outTangent"]
             ),
             objectSchema(
               {
@@ -4501,7 +4757,8 @@ const operationSchemas = [
       },
       ease: { enum: NAMED_EASE_CLASSES }
     },
-    ["frames"]
+    // The ease may be omitted on hold-only options (compiles to hold).
+    ["frames", "ease"]
   ),
   objectSchema(
     {
@@ -4775,6 +5032,8 @@ export const EDIT_PLAN_SCHEMA = objectSchema({
 export const DETAIL_OPERATIONS = [
   "setBlendMode",
   "setLayerStyle",
+  "createCamera",
+  "createLight",
   "addMask",
   "setMask",
   "setMaskKeys",

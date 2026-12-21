@@ -92,6 +92,8 @@ test("validatePlan refuses other layer kinds and locked layers", () => {
     const av = type !== "camera" && type !== "light";
     const context = contextWith({
       type,
+      lightType: type === "light" ? "spot" : null,
+      oneNode: type === "camera" ? false : null,
       textAnimators: null,
       vectors: type === "shape" ? { complete: true, items: [] } : null,
       effects: av ? { complete: true, items: [] } : null,

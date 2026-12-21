@@ -141,8 +141,10 @@ const PLAN_NAMES = {
   "{shape?: MaskShape, mode?: MaskMode, inverted?: bool, feather?: [n,n], expansion?: number -16000..16000, opacity?: number 0..100, name?: string}":
     "Partial<MaskSpec>",
   "[n,n] | [n,n,n]": "Vec",
-  // Longest first: the plain list is a prefix of this one.
-  "anchorPoint|position|scale|rotation|opacity|positionX|positionY|positionZ|rotationX|rotationY|orientation":
+  // Longest first: the plain list is a prefix of this one. The full alias list
+  // (transform, separated, 3D and camera/light/material options) abbreviates
+  // to Prop so the inlined core signatures stay small.
+  "anchorPoint|position|scale|rotation|opacity|positionX|positionY|positionZ|rotationX|rotationY|orientation|zoom|depthOfField|focusDistance|aperture|blurLevel|irisShape|irisRotation|irisRoundness|irisAspectRatio|irisDiffractionFringe|highlightGain|highlightThreshold|highlightSaturation|lightIntensity|lightColor|coneAngle|coneFeather|lightFalloff|falloffRadius|falloffDistance|lightCastsShadows|shadowDarkness|shadowDiffusion|castsShadows|acceptsShadows|acceptsLights|lightTransmission|ambient|diffuse|specularIntensity|specularShininess|metal":
     "Prop",
   "anchorPoint|position|scale|rotation|opacity": "Prop",
   "linear|hold|ease|easeIn|easeOut": "Ease",
@@ -226,6 +228,10 @@ const TIME_NOTES =
 const CONVERT_NOTES =
   "Convert to shapes (D35): {layer, ref?} turns one text layer or one vector footage layer (AI/EPS/PDF/SVG source) into an editable shape layer via AE's own Layer > Create command (Create Shapes from Text / Create Shapes from Vector Layer), run once on that layer alone. ref names the new shape layer for later ops; the result reports {createdLayerId, sourceLayerId}. The source layer stays in the comp with its video switch off (never deleted). Keyed or expression-driven Source Text converts as it stands on the current frame. Refuses locked layers, 3D layers, and any other layer kind; a localized AE without the English menu command refuses UNSUPPORTED.";
 const OP_NOTES: Record<string, string> = {
+  createCamera:
+    "Creates a camera layer {ref, name?, position?: [x,y,z], pointOfInterest?: [x,y,z], zoom?, oneNode?: bool}. Defaults keep the Z=0 plane unchanged: zoom = comp width * 50 / 36, pointOfInterest = [w/2, h/2, 0], position = [w/2, h/2, -zoom]; the host writes all three explicitly. oneNode true makes a one-node camera (auto-orient off) and hides the point of interest, so pointOfInterest with oneNode refuses INVALID_VALUE. Later ops can target the ref with the camera option aliases (zoom, depthOfField, focusDistance, aperture, blurLevel, irisShape, irisRotation, irisRoundness, irisAspectRatio, irisDiffractionFringe, highlightGain, highlightThreshold, highlightSaturation). Depth of field needs depthOfField 1 with focusDistance and aperture.",
+  createLight:
+    "Creates a light layer {ref, name?, type: parallel|spot|point|ambient, position?, pointOfInterest?, intensity?, color?: #RRGGBB}. Defaults: position [w/2, h/2, -w*25/36], pointOfInterest [w/2, h/2, 0], intensity 100, color #FFFFFF; the host sets the type first, then writes only visible properties. ambient refuses position and pointOfInterest; point refuses pointOfInterest (INVALID_VALUE). Environment lights are not offered. Adding any light turns off AE's default lighting, so 3D layers go dark without a light on them: usually add an ambient fill. Lights only affect 3D layers. Shadows need lightCastsShadows 1 on the light, castsShadows 1 on the caster and acceptsShadows 1 on the receiver. Light option aliases: lightIntensity, lightColor, coneAngle, coneFeather (spot), lightFalloff 1 none/2 smooth/3 inverse square (hold keys only), falloffRadius/falloffDistance (need lightFalloff above 1), lightCastsShadows (static), shadowDarkness, shadowDiffusion (spot, point).",
   addMask: MASK_NOTES,
   setMask: MASK_NOTES,
   setMaskKeys: MASK_NOTES,
@@ -311,7 +317,7 @@ const planDescription = (expressions: boolean) =>
   "Apply one EditPlan as one undo step (dryRun compiles only); errors name operationIndex and hint.\n" +
   "plan: target {compId, expectRevision}|{project: true, expectRevision}; intent ≤200 chars; operations ≤300.\n" +
   "Types: Layer = {id}|{ref}; Effect = {ref}|{index, matchName}; Justify = left|center|right; ColorKeys = {frame, value: #RRGGBB, ease}[]; Dashes = null|{pattern: 1-3 {dash, gap}, offset?} (0-16000 or 1-60 keys); PathGeom = {vertices, inTangents, outTangents, closed}; Params = {[name]: number|bool|string}.\n" +
-  "Prop = anchorPoint|position|scale|rotation|opacity|positionX/Y/Z|rotationX/Y|orientation.\n" +
+  "Prop = anchorPoint|position|scale|rotation|opacity|positionX/Y/Z|rotationX/Y|orientation + camera/light/material options (ae_capabilities properties; lightColor #RRGGBB; static options take no keys; depthOfField/irisShape/lightFalloff hold keys only).\n" +
   "Units: px; scale %; Vec = [x,y], 3D [x,y,z]; rotation deg; opacity 0-100. Custom ease: incoming/outgoing hold 1 {speed, influence}/side (3 for scale); first incoming/last outgoing speed 0. setFill/setStroke: vector patches an inspected path, group+index adds one.\n" +
   "Ops:\n" +
   CORE_OP_LINES +
@@ -649,7 +655,7 @@ function capabilities(): JsonValue {
     unsupported: [
       ...(expr ? [] : ["expressions"]),
       "third-party effects (remove, enable or reorder only) and mask, custom or button effect parameters",
-      "creating cameras and lights, their lens/light options and 3D materials (existing ones can be moved, rotated, renamed, retimed, reordered, parented and duplicated)",
+      "environment lights, camera focus area/split blur, and reflection, transparency and refraction material options",
       "saving the project"
     ]
   };

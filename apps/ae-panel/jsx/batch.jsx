@@ -178,7 +178,17 @@ function writeSpec(path) {
     spec = contract.batch.threeDProperties[i];
     if (path[0] === spec.path[0] && path[1] === spec.path[1]) return spec;
   }
+  for (i = 0; i < contract.batch.optionProperties.length; i += 1) {
+    spec = contract.batch.optionProperties[i];
+    if (path[0] === spec.path[0] && path[1] === spec.path[1]) return spec;
+  }
   return null;
+}
+// The option table entry for a matchName path, when it is one. Both path
+// parts compare: "ADBE Casts Shadows" exists in two groups.
+function optionSpec(path) {
+  var spec = writeSpec(path);
+  return spec !== null && own(spec, "on") ? spec : null;
 }
 function writeValueMatches(value, spec) {
   if (spec.dimensions === 1) return boundedNumber(value, spec.min, spec.max);
@@ -196,19 +206,22 @@ function spatialLayer(layer) {
   return !!layer.threeDLayer || cameraOrLight(layer);
 }
 // Whether an operation may edit a camera or light (contract.batch.cameraLight).
+// Option paths pass only for camera/light options; the camera-vs-light kind
+// check runs in preflight where the layer kind is known.
 function cameraLightEditAllowed(op) {
   var rules = contract.batch.cameraLight,
-    path = op.path;
+    path = op.path,
+    spec;
   if (listed(rules.operations, op.op)) return true;
   if (op.op === "setExpression") {
     if (op.effect !== null) return false;
     path = op.property;
   }
-  return (
-    listed(rules.propertyOperations, op.op) &&
-    writeSpec(path) !== null &&
-    !listed(rules.hiddenProperties, path[1])
-  );
+  if (!listed(rules.propertyOperations, op.op)) return false;
+  if (listed(rules.hiddenProperties, path[1])) return false;
+  spec = writeSpec(path);
+  if (spec === null) return false;
+  return !own(spec, "on") || spec.on === "camera" || spec.on === "light";
 }
 // Transform properties AE only offers on 3D layers, cameras and lights.
 function threeDOnly(path) {
@@ -694,6 +707,13 @@ function batchField(value, type) {
   if (type === "index") return integer(value, 1);
   if (type === "pair") return vectorMatches(value, 2, -100000, 100000);
   if (type === "optionalPair") return value === null || vectorMatches(value, 2, -100000, 100000);
+  if (type === "optionalVector3") return value === null || vectorMatches(value, 3, -100000, 100000);
+  if (type === "optionalCameraZoom") return value === null || boundedNumber(value, 1, 1000000);
+  if (type === "optionalBoolean") return value === null || typeof value === "boolean";
+  if (type === "lightType")
+    return typeof value === "string" && own(contract.batch.lightTypes, value);
+  if (type === "optionalIntensity") return value === null || boundedNumber(value, -100000, 100000);
+  if (type === "optionalRgb") return value === null || vectorMatches(value, 3, 0, 1);
   if (type === "optionalCopyLayer") return value === null || batchField(value, "copyLayer");
   if (type === "optionalLayer") return value === null || batchField(value, "layer");
   if (type === "size") return vectorMatches(value, 2, 1, 32000);
@@ -1616,13 +1636,21 @@ function validateCopyOperation(op, compId, refs, index) {
         "copyAnimation accepts at most " + limits.maxProperties + " property paths.",
         index
       );
-    for (i = 0; i < op.properties.length; i += 1)
+    for (i = 0; i < op.properties.length; i += 1) {
+      // Lens, light and material options are not copyable (UNSUPPORTED).
+      if (optionSpec(op.properties[i].split("/")) !== null)
+        batchFail(
+          "UNSUPPORTED",
+          "copyAnimation refuses camera, light and material options; set them on the target directly.",
+          index
+        );
       if (!copyRootAllowed(limits.roots, op.properties[i].split("/")[0]))
         batchFail(
           "INVALID_VALUE",
           "copyAnimation property paths start at " + limits.roots.join(", ") + ".",
           index
         );
+    }
   } else if (op.effects !== null) {
     if (op.effects.length > contract.batch.limits.inspectEffects)
       batchFail("LIMIT_EXCEEDED", "Too many effect selectors in copyEffects.", index);
@@ -2567,6 +2595,7 @@ function validateBatch(batch) {
     names,
     key,
     spec,
+    option,
     identity,
     easeDimensions,
     count,
@@ -2736,6 +2765,13 @@ function validateBatch(batch) {
           "setExpression takes a transform property path, or an effect with a parameter name.",
           i
         );
+      if (op.effect === null) {
+        // Static options take no expression (their canSetExpression is always
+        // false, so the contract flag decides, not the native test).
+        option = optionSpec(op.property);
+        if (option !== null && own(option, "static") && option["static"] === true)
+          batchFail("UNSUPPORTED", "This option takes no expression; set it as a static value.", i);
+      }
       if (typeof op.expression === "string" && expressionTextProblem(op.expression) !== "")
         batchFail("UNSUPPORTED", "setExpression: " + expressionTextProblem(op.expression), i);
     }
@@ -2798,6 +2834,31 @@ function validateBatch(batch) {
     ) {
       if (op.op === "duplicate" && own(op.layer, "ref") && !own(refs, "$" + op.layer.ref))
         batchFail("VALIDATION_FAILED", "Layer reference must be created before use.", i);
+      if (op.op === "createCamera") {
+        // A one-node camera has no point of interest (AE hides it).
+        if (op.oneNode === true && op.pointOfInterest !== null)
+          batchFail(
+            "INVALID_VALUE",
+            "A one-node camera has no point of interest; omit pointOfInterest or oneNode.",
+            i
+          );
+      }
+      if (op.op === "createLight") {
+        // AE hides Position and the point of interest on ambient lights, and
+        // the point of interest on point lights; writing them throws.
+        if (op.type === "ambient" && (op.position !== null || op.pointOfInterest !== null))
+          batchFail(
+            "INVALID_VALUE",
+            "An ambient light has no position or point of interest; omit both.",
+            i
+          );
+        if (op.type === "point" && op.pointOfInterest !== null)
+          batchFail(
+            "INVALID_VALUE",
+            "A point light has no point of interest; omit pointOfInterest.",
+            i
+          );
+      }
       if (
         op.op === "placeComp" &&
         op.above !== null &&
@@ -3209,6 +3270,38 @@ function validateBatch(batch) {
       )
         continue;
       spec = writeSpec(op.path);
+      option = optionSpec(op.path);
+      if (option !== null) {
+        // Static options take no keys or key ease; hold-only options accept
+        // only HOLD interpolation; integer options refuse fractions.
+        if (
+          own(option, "static") &&
+          option["static"] === true &&
+          (op.op === "setKeyframes" || op.op === "removeKeyframes" || op.op === "setKeyEase")
+        )
+          batchFail("UNSUPPORTED", "This option cannot be keyframed; set it as a static value.", i);
+        if (own(option, "hold") && option.hold === true) {
+          if (op.op === "setKeyframes")
+            for (j = 0; j < op.keys.length; j += 1)
+              if (op.keys[j].interpolation !== "hold")
+                batchFail(
+                  "INVALID_VALUE",
+                  'This option keeps only hold keys; omit the ease or use "hold".',
+                  i
+                );
+          if (op.op === "setKeyEase" && op.ease.interpolation !== "hold")
+            batchFail("INVALID_VALUE", 'This option keeps only hold keys; use ease "hold".', i);
+        }
+        if (own(option, "integer") && option.integer === true) {
+          if (op.op === "setProperty") {
+            if (typeof op.value !== "number" || op.value % 1 !== 0)
+              batchFail("INVALID_VALUE", "This option takes whole numbers only.", i);
+          } else if (op.op === "setKeyframes")
+            for (j = 0; j < op.keys.length; j += 1)
+              if (typeof op.keys[j].value !== "number" || op.keys[j].value % 1 !== 0)
+                batchFail("INVALID_VALUE", "This option takes whole numbers only.", i);
+        }
+      }
       if (op.op === "setProperty" && !writeValueMatches(op.value, spec))
         batchFail("INVALID_VALUE", "Value does not match the property dimensions or range.", i);
       if (op.op === "setKeyframes" || op.op === "setKeyEase") {
@@ -3505,7 +3598,8 @@ function applyMarkerOperation(op, layer, comp) {
 }
 // expressionCleared: a setExpression earlier in the batch removed the
 // property's expression, so its native expression no longer counts.
-function targetProperty(layer, path, animated, expressionCleared) {
+// shownInPlan: an earlier operation makes a natively hidden option visible.
+function targetProperty(layer, path, animated, expressionCleared, shownInPlan) {
   var property = layer,
     i,
     spec = writeSpec(path),
@@ -3535,9 +3629,16 @@ function targetProperty(layer, path, animated, expressionCleared) {
     fail("UNSUPPORTED", "Expression-driven properties are not writable.");
   if (typeof property.setValue !== "function")
     fail("PROPERTY_NOT_FOUND", "The target property is not writable.");
-  // For example the Position of an ambient light.
-  if (cameraOrLight(layer) && property.canSetExpression === false)
-    fail("UNSUPPORTED", "After Effects hides this property on this camera or light.");
+  // canSetExpression false means hidden, for example the Position of an
+  // ambient light or an option the renderer lacks. Static options always
+  // report false, and an earlier operation may show the property first.
+  if (
+    shownInPlan !== true &&
+    property.canSetExpression === false &&
+    (cameraOrLight(layer) || own(spec, "on")) &&
+    !own(spec, "static")
+  )
+    fail("UNSUPPORTED", "After Effects hides this property on this layer, light type or renderer.");
   if (animated && !property.canVaryOverTime)
     fail("PROPERTY_NOT_ANIMATABLE", "The target property cannot be animated.");
   value = propertyValue(property.value, spec.dimensions);
@@ -3593,7 +3694,7 @@ function nativeKeyState(property, index) {
     incoming: [],
     outgoing: [],
     automatic: false,
-    spatial: property.isSpatial,
+    spatial: spatialValue(property),
     spatialAuto: false,
     spatialContinuous: false,
     spatialIncoming: [],
@@ -3608,7 +3709,7 @@ function nativeKeyState(property, index) {
     state.automatic =
       property.keyTemporalAutoBezier(index) || property.keyTemporalContinuous(index);
   }
-  if (property.isSpatial) {
+  if (state.spatial) {
     state.spatialAuto = property.keySpatialAutoBezier(index);
     state.spatialContinuous = property.keySpatialContinuous(index);
     state.spatialIncoming = property.keyInSpatialTangent(index).slice(0);
@@ -6317,6 +6418,7 @@ function preflightBatch(batch) {
     parent,
     ancestor,
     property,
+    option,
     times,
     states,
     state,
@@ -6335,6 +6437,15 @@ function preflightBatch(batch) {
     // Layers whose 3D switch this batch changes or defines: identity -> boolean.
     threeDState = {},
     threeDSwitched = {},
+    // Created lights' types and cameras' one-node flag: identity -> value.
+    createdLightTypes = {},
+    createdOneNode = {},
+    // Falloff state per light identity: {on: boolean} - whether Falloff is not
+    // None (a keyed falloff counts when any key is above 1).
+    falloffState = {},
+    copyEnds,
+    // Lights whose Falloff this batch writes: identity -> true.
+    falloffWritten = {},
     // Layers whose auto-orientation this batch sets: identity -> toward camera.
     cameraFacing = {};
   batchRefAliases = {};
@@ -6393,6 +6504,138 @@ function preflightBatch(batch) {
         "The 3D switch changed earlier in this plan; copyAnimation this layer in a later plan."
       );
   }
+  // The layer kind an option check needs: native cameras/lights, created
+  // refs by their creation op, everything else an AV layer.
+  function layerKindOf(identity, layer) {
+    if (layer) {
+      if (layer instanceof CameraLayer) return "camera";
+      if (layer instanceof LightLayer) return "light";
+      return "av";
+    }
+    if (createdTypes[identity] === "createCamera") return "camera";
+    if (createdTypes[identity] === "createLight") return "light";
+    return "av";
+  }
+  // The light type name of a native or same-plan created light.
+  function lightTypeOf(identity, layer) {
+    var key;
+    if (own(createdLightTypes, identity)) return createdLightTypes[identity];
+    if (layer && layer instanceof LightLayer && typeof LightType !== "undefined") {
+      for (key in contract.batch.lightTypes)
+        if (
+          own(contract.batch.lightTypes, key) &&
+          LightType[contract.batch.lightTypes[key]] === layer.lightType
+        )
+          return key;
+    }
+    return null;
+  }
+  // Whether Falloff is not None on this light: the native value and keys, or
+  // the state same-plan writes left (a keyed falloff counts when any key is
+  // above 1). Reading a hidden property's value is safe; the light-type check
+  // refuses ambient lights before this runs.
+  function falloffIsOn(identity, layer) {
+    var state, group, prop, k, v;
+    if (own(falloffState, identity)) return falloffState[identity].on;
+    state = { on: false };
+    if (layer) {
+      group = layer.property("ADBE Light Options Group");
+      prop = group ? group.property("ADBE Light Falloff Type") : null;
+      if (prop) {
+        try {
+          v = prop.value;
+          if (typeof v === "number" && v > 1) state.on = true;
+          for (k = 1; k <= prop.numKeys; k += 1) {
+            v = prop.keyValue(k);
+            if (typeof v === "number" && v > 1) state.on = true;
+          }
+        } catch (readError) {
+          state.on = false;
+        }
+      }
+    }
+    falloffState[identity] = state;
+    return state.on;
+  }
+  // Whether an earlier operation shows an option that is still hidden natively:
+  // a material option after the 3D switch, or falloff options after Falloff.
+  function optionShownInPlan(spec, identity, layer) {
+    if (spec.on === "material") return !!layer && !spatialLayer(layer);
+    return own(spec, "needsFalloff") && own(falloffWritten, identity);
+  }
+  // Refuses the transforms AE hides on a light type or a one-node camera.
+  function checkTransformShown(path, identity, layer) {
+    var kind = layerKindOf(identity, layer),
+      name = null;
+    if (kind === "light") name = lightTypeOf(identity, layer);
+    else if (kind === "camera") {
+      if (own(createdOneNode, identity)) name = createdOneNode[identity] ? "oneNode" : null;
+      else if (layer && layer.autoOrient === AutoOrientType[contract.batch.autoOrient.off])
+        name = "oneNode";
+    }
+    if (
+      name !== null &&
+      own(contract.batch.hiddenTransforms, name) &&
+      listed(contract.batch.hiddenTransforms[name], path[1])
+    )
+      fail(
+        "UNSUPPORTED",
+        path[1] +
+          " is hidden on this " +
+          (name === "oneNode" ? "one-node camera." : name + " light.")
+      );
+  }
+  // Lens, light and material option rules, before any write: the option must
+  // belong to the target's kind, the light type must show it, falloff options
+  // need Falloff not None, and static options take no keys.
+  function preflightOption(op, spec, identity, layer) {
+    var kind = layerKindOf(identity, layer),
+      lightType,
+      k;
+    if (spec.on === "camera" && kind !== "camera")
+      fail(
+        "UNSUPPORTED",
+        op.op + " " + spec.path[1] + " is a camera option; target a camera layer."
+      );
+    if (spec.on === "light" && kind !== "light")
+      fail("UNSUPPORTED", op.op + " " + spec.path[1] + " is a light option; target a light layer.");
+    if (spec.on === "material") {
+      if (kind !== "av")
+        fail("UNSUPPORTED", spec.path[1] + " is a material option for 3D AV layers.");
+      if (!isThreeD(identity, layer))
+        fail(
+          "UNSUPPORTED",
+          spec.path[1] + " needs a 3D layer; switch threeD on with setLayerSwitches first."
+        );
+    }
+    if (spec.on === "light" && own(spec, "lights")) {
+      lightType = lightTypeOf(identity, layer);
+      if (!listed(spec.lights, lightType))
+        fail(
+          "UNSUPPORTED",
+          spec.path[1] + " is hidden on a " + (lightType === null ? "this" : lightType) + " light."
+        );
+    }
+    if (rendererHides(comp, spec.on === "light" ? lightTypeOf(identity, layer) : spec.on, spec))
+      fail("UNSUPPORTED", spec.path[1] + " is not available with this composition's 3D renderer.");
+    if (own(spec, "needsFalloff") && spec.needsFalloff === true && !falloffIsOn(identity, layer))
+      fail(
+        "INVALID_VALUE",
+        spec.path[1] +
+          " is hidden while Falloff is None; set lightFalloff to 2 (smooth) or 3 (inverse square) first, in this plan or an earlier one."
+      );
+    if (own(spec, "static") && spec["static"] === true)
+      if (op.op === "setKeyframes" || op.op === "removeKeyframes" || op.op === "setKeyEase")
+        fail("UNSUPPORTED", spec.path[1] + " cannot be keyframed; set it as a static value.");
+    if (own(spec, "hold") && spec.hold === true) {
+      if (op.op === "setKeyframes")
+        for (k = 0; k < op.keys.length; k += 1)
+          if (op.keys[k].interpolation !== "hold")
+            fail("INVALID_VALUE", spec.path[1] + ' keeps only hold keys; use "hold".');
+      if (op.op === "setKeyEase" && op.ease.interpolation !== "hold")
+        fail("INVALID_VALUE", spec.path[1] + ' keeps only hold keys; use "hold".');
+    }
+  }
   function resolve(target, anyKind) {
     var identity = targetIdentity(target),
       layer = null;
@@ -6406,6 +6649,8 @@ function preflightBatch(batch) {
       // A clone's native origin supplies unchanged capabilities and uncached
       // property snapshots. Ordered times/controls are independently copied below.
       layer = refLayer(identity);
+      if (anyKind !== true && layerKindOf(identity, layer) !== "av")
+        fail("UNSUPPORTED", "Cameras and lights do not support this operation.");
     }
     if (own(lockedInPlan, identity) || isLayerLocked(identity, layer))
       fail("LAYER_LOCKED", "The target layer is locked.");
@@ -6557,6 +6802,38 @@ function preflightBatch(batch) {
             originalItems["$" + project().rootFolder.id] = true;
             for (j = 1; j <= project().numItems; j += 1)
               originalItems["$" + project().item(j).id] = true;
+          }
+        }
+        if (op.op === "createCamera" || op.op === "createLight") {
+          if (
+            (op.op === "createCamera" && typeof comp.layers.addCamera !== "function") ||
+            (op.op === "createLight" && typeof comp.layers.addLight !== "function")
+          )
+            fail("UNSUPPORTED", "Native camera/light creation is unavailable.");
+          if (
+            op.op === "createLight" &&
+            (typeof LightType === "undefined" ||
+              typeof LightType[contract.batch.lightTypes[op.type]] === "undefined")
+          )
+            fail("UNSUPPORTED", "This After Effects build lacks the requested light type.");
+          if (
+            op.op === "createCamera" &&
+            op.oneNode === true &&
+            (typeof AutoOrientType === "undefined" ||
+              typeof AutoOrientType[contract.batch.autoOrient.off] === "undefined")
+          )
+            fail("UNSUPPORTED", "This After Effects build lacks one-node cameras.");
+          // Cameras and lights are spatial layers: their transforms take
+          // [x, y, z] and the 3D rotations exist.
+          threeDState["$ref:" + op.ref] = true;
+          // Option state later operations in this batch read: the light type,
+          // the one-node flag and the falloff state (None until written).
+          if (op.op === "createLight") {
+            createdLightTypes["$ref:" + op.ref] = op.type;
+            falloffState["$ref:" + op.ref] = { on: false };
+          }
+          if (op.op === "createCamera") {
+            createdOneNode["$ref:" + op.ref] = op.oneNode === true;
           }
         }
         layerCount += 1;
@@ -6748,7 +7025,7 @@ function preflightBatch(batch) {
             "LAYER_LOCKED",
             "The target layer is locked; unlock it with locked: false before editing."
           );
-        if (layer && !isAvLayer(layer)) {
+        if (layerKindOf(identity, layer) !== "av") {
           for (j = 0; j < contract.batch.layerSwitches.avOnly.length; j += 1)
             if (own(op.switches, contract.batch.layerSwitches.avOnly[j]))
               fail(
@@ -6860,6 +7137,16 @@ function preflightBatch(batch) {
         }
         preflightMarkerOperation(op, comp, markerModels[identity]);
         continue;
+      }
+      // Created refs have no native layer yet for the copy preflights to test.
+      if (op.op === "copyAnimation" || op.op === "copyEffects") {
+        copyEnds = [op.from].concat(op.to);
+        for (j = 0; j < copyEnds.length; j += 1)
+          if (
+            own(copyEnds[j], "ref") &&
+            layerKindOf(targetIdentity(copyEnds[j]), refLayer(targetIdentity(copyEnds[j]))) !== "av"
+          )
+            fail("UNSUPPORTED", "Copy operations refuse cameras and lights.");
       }
       if (op.op === "copyAnimation") {
         refuseSwitchedCopy(op.from);
@@ -7128,6 +7415,19 @@ function preflightBatch(batch) {
             "VALIDATION_FAILED",
             "Cannot edit a property written by copyAnimation in the same plan; split into a later plan."
           );
+        if (op.effect === null) {
+          // Option expressions: static options take none; kind and light-type
+          // visibility refuse like the property operations.
+          option = optionSpec(op.property);
+          if (option !== null) {
+            if (own(option, "static") && option["static"] === true)
+              fail(
+                "UNSUPPORTED",
+                option.path[1] + " takes no expression; set it as a static value."
+              );
+            preflightOption(op, option, identity, layer);
+          } else checkTransformShown(op.property, identity, layer);
+        }
         if (op.effect !== null) {
           if (own(copiedEffects, identity))
             fail(
@@ -7148,7 +7448,8 @@ function preflightBatch(batch) {
           op.effect === null ? null : effectModels[identity],
           expressionModels,
           identity,
-          isThreeD(identity, layer)
+          isThreeD(identity, layer),
+          op.effect === null && option !== null && optionShownInPlan(option, identity, layer)
         );
         continue;
       }
@@ -7217,6 +7518,12 @@ function preflightBatch(batch) {
         threeDState[cloneIdentity] = isThreeD(identity, layer);
         if (own(threeDSwitched, identity)) threeDSwitched[cloneIdentity] = true;
         if (own(cameraFacing, identity)) cameraFacing[cloneIdentity] = cameraFacing[identity];
+        if (own(createdLightTypes, identity))
+          createdLightTypes[cloneIdentity] = createdLightTypes[identity];
+        if (own(createdOneNode, identity)) createdOneNode[cloneIdentity] = createdOneNode[identity];
+        if (own(falloffState, identity))
+          falloffState[cloneIdentity] = { on: falloffState[identity].on };
+        if (own(falloffWritten, identity)) falloffWritten[cloneIdentity] = true;
         if (layer instanceof TextLayer) createdTypes[cloneIdentity] = "createText";
         if (own(textLengths, identity)) textLengths[cloneIdentity] = textLengths[identity];
         if (own(textKeyed, identity)) textKeyed[cloneIdentity] = true;
@@ -7501,6 +7808,7 @@ function preflightBatch(batch) {
       }
       // Stage 17 item 4 (D27): layer-level transform control.
       if (op.op === "setSeparateDimensions") {
+        checkTransformShown(["ADBE Transform Group", "ADBE Position"], identity, layer);
         preflightSeparateDimensions(op, layer, identity, separatedInPlan);
         continue;
       }
@@ -7532,14 +7840,34 @@ function preflightBatch(batch) {
         if (expressionModels[identity + "/" + op.path.join("/")])
           fail("UNSUPPORTED", "Expression-driven properties are not writable.");
       requireThreeDPath(op.path, isThreeD(identity, layer));
+      option = optionSpec(op.path);
+      if (option !== null) preflightOption(op, option, identity, layer);
+      else checkTransformShown(op.path, identity, layer);
       if (layer)
         property = targetProperty(
           layer,
           op.path,
           op.op !== "setProperty",
-          expressionModels[identity + "/" + op.path.join("/")] === false
+          expressionModels[identity + "/" + op.path.join("/")] === false,
+          option !== null && optionShownInPlan(option, identity, layer)
         );
       checkValueLength(op, isThreeD(identity, layer));
+      // Same-plan falloff writes update the modeled state for later falloff
+      // option checks (a keyed falloff counts when any key is above 1).
+      if (option !== null && option.path[1] === "ADBE Light Falloff Type") {
+        if (!own(falloffState, identity))
+          falloffState[identity] = { on: falloffIsOn(identity, layer) };
+        if (op.op === "setProperty") falloffState[identity].on = op.value > 1;
+        // AE keeps the value at the current time when the last key goes, which
+        // is not modelled: refuse the falloff options until the next write.
+        else if (op.op === "removeKeyframes") falloffState[identity].on = false;
+        else if (op.op === "setKeyframes") {
+          if (op.replace === true) falloffState[identity].on = false;
+          for (j = 0; j < op.keys.length; j += 1)
+            if (op.keys[j].value > 1) falloffState[identity].on = true;
+        }
+        falloffWritten[identity] = true;
+      }
       timing = timingModels[identity];
       identity += "/" + op.path.join("/");
       if (!own(models, identity)) {
@@ -7554,7 +7882,7 @@ function preflightBatch(batch) {
               "Keys of a layer stretched earlier in the same batch are unsupported; edit them in a separate plan."
             );
           for (j = 1; j <= property.numKeys; j += 1) {
-            if (property.isSpatial && property.keyRoving(j))
+            if (spatialValue(property) && property.keyRoving(j))
               fail("UNSUPPORTED", "Roving keys are unsupported.");
             time = 0;
             if (timing) time = timing.shift;
@@ -8224,6 +8552,77 @@ function justifyEnum(name) {
   if (name === "center") return ParagraphJustification.CENTER_JUSTIFY;
   if (name === "right") return ParagraphJustification.RIGHT_JUSTIFY;
   fail("INVALID_VALUE", "Unsupported text justification.");
+}
+// Whether the comp's 3D renderer hides an option; kind is camera, material or
+// the light type.
+function rendererHides(comp, kind, spec) {
+  var hidden = contract.batch.rendererHidden;
+  if (kind === null || !own(hidden, comp.renderer)) return false;
+  hidden = hidden[comp.renderer];
+  return own(hidden, kind) && listed(hidden[kind], spec.path[1]);
+}
+// Writes an option a renderer or light type may hide.
+function setShownOption(options, name, value) {
+  var property = options.property(name);
+  if (property && property.canSetExpression) property.setValue(value);
+}
+// Camera creation (AE 26.5): addCamera puts the camera at [0, 0, -zoom] with
+// the point of interest at the centre argument, and its defaults depend on
+// its last dialog, so zoom, position and the point of interest are written
+// explicitly. A one-node camera (auto-orient off) hides the point of interest.
+function applyCreateCamera(comp, op) {
+  var zoom = op.zoom !== null ? op.zoom : (comp.width * 50) / 36,
+    center = [comp.width / 2, comp.height / 2],
+    position = op.position !== null ? op.position : [comp.width / 2, comp.height / 2, -zoom],
+    pointOfInterest =
+      op.pointOfInterest !== null ? op.pointOfInterest : [comp.width / 2, comp.height / 2, 0],
+    layer = comp.layers.addCamera(op.name, center),
+    group = layer.property("ADBE Transform Group"),
+    options = layer.property("ADBE Camera Options Group");
+  options.property("ADBE Camera Zoom").setValue(zoom);
+  setShownOption(options, "ADBE Camera Depth of Field", 0);
+  setShownOption(options, "ADBE Camera Focus Distance", zoom);
+  setShownOption(options, "ADBE Camera Aperture", comp.width * contract.batch.cameraAperture);
+  setShownOption(options, "ADBE Camera Blur Level", 100);
+  group.property("ADBE Position").setValue(position);
+  if (op.oneNode === true) layer.autoOrient = AutoOrientType[contract.batch.autoOrient.off];
+  else group.property("ADBE Anchor Point").setValue(pointOfInterest);
+  return layer;
+}
+// Light creation (AE 26.5): addLight makes a spot at [0, 0, -width*25/36].
+// The type is set first because it decides which properties are visible;
+// only visible properties are written (AE hides the rest and refuses writes).
+function applyCreateLight(comp, op) {
+  var center = [comp.width / 2, comp.height / 2],
+    position =
+      op.position !== null
+        ? op.position
+        : [comp.width / 2, comp.height / 2, (-comp.width * 25) / 36],
+    pointOfInterest =
+      op.pointOfInterest !== null ? op.pointOfInterest : [comp.width / 2, comp.height / 2, 0],
+    layer = comp.layers.addLight(op.name, center),
+    group,
+    options;
+  layer.lightType = LightType[contract.batch.lightTypes[op.type]];
+  group = layer.property("ADBE Transform Group");
+  options = layer.property("ADBE Light Options Group");
+  if (op.type !== "ambient") group.property("ADBE Position").setValue(position);
+  if (op.type !== "ambient" && op.type !== "point")
+    group.property("ADBE Anchor Point").setValue(pointOfInterest);
+  options.property("ADBE Light Intensity").setValue(op.intensity !== null ? op.intensity : 100);
+  options.property("ADBE Light Color").setValue(op.color !== null ? op.color : [1, 1, 1]);
+  setShownOption(options, "ADBE Light Falloff Type", 1);
+  setShownOption(options, "ADBE Light Cone Angle", 90);
+  setShownOption(options, "ADBE Light Cone Feather 2", 50);
+  setShownOption(options, "ADBE Light Shadow Darkness", 100);
+  setShownOption(options, "ADBE Light Shadow Diffusion", 0);
+  // Cannot vary, so canSetExpression says nothing about it.
+  if (
+    op.type !== "ambient" &&
+    !rendererHides(comp, op.type, optionSpec(["ADBE Light Options Group", "ADBE Casts Shadows"]))
+  )
+    options.property("ADBE Casts Shadows").setValue(0);
+  return layer;
 }
 function configureBatchLayer(layer, op, font) {
   var source,
@@ -11042,7 +11441,7 @@ function applySetExpression(op, layer, tokens, comp) {
   property.expression = op.expression;
   evaluateExpressionOrRemove(property, layer, comp, "setExpression");
 }
-function preflightExpression(op, layer, slots, expressionModels, identity, threeD) {
+function preflightExpression(op, layer, slots, expressionModels, identity, threeD, shownInPlan) {
   var key, property, index, slot, effect, model;
   if (op.expression !== null) requireExpressionEngine();
   if (op.effect === null) {
@@ -11051,7 +11450,8 @@ function preflightExpression(op, layer, slots, expressionModels, identity, three
     if (layer) {
       property = expressionTarget(op, layer, null);
       // Still hidden natively when this batch switches the layer to 3D first.
-      if (!threeDOnly(op.property) || spatialLayer(layer)) checkExpressionTarget(property);
+      if (shownInPlan !== true && (!threeDOnly(op.property) || spatialLayer(layer)))
+        checkExpressionTarget(property);
     }
   } else {
     if (slots.sealed) fail("UNSUPPORTED", sealedEffectsMessage());
@@ -14005,6 +14405,8 @@ function applyBatch(batch, result) {
               : comp.layers.addText(op.text);
         else if (op.op === "createShape") layer = comp.layers.addShape();
         else if (op.op === "createNull") layer = comp.layers.addNull(comp.duration);
+        else if (op.op === "createCamera") layer = applyCreateCamera(comp, op);
+        else if (op.op === "createLight") layer = applyCreateLight(comp, op);
         else if (op.op === "createImage") {
           likeTargetComp = comp;
           if (!likeTargetComp && op.like !== null && own(op.like, "compId"))
@@ -14104,6 +14506,8 @@ function applyBatch(batch, result) {
             op,
             i
           );
+        } else if (op.op === "createCamera" || op.op === "createLight") {
+          // applyCreateCamera/applyCreateLight set the name and transform.
         } else configureBatchLayer(layer, op, context.fonts["$" + op.ref]);
       } else {
         layer = context.targets["$ref:" + op.layer.ref];
@@ -14219,7 +14623,7 @@ function applyBatch(batch, result) {
               // Deterministic straight spatial segments for new keys, independent
               // of owner preferences. Existing keys retain their spatial
               // controls; an explicit spatial field overrides them (D27).
-              if (property.isSpatial) {
+              if (spatialValue(property)) {
                 if (own(op.keys[j], "spatial")) applyKeySpatial(property, keyIndex, op.keys[j]);
                 else if (timeIndex(originalTimes, time) < 0) linearSpatialKey(property, keyIndex);
               }

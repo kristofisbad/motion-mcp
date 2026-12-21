@@ -11,6 +11,8 @@ const VISUAL = new Set<string>([
   "createText",
   "createShape",
   "createNull",
+  "createCamera",
+  "createLight",
   "createSolid",
   "createImage",
   "createAdjustment",

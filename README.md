@@ -118,17 +118,17 @@ Tools: `ae_status`, `ae_capabilities`, `ae_list_comps`, `ae_list_items`,
 
 ## Limits
 
-| Area         | Limit                                                                                                                                                          |
-| ------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Plans        | Up to 300 operations and 100 created layers per plan                                                                                                           |
-| Inspection   | Comps up to 1000 layers (larger ones are refused); comps above 200 layers are paged                                                                            |
-| Time         | Requests time out after 30 s, renders after 120 s; the outcome is then reported as unknown and never retried                                                   |
-| New comps    | Size, frame rate and length (up to 120 s) must be given                                                                                                        |
-| Effects      | Built-in effects only, at most 16 per layer and 64 effect operations per plan; third-party effect parameters are reported but not edited                       |
-| Paths        | One contour, up to 256 vertices, coordinates within ±16000 px                                                                                                  |
-| 3D layers    | Everything 2D layers take, plus the 3D switch, X/Y rotation, orientation and Z; existing cameras and lights can be moved, animated and rearranged, not created |
-| Not edited   | Expression-driven properties, masks, custom effect parameters and shape gradients are reported but refused (use the Gradient Ramp effect)                      |
-| Precomposing | Layers go together with their parent and children; layers using track mattes are refused                                                                       |
+| Area         | Limit                                                                                                                                                     |
+| ------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Plans        | Up to 300 operations and 100 created layers per plan                                                                                                      |
+| Inspection   | Comps up to 1000 layers (larger ones are refused); comps above 200 layers are paged                                                                       |
+| Time         | Requests time out after 30 s, renders after 120 s; the outcome is then reported as unknown and never retried                                              |
+| New comps    | Size, frame rate and length (up to 120 s) must be given                                                                                                   |
+| Effects      | Built-in effects only, at most 16 per layer and 64 effect operations per plan; third-party effect parameters are reported but not edited                  |
+| Paths        | One contour, up to 256 vertices, coordinates within ±16000 px                                                                                             |
+| 3D layers    | Everything 2D layers take, plus the 3D switch, X/Y rotation, orientation and Z; cameras and lights can be created and edited, with lens and light options |
+| Not edited   | Expression-driven properties, masks, custom effect parameters and shape gradients are reported but refused (use the Gradient Ramp effect)                 |
+| Precomposing | Layers go together with their parent and children; layers using track mattes are refused                                                                  |
 
 Unsupported state is refused rather than approximated.
 

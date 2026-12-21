@@ -261,6 +261,7 @@ const invalid: {
     operations: [{ op: "setProperty", layer: { id: 431 }, property: "opacity", value: 50 }],
     context: (c) => {
       c.layers[0]!.type = "camera";
+      c.layers[0]!.oneNode = false;
       c.layers[0]!.effects = null;
       c.layers[0]!.maskItems = null;
       c.layers[0]!.textAnimators = null;

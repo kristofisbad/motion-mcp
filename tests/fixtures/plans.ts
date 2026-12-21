@@ -28,6 +28,8 @@ export function planContext(fps = 30): PlanContext {
         id: 431,
         parentId: null,
         type: "text",
+        lightType: null,
+        oneNode: null,
         locked: false,
         threeD: false,
         owned: false,
@@ -2125,5 +2127,212 @@ export function threeDFlipPlan(context: PlanContext): EditPlan {
     },
     { op: "setProperty", layer, property: "anchorPoint", value: [0, 0, 5] },
     { op: "setAutoOrient", layer, mode: "towardCamera" }
+  ]);
+}
+// Cameras, lights and their lens, light and material options. The context
+// holds an existing spot light with Falloff None (id 431) and an existing 2D
+// solid (id 432) for the plans that target inspected layers; the real-AE
+// harness rebinds those ids to its own scratch layers.
+export function camerasLightsContext(): PlanContext {
+  const context = planContext();
+  const lightOption = (matchName: string, value: number) => ({
+    path: ["ADBE Light Options Group", matchName],
+    value,
+    keys: [],
+    expressionEnabled: false,
+    dimensionsSeparated: false,
+    canVaryOverTime: true,
+    rovingKeys: false
+  });
+  context.comp.layerCount = 2;
+  context.layers = [
+    {
+      id: 431,
+      parentId: null,
+      type: "light",
+      lightType: "spot",
+      oneNode: null,
+      locked: false,
+      threeD: false,
+      owned: false,
+      trackMatte: null,
+      timing: { startSeconds: 0, inSeconds: 0, outSeconds: context.comp.durationSeconds },
+      properties: [
+        lightOption("ADBE Light Intensity", 100),
+        lightOption("ADBE Light Falloff Type", 1),
+        lightOption("ADBE Light Falloff Start", 500),
+        lightOption("ADBE Light Falloff Distance", 500)
+      ],
+      vectors: null,
+      effects: null,
+      maskItems: null,
+      textAnimators: null
+    },
+    {
+      id: 432,
+      parentId: null,
+      type: "footage",
+      lightType: null,
+      oneNode: null,
+      locked: false,
+      threeD: false,
+      owned: false,
+      trackMatte: null,
+      timing: { startSeconds: 0, inSeconds: 0, outSeconds: context.comp.durationSeconds },
+      properties: [],
+      vectors: null,
+      effects: { complete: true, items: [] },
+      maskItems: { complete: true, items: [] },
+      textAnimators: null
+    }
+  ];
+  return context;
+}
+export function camerasLightsPlans(context: PlanContext): Record<string, EditPlan> {
+  const light = { id: 431 };
+  const solid = { id: 432 };
+  return {
+    // A camera with the documented defaults (zoom, position, point of interest).
+    cameraDefaults: editPlan(context, [{ op: "createCamera", ref: "cam", name: "Default cam" }]),
+    // A one-node camera with its own position and zoom.
+    oneNodeCamera: editPlan(context, [
+      {
+        op: "createCamera",
+        ref: "one",
+        name: "One node",
+        position: [300, 200, -1500],
+        zoom: 1200,
+        oneNode: true
+      }
+    ]),
+    // All four light types with intensity and color.
+    lightTypes: editPlan(context, [
+      {
+        op: "createLight",
+        ref: "par",
+        name: "Parallel",
+        type: "parallel",
+        intensity: 80,
+        color: "#FF0000"
+      },
+      {
+        op: "createLight",
+        ref: "spot",
+        name: "Spot",
+        type: "spot",
+        intensity: 120,
+        color: "#00FF00",
+        position: [300, 400, -500],
+        pointOfInterest: [960, 540, 0]
+      },
+      {
+        op: "createLight",
+        ref: "point",
+        name: "Point",
+        type: "point",
+        intensity: 60,
+        color: "#0000FF"
+      },
+      {
+        op: "createLight",
+        ref: "amb",
+        name: "Ambient",
+        type: "ambient",
+        intensity: 50,
+        color: "#FFFF00"
+      }
+    ]),
+    // Keys on lens and light options, all on refs created in this plan. The
+    // depthOfField keys omit the ease: hold-only options compile it to hold.
+    optionKeys: editPlan(context, [
+      { op: "createCamera", ref: "cam", name: "Keyed cam" },
+      {
+        op: "setKeyframes",
+        layer: { ref: "cam" },
+        property: "zoom",
+        keys: [
+          { frame: 0, value: 2000, ease: "easeOut" },
+          { frame: 20, value: 3000, ease: "easeIn" }
+        ]
+      },
+      {
+        op: "setKeyframes",
+        layer: { ref: "cam" },
+        property: "focusDistance",
+        keys: [
+          { frame: 0, value: 2000, ease: "linear" },
+          { frame: 20, value: 2600, ease: "linear" }
+        ]
+      },
+      {
+        op: "setKeyframes",
+        layer: { ref: "cam" },
+        property: "depthOfField",
+        keys: [
+          { frame: 0, value: 0 },
+          { frame: 10, value: 1 }
+        ]
+      },
+      { op: "createLight", ref: "lit", name: "Keyed light", type: "spot" },
+      {
+        op: "setKeyframes",
+        layer: { ref: "lit" },
+        property: "lightIntensity",
+        keys: [
+          { frame: 0, value: 100, ease: "linear" },
+          { frame: 15, value: 250, ease: "linear" }
+        ]
+      },
+      {
+        op: "setKeyframes",
+        layer: { ref: "lit" },
+        property: "lightColor",
+        keys: [
+          { frame: 0, value: "#FF0000", ease: "linear" },
+          { frame: 15, value: "#0000FF", ease: "linear" }
+        ]
+      }
+    ]),
+    // Falloff options on an existing light whose Falloff is None: the plan
+    // turns Falloff on earlier in the same plan.
+    existingLightFalloff: editPlan(context, [
+      { op: "setProperty", layer: light, property: "lightFalloff", value: 2 },
+      { op: "setProperty", layer: light, property: "falloffRadius", value: 300 },
+      { op: "setProperty", layer: light, property: "falloffDistance", value: 700 }
+    ]),
+    // Material options on an existing 2D solid switched to 3D in the same plan.
+    existingSolidMaterial: editPlan(context, [
+      { op: "setLayerSwitches", layer: solid, switches: { threeD: true } },
+      { op: "setProperty", layer: solid, property: "castsShadows", value: 1 },
+      { op: "setProperty", layer: solid, property: "acceptsShadows", value: 1 },
+      { op: "setProperty", layer: solid, property: "ambient", value: 40 },
+      { op: "setProperty", layer: solid, property: "metal", value: 60 }
+    ]),
+    // A duplicate of a created light keeps its type and values.
+    duplicateLight: editPlan(context, [
+      {
+        op: "createLight",
+        ref: "orig",
+        name: "Original light",
+        type: "point",
+        intensity: 75,
+        color: "#33CCFF",
+        position: [400, 300, -600]
+      },
+      { op: "duplicate", layer: { ref: "orig" }, ref: "copy", name: "Copied light" }
+    ])
+  };
+}
+// An expression on a light option; the compile script opens the server-side
+// expressions gate for this plan like the ExpressionsPresets fixtures.
+export function camerasLightsExpressionPlan(context: PlanContext): EditPlan {
+  return editPlan(context, [
+    { op: "createLight", ref: "expr", name: "Expression light", type: "spot" },
+    {
+      op: "setExpression",
+      layer: { ref: "expr" },
+      property: "lightIntensity",
+      expression: "100 + 50 * Math.sin(time * 2)"
+    }
   ]);
 }

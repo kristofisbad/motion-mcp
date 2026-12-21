@@ -166,10 +166,24 @@ export interface TextAnimatorsState {
   complete: boolean;
   items: TextAnimatorState[];
 }
+export type LightTypeName = "parallel" | "spot" | "point" | "ambient" | "environment";
+export const LIGHT_TYPE_NAMES: readonly LightTypeName[] = [
+  "parallel",
+  "spot",
+  "point",
+  "ambient",
+  "environment"
+];
 export interface LayerState {
   id: number;
   parentId: number | null;
   type: "text" | "shape" | "null" | "footage" | "precomp" | "camera" | "light";
+  // Lights only: the native light type (environment lights inspect but cannot
+  // be created); null for every other layer. Current hosts always report it.
+  lightType: LightTypeName | null;
+  // Cameras only: true when one-node (auto-orient off hides the point of
+  // interest); null for every other layer. Current hosts always report it.
+  oneNode: boolean | null;
   locked: boolean;
   threeD: boolean;
   owned: boolean;
@@ -813,6 +827,11 @@ export function contextProblem(value: unknown): AgentError | undefined {
       typeof layer.locked !== "boolean" ||
       typeof layer.threeD !== "boolean" ||
       typeof layer.owned !== "boolean" ||
+      (layer.type === "light"
+        ? typeof layer.lightType !== "string" ||
+          !LIGHT_TYPE_NAMES.includes(layer.lightType as LightTypeName)
+        : layer.lightType !== null) ||
+      (layer.type === "camera" ? typeof layer.oneNode !== "boolean" : layer.oneNode !== null) ||
       !markerCounts(layer, "markers") ||
       (layer.canSetCollapseTransformation !== undefined &&
         typeof layer.canSetCollapseTransformation !== "boolean") ||
