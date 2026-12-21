@@ -504,14 +504,14 @@ test("the settings pill shows Model · Level and its menu switches model and lev
   const popup = elements.popup!;
   assert.equal(popup.hidden, false);
   assert.equal(elements["settings-button"]!.getAttribute("aria-expanded"), "true");
-  // Five drill-in rows: Backend, Model, Thinking, Instructions, Expressions.
+  // Six drill-in rows: Backend, Model, Thinking, Instructions, Skills, Expressions.
   assert.deepEqual(
     popup.children.map((item) => item.className),
-    ["item drill", "item drill", "item drill", "item drill", "item drill"]
+    ["item drill", "item drill", "item drill", "item drill", "item drill", "item drill"]
   );
   assert.deepEqual(
     popup.children.map((item) => item.children[0]!.textContent),
-    ["Backend", "Model", "Thinking", "Instructions", "Expressions"]
+    ["Backend", "Model", "Thinking", "Instructions", "Skills", "Expressions"]
   );
   // Open Model page -> back row + four Claude models.
   popup.children[1]!.click();
@@ -1345,10 +1345,10 @@ test("slash commands filter, navigate with keyboard, open pages/levels, and send
     return prevented;
   };
 
-  // "/" shows all 10 commands, first highlighted.
+  // "/" shows all 11 commands, first highlighted.
   fireInput("/");
   assert.equal(popup.hidden, false);
-  assert.equal(popup.children.length, 10);
+  assert.equal(popup.children.length, 11);
   assert.equal(popup.children[0]!.className, "item cmd on");
 
   // "/th" filters to /thinking; Enter opens Thinking page.
@@ -1552,9 +1552,9 @@ test("expressions row shows Off/On, the page saves the choice and names the lega
 
   elements["settings-button"]!.click();
   const popup = elements.popup!;
-  assert.match(popup.children[4]!.textContent, /Expressions/);
-  assert.match(popup.children[4]!.textContent, /Off/);
-  popup.children[4]!.click();
+  assert.match(popup.children[5]!.textContent, /Expressions/);
+  assert.match(popup.children[5]!.textContent, /Off/);
+  popup.children[5]!.click();
   // Back row, Off (checked), On, then the timing note.
   assert.deepEqual(
     popup.children.slice(1, 3).map((item) => item.textContent),
@@ -1573,7 +1573,51 @@ test("expressions row shows Off/On, the page saves the choice and names the lega
   assert.equal(popup.children[2]!.getAttribute("aria-checked"), "true");
   // Back on the settings root the row reads On.
   popup.children[0]!.children[0]!.click();
-  assert.match(popup.children[4]!.textContent, /On/);
+  assert.match(popup.children[5]!.textContent, /On/);
+});
+
+test("skills row counts what is on and the page switches skills, shows problems and opens the folder", async () => {
+  const skills = [
+    { file: "a.md", name: "Lower thirds", description: "Name bars", on: true, problem: null },
+    { file: "b.md", name: "Captions", description: "Word by word", on: false, problem: null },
+    { file: "c.md", name: "c.md", description: "", on: false, problem: "Name missing" }
+  ];
+  let list: typeof skills = [];
+  let opened = 0;
+  const { module, state } = fakeRunner(true, ANTHROPIC_LIST);
+  const skillRunner = {
+    ...module,
+    readSkills: () => list,
+    saveSkillOn: (file: string, on: boolean) => {
+      list = list.map((skill) => (skill.file === file ? { ...skill, on } : skill));
+    },
+    openSkillsFolder: () => void opened++
+  };
+  const { elements, unload } = setup();
+  const { startChat } = await import("../../apps/ae-panel/src/ui/chat");
+  startChat(() => skillRunner, "C:/ext", { host: fakeHost().host });
+  const popup = elements.popup!;
+  elements["settings-button"]!.click();
+  assert.match(popup.children[4]!.textContent, /Skills.*Off/);
+  popup.children[4]!.click();
+  assert.equal(popup.children[1]!.textContent, "No skills yet");
+  popup.children[3]!.children[0]!.click();
+  assert.equal(opened, 1);
+
+  // Files added in the folder show when the panel gets focus again.
+  list = skills;
+  for (const listener of unload) listener();
+  const row = (index: number) => popup.children[index]!;
+  assert.match(row(1).textContent, /Lower thirds.*Name bars/);
+  assert.equal(row(1).getAttribute("aria-checked"), "true");
+  assert.match(row(3).textContent, /Name missing/);
+  row(2).click();
+  assert.equal(row(2).getAttribute("aria-checked"), "true");
+  row(3).click();
+  assert.equal(row(3).getAttribute("aria-checked"), "false", "an unusable file stays off");
+  row(0).children[0]!.click();
+  assert.match(popup.children[4]!.textContent, /2 on/);
+  assert.ok(state);
 });
 
 test("failed key check rolls back to previous key file bytes when one existed", async () => {

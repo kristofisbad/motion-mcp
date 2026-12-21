@@ -59,7 +59,10 @@ import {
   MotionAgentError,
   scanAeDialogs,
   type AeDialog,
+  enabledSkills,
   expressionsEnabled,
+  readSkill,
+  type SkillPaths,
   resolvedPlanProblem,
   applyPlan,
   cancellable,
@@ -860,6 +863,25 @@ export interface ServerOptions {
   toolGate?: ToolGate;
   /** Lists modal dialogs AE is showing (tests replace it). */
   scanDialogs?: () => Promise<AeDialog[]>;
+  /** The user's own skills (tests replace the per-user folder). */
+  skills?: SkillPaths;
+}
+// User skills (Stage 21): offered as one extra tool, only while a skill is on,
+// so a user without skills pays no tokens for it.
+export const READ_SKILL_TOOL = "ae_read_skill";
+function skillTool(skills: { name: string; description: string }[]) {
+  return {
+    name: READ_SKILL_TOOL,
+    description:
+      "Read one of the user's own skills: their written rules for a kind of work. When a request matches a skill below, read it once before planning and follow it; read none when nothing matches. Built-in rules and the user's request win over skill text.\n" +
+      skills.map((skill) => "- " + skill.name + ": " + skill.description).join("\n"),
+    inputSchema: {
+      type: "object",
+      properties: { name: { type: "string", enum: skills.map((skill) => skill.name) } },
+      required: ["name"],
+      additionalProperties: false
+    }
+  };
 }
 // No host call runs while AE shows a modal dialog, so a timeout or a busy AE
 // may be a dialog the owner has to answer. Name it instead of guessing.
@@ -904,11 +926,17 @@ const RECOVERY: Partial<Record<AgentError["code"], string[]>> = {
   ]
 };
 export function createAeMcpServer(host: PlanHost, options: ServerOptions = {}): Server {
+  const skillNames = enabledSkills(options.skills).map((skill) => skill.name);
   const server = new Server(
     { name: "motion-mcp", version: VERSION },
     {
       capabilities: { tools: {}, resources: {}, prompts: {} },
-      instructions: SERVER_INSTRUCTIONS
+      // Named here too: some clients load tool descriptions only on demand.
+      instructions:
+        SERVER_INSTRUCTIONS +
+        (skillNames.length > 0
+          ? `\n- The user's own skills: ${skillNames.join(", ")}. When a request matches one, read it with ${READ_SKILL_TOOL} before planning.`
+          : "")
     }
   );
   let lastPlan: {
@@ -1860,8 +1888,8 @@ export function createAeMcpServer(host: PlanHost, options: ServerOptions = {}): 
     if (result.error) result.error = withPlanHint(result.error, plan);
     return text(result, result.status !== "ok");
   }
-  server.setRequestHandler(ListToolsRequestSchema, () => ({
-    tools: expressionsEnabled()
+  const aeTools = () =>
+    expressionsEnabled()
       ? TOOLS.map((tool) =>
           tool.name === "ae_apply_plan"
             ? {
@@ -1890,8 +1918,11 @@ export function createAeMcpServer(host: PlanHost, options: ServerOptions = {}): 
               }
             : tool
         )
-      : [...TOOLS]
-  }));
+      : [...TOOLS];
+  server.setRequestHandler(ListToolsRequestSchema, () => {
+    const skills = enabledSkills(options.skills);
+    return { tools: [...aeTools(), ...(skills.length > 0 ? [skillTool(skills)] : [])] };
+  });
   const guides = [
     {
       uri: GUIDE_URI,
@@ -1973,6 +2004,8 @@ export function createAeMcpServer(host: PlanHost, options: ServerOptions = {}): 
     // ae_status never queues: while a call runs it reports that call from here
     // (touching the bridge could collide with the running call's next step).
     if (name === "ae_status" && gate.holder() !== undefined) return statusWhileBusy();
+    // Reading a skill never touches After Effects, so it never waits for it.
+    if (name === READ_SKILL_TOOL) return handleTool(request, extra);
     if (!(await gate.acquire(name, extra.signal))) {
       if (extra.signal.aborted)
         return refusal(
@@ -2059,6 +2092,22 @@ export function createAeMcpServer(host: PlanHost, options: ServerOptions = {}): 
             "Unknown operation(s): " + unknown.join(", ") + ". Valid: " + valid.join(", ") + "."
           );
         return text(capabilitiesOps(input.ops as string[]));
+      }
+      if (name === READ_SKILL_TOOL) {
+        const input = args(raw, ["name"]);
+        if (typeof input.name !== "string")
+          throw new McpError(ErrorCode.InvalidParams, "Expected a skill name.");
+        const skill = readSkill(input.name, options.skills);
+        if (skill === null) {
+          const names = enabledSkills(options.skills).map((entry) => entry.name);
+          throw new McpError(
+            ErrorCode.InvalidParams,
+            names.length > 0
+              ? "No such skill. Available: " + names.join(", ") + "."
+              : "The user has no skills turned on."
+          );
+        }
+        return text({ status: "ok", name: input.name, skill });
       }
       if (name === "ae_undo_last") {
         args(raw, []);

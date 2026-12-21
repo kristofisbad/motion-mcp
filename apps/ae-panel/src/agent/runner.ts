@@ -6,7 +6,17 @@ import { spawn as nodeSpawn, type ChildProcessWithoutNullStreams } from "node:ch
 import { readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { listCoveredOwnerActions } from "@motion-mcp/contracts";
-import { expressionsEnabled, userPaths, writeExpressionsSetting } from "@motion-mcp/core";
+import {
+  enabledSkills,
+  ensureSkillsFolder,
+  expressionsEnabled,
+  listSkills,
+  setSkillOn,
+  userPaths,
+  writeExpressionsSetting,
+  type SkillPaths,
+  type UserSkill
+} from "@motion-mcp/core";
 import { writeKeyFileAtomically } from "../../../../scripts/api-key-path.mjs";
 // Pure data plus function bodies at load (no Node 17+ API runs at import), so
 // the CEP node16 bundle can share the model-id rule with the agent process.
@@ -143,6 +153,7 @@ export interface NativeClaudeOptions {
   userDataDir?: string;
   fs?: NativePrepFs;
   resolveComp?: ResolveComp | undefined;
+  skills?: SkillPaths;
 }
 
 export const TOOL_PREFIX = "mcp__motion-mcp__";
@@ -431,6 +442,19 @@ export function saveExpressions(on: boolean, file: string = userPaths().settings
   notifyConfigChange("expressions");
   return effective;
 }
+// The Skills page (Stage 21). Skills are read from disk each time: the user
+// edits them in a text editor while the panel is open.
+export function readSkills(paths?: SkillPaths): UserSkill[] {
+  return listSkills(paths);
+}
+export function saveSkillOn(file: string, on: boolean, paths?: SkillPaths): void {
+  setSkillOn(file, on, paths);
+}
+export function openSkillsFolder(paths?: SkillPaths, spawn: Spawn = nodeSpawn as unknown as Spawn) {
+  const dir = ensureSkillsFolder(paths);
+  const command = process.platform === "win32" ? "explorer.exe" : "open";
+  spawn(command, [dir], { windowsHide: false }).on("error", () => undefined);
+}
 export function getModelCaps(filePath: string = userPaths().modelCapsFile): ModelCaps {
   return readModelCaps(filePath);
 }
@@ -633,6 +657,10 @@ export function createAgent(
   let sessionId: string | null = null;
   let busy = false;
   let pendingRestart = false;
+  // Names and descriptions the running process was started with: it lists
+  // tools once, so a changed set needs a restart (same session).
+  const skillSet = () => JSON.stringify(enabledSkills(nativeOptions?.skills));
+  let startedSkills = "[]";
   // Processes dropped on purpose (model change, dispose): their output and
   // exit must not touch the current turn.
   const retired = new WeakSet<object>();
@@ -747,12 +775,14 @@ export function createAgent(
         if (block.type === "tool_use" && typeof block.id === "string") {
           const name = String(block.name ?? "").replace(TOOL_PREFIX, "");
           tools.set(block.id, name);
-          const input = block.input as { plan?: { intent?: unknown } } | undefined;
+          const input = block.input as { plan?: { intent?: unknown }; name?: unknown } | undefined;
+          // ae_read_skill: the skill it reads, for the panel's step line.
+          const intent = name === "ae_read_skill" ? input?.name : input?.plan?.intent;
           onEvent({
             type: "tool-start",
             id: block.id,
             name,
-            intent: typeof input?.plan?.intent === "string" ? input.plan.intent : null
+            intent: typeof intent === "string" ? intent.slice(0, 200) : null
           });
         }
       }
@@ -800,6 +830,7 @@ export function createAgent(
   configChangeListeners.add(onConfigChange);
   function start(): ChildProcessWithoutNullStreams {
     const userInstructions = readUserInstructions();
+    startedSkills = skillSet();
     let process: ChildProcessWithoutNullStreams;
     if (activeBackend() === "api") {
       process = apiSpawn({
@@ -898,7 +929,7 @@ export function createAgent(
       const message = text.trim();
       if (busy) throw new Error("The assistant is still working on the last message.");
       if (!message) return;
-      if (pendingRestart) {
+      if (pendingRestart || (child !== null && skillSet() !== startedSkills)) {
         pendingRestart = false;
         restartWith(config);
       }

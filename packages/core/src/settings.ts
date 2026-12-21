@@ -51,12 +51,11 @@ export function expressionsEnabled(
     return false;
   }
 }
-/**
- * The panel's Expressions page (D15): writes {"expressions": on} into the
- * settings file, keeping every other key; an unreadable file starts empty.
- * Returns the effective state afterwards (the env and launcher flags still win).
- */
-export function writeExpressionsSetting(on: boolean, file: string = settingsFile()): boolean {
+/** Merges keys into the settings file, keeping every other key; an unreadable file starts empty. */
+export function updateSettings(
+  patch: Record<string, unknown>,
+  file: string = settingsFile()
+): void {
   let settings: Record<string, unknown> = {};
   try {
     const parsed = JSON.parse(readFileSync(file, "utf8")) as unknown;
@@ -67,9 +66,14 @@ export function writeExpressionsSetting(on: boolean, file: string = settingsFile
   }
   mkdirSync(dirname(file), { recursive: true });
   const tmp = file + ".tmp";
-  writeFileSync(tmp, JSON.stringify({ ...settings, expressions: on }, null, 2) + "\n", {
-    mode: 0o600
-  });
+  writeFileSync(tmp, JSON.stringify({ ...settings, ...patch }, null, 2) + "\n", { mode: 0o600 });
   renameSync(tmp, file);
+}
+/**
+ * The panel's Expressions page (D15): writes {"expressions": on}. Returns the
+ * effective state afterwards (the env and launcher flags still win).
+ */
+export function writeExpressionsSetting(on: boolean, file: string = settingsFile()): boolean {
+  updateSettings({ expressions: on }, file);
   return expressionsEnabled(process.env, file);
 }

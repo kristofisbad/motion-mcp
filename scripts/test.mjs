@@ -14,28 +14,31 @@ async function collect(directory) {
   }
   return files.sort();
 }
-const tests = await collect(resolve(root, "tests"));
+// Optional name parts select test files: node scripts/test.mjs skills panel-chat
+const wanted = process.argv.slice(2);
+const tests = (await collect(resolve(root, "tests"))).filter(
+  (path) => wanted.length === 0 || wanted.some((part) => path.includes(part))
+);
 if (tests.length === 0) throw new Error("No automated tests found.");
 await rm(output, { recursive: true, force: true });
 await mkdir(output, { recursive: true });
-const compiled = [];
-for (const test of tests) {
-  const name = relative(resolve(root, "tests"), test).split(sep).join("-").replace(/\.ts$/, ".cjs");
-  const outfile = resolve(output, name);
-  await build({
-    entryPoints: [test],
-    bundle: true,
-    platform: "node",
-    target: "node22",
-    format: "cjs",
-    outfile,
-    sourcemap: "inline",
-    legalComments: "none",
-    external: ["esbuild"],
-    loader: { ".md": "text" }
-  });
-  compiled.push(outfile);
-}
+const names = tests.map((test) =>
+  relative(resolve(root, "tests"), test).split(sep).join("-").replace(/\.ts$/, "")
+);
+await build({
+  entryPoints: tests.map((test, index) => ({ in: test, out: names[index] })),
+  bundle: true,
+  platform: "node",
+  target: "node22",
+  format: "cjs",
+  outdir: output,
+  outExtension: { ".js": ".cjs" },
+  sourcemap: "inline",
+  legalComments: "none",
+  external: ["esbuild"],
+  loader: { ".md": "text" }
+});
+const compiled = names.map((name) => resolve(output, name + ".cjs"));
 const result = spawnSync(process.execPath, ["--test", "--test-timeout=60000", ...compiled], {
   cwd: root,
   stdio: "inherit"

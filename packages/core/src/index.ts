@@ -17,6 +17,17 @@ export {
   writeExpressionsSetting
 } from "./settings";
 export {
+  EXAMPLE_SKILL_FILE,
+  SKILL_LIMITS,
+  enabledSkills,
+  ensureSkillsFolder,
+  listSkills,
+  readSkill,
+  setSkillOn,
+  type SkillPaths,
+  type UserSkill
+} from "./skills";
+export {
   CYCLE_PARAM,
   generatedPresetFolder,
   nodePresetIo,

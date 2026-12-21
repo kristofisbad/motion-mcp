@@ -86,6 +86,30 @@ Expressions are off unless you turn them on: add `"expressions": true` to
 `{"expressions": true}` if it does not exist), then reopen the panel. While
 off, the AI cannot write expressions.
 
+### Skills: your own know-how
+
+A skill is a Markdown file with your rules for one kind of work, such as how
+your lower thirds look. The AI sees each skill's name and description and reads
+the file only when your request matches.
+
+Open the settings menu, choose **Skills**, then **Open folder**. The first time,
+the folder holds an example (turned off) to copy:
+
+```markdown
+---
+name: Lower thirds
+description: Name and title bars for interviews
+---
+
+- Bar: 520 x 96, rounded 12, color #2458C6.
+- It slides in from the left over 14 frames; the text follows 4 frames later.
+```
+
+Changes apply from your next message, and each skill has its own switch. Up to
+20 skills of 32 KB each. Skills are text only: they cannot run code, and the
+built-in safety rules win over them. Other MCP clients see the same skills
+after they reconnect.
+
 ## Connect other MCP clients
 
 While After Effects is open with the panel showing **● Connected**, the panel
@@ -146,7 +170,6 @@ Unsupported state is refused rather than approximated.
 
 ## Roadmap
 
-- User skills: your own reusable instructions for the panel's AI.
 - Motion checks: automatic checks of timing and motion quality.
 - A curated template library for good-looking motion.
 

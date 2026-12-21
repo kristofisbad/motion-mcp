@@ -73,6 +73,7 @@ const TOOL_LABELS: Record<string, string> = {
   ae_render_frame: "Rendered frames",
   ae_compare_frames: "Compared with the reference",
   ae_undo_last: "Looked up undo",
+  ae_read_skill: "Read skill",
   ask_comp_settings: "Asked for comp settings"
 };
 // Live status while a tool call is written and while it runs.
@@ -92,6 +93,7 @@ const RUNNING_LABELS: Record<string, [string, string]> = {
   ae_render_frame: ["Choosing frames", "Rendering frames"],
   ae_compare_frames: ["Preparing the comparison", "Comparing with the reference"],
   ae_undo_last: ["Looking up undo", "Looking up undo"],
+  ae_read_skill: ["Reading a skill", "Reading a skill"],
   ask_comp_settings: ["Preparing comp choices", "Preparing comp choices"]
 };
 const TOOLS: [IconName, string, string][] = [
@@ -583,6 +585,13 @@ export function startChat(
   function readExpressionsSafe(): boolean {
     return runner?.readExpressions ? runner.readExpressions() : false;
   }
+  function readSkillsSafe(): ReturnType<(typeof RunnerModule)["readSkills"]> {
+    return runner?.readSkills ? runner.readSkills() : [];
+  }
+  function skillsHint(): string {
+    const on = readSkillsSafe().filter((skill) => skill.on).length;
+    return on > 0 ? on + " on" : "Off";
+  }
   function readModelCapsSafe(): ModelCaps {
     return runner?.getModelCaps ? runner.getModelCaps() : {};
   }
@@ -901,6 +910,11 @@ export function startChat(
       event.stopPropagation();
       openSubmenu(panel, openInstructionsPage);
     });
+    const skillsRow = drillRow("Skills", skillsHint());
+    skillsRow.addEventListener("click", (event) => {
+      event.stopPropagation();
+      openSubmenu(panel, openSkillsPage);
+    });
     const exprRow = drillRow("Expressions", readExpressionsSafe() ? "On" : "Off");
     exprRow.addEventListener("click", (event) => {
       event.stopPropagation();
@@ -910,6 +924,7 @@ export function startChat(
     panel.appendChild(modelRow);
     panel.appendChild(thinkingRow);
     panel.appendChild(instrRow);
+    panel.appendChild(skillsRow);
     panel.appendChild(exprRow);
   }
   function openBackendPage(panel: Item): void {
@@ -1068,6 +1083,53 @@ export function startChat(
     actions.appendChild(saveBtn);
     panel.appendChild(actions);
   }
+  // User skills (Stage 21, owner-approved option A, 2026-12-21).
+  function openSkillsPage(panel: Item): void {
+    panel.replaceChildren();
+    panel.classList.add("compact");
+    openPage = "skills";
+    panel.appendChild(backRow("Skills", () => openSubmenu(panel, openSettingsRoot)));
+    const skills = readSkillsSafe();
+    if (skills.length === 0) panel.appendChild(make("p", "skills-empty", "No skills yet"));
+    for (const skill of skills) {
+      const node = make("button", "item skill") as HTMLButtonElement;
+      node.type = "button";
+      node.setAttribute("role", "menuitemcheckbox");
+      node.setAttribute("aria-checked", String(skill.on));
+      const words = make("span", "words");
+      words.appendChild(make("span", "label", skill.name));
+      words.appendChild(
+        make("span", skill.problem ? "about warn" : "about", skill.problem ?? skill.description)
+      );
+      node.title = skill.problem ?? skill.description;
+      node.appendChild(words);
+      node.appendChild(make("span", "switch"));
+      if (skill.problem) node.setAttribute("aria-disabled", "true");
+      node.addEventListener("click", (event) => {
+        event.stopPropagation();
+        if (skill.problem) return;
+        runner?.saveSkillOn(skill.file, !skill.on);
+        openSubmenu(panel, openSkillsPage);
+      });
+      panel.appendChild(node);
+    }
+    panel.appendChild(make("div", "hr"));
+    const actions = make("div", "menu-row");
+    const folder = make("button", "pill", "Open folder") as HTMLButtonElement;
+    folder.type = "button";
+    folder.disabled = !runner?.openSkillsFolder;
+    folder.addEventListener("click", (event) => {
+      event.stopPropagation();
+      runner?.openSkillsFolder();
+      openSubmenu(panel, openSkillsPage);
+    });
+    actions.appendChild(folder);
+    panel.appendChild(actions);
+  }
+  // Back from the folder: show what changed there.
+  window.addEventListener?.("focus", () => {
+    if (openPage === "skills") openSubmenu(el.popup, openSkillsPage);
+  });
   // D15/D40: AI-written expressions, off by default; the legacy ExtendScript
   // engine refuses them whatever this says, so the page names that case.
   function openExpressionsPage(panel: Item): void {
@@ -1571,14 +1633,16 @@ export function startChat(
       else if (step.name === "ae_build_scene") add("scene");
       else if (step.name === "ae_render_frame" || step.name === "ae_compare_frames")
         add("frames", Math.max(step.images.length, 1));
+      else if (step.name === "ae_read_skill" && step.intent !== "plan") add("used " + step.intent);
       else add(step.name, 0);
     }
     const parts: string[] = [];
     groups.forEach((n, key) => {
-      if (key === "inspect") parts.push("Inspected");
+      if (key === "inspect") parts.push("inspected");
       else if (key === "plan") parts.push("applied " + n + (n === 1 ? " plan" : " plans"));
       else if (key === "scene") parts.push(n === 1 ? "built a scene" : "built " + n + " scenes");
       else if (key === "frames") parts.push("checked " + n + (n === 1 ? " frame" : " frames"));
+      else if (key.startsWith("used ")) parts.push(key);
       else parts.push((TOOL_LABELS[key] ?? key).toLowerCase());
     });
     const text = parts.join(", ");
@@ -1778,7 +1842,9 @@ export function startChat(
         label:
           event.name === "ae_apply_plan"
             ? "Applying · " + intent
-            : (TOOL_LABELS[event.name] ?? event.name),
+            : event.name === "ae_read_skill" && event.intent
+              ? "Read skill: " + event.intent
+              : (TOOL_LABELS[event.name] ?? event.name),
         state: "running",
         reason: "",
         warnings: [],
@@ -2268,6 +2334,11 @@ export function startChat(
       cmd: "/instructions",
       hint: () => (readInstructionsSafe() ? "On" : "Off"),
       run: () => openMenu(el["settings-button"], el.popup, openInstructionsPage, false)
+    },
+    {
+      cmd: "/skills",
+      hint: () => skillsHint(),
+      run: () => openMenu(el["settings-button"], el.popup, openSkillsPage, false)
     },
     {
       cmd: "/expressions",

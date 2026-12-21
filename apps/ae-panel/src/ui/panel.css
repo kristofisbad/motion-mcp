@@ -263,6 +263,57 @@ textarea:disabled {
   transform: rotate(-90deg);
   opacity: 0.6;
 }
+/* Skills page: name, description and a switch per skill. */
+.menu.compact .item.skill {
+  padding: 6px 8px;
+}
+.item.skill .words {
+  flex: 1;
+  min-width: 0;
+}
+.item.skill .label,
+.item.skill .about {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.item.skill .about {
+  color: var(--dim);
+  font-size: 11px;
+}
+.item.skill .about.warn {
+  color: var(--warn);
+}
+.switch {
+  flex: none;
+  box-sizing: border-box;
+  width: 26px;
+  height: 16px;
+  padding: 2px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.14);
+}
+.switch::after {
+  content: "";
+  display: block;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: #fff;
+  opacity: 0.6;
+}
+.item[aria-checked="true"] .switch {
+  background: var(--accent);
+}
+.item[aria-checked="true"] .switch::after {
+  opacity: 1;
+  transform: translateX(10px);
+}
+.skills-empty {
+  padding: 6px 8px;
+  color: var(--dim);
+}
 .menu-row {
   display: flex;
   align-items: center;

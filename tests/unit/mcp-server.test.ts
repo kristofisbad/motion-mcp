@@ -45,9 +45,11 @@ import { card, title } from "../fixtures/plans";
 setExpressionsOverride(false);
 async function connect(ae: FakeAe, audit?: AuditEntry[]) {
   const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
-  await createAeMcpServer(ae, audit ? { audit: (entry) => void audit.push(entry) } : {}).connect(
-    serverSide
-  );
+  await createAeMcpServer(ae, {
+    ...(audit ? { audit: (entry) => void audit.push(entry) } : {}),
+    // The owner's own skills must not change these tests.
+    skills: { dir: "/nonexistent/skills" }
+  }).connect(serverSide);
   const client = new Client({ name: "test", version: "0.0.0" });
   await client.connect(clientSide);
   const call = async (name: string, args: Record<string, unknown> = {}) => {
