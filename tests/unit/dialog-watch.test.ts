@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { after, test } from "node:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import {
@@ -21,6 +21,11 @@ import {
 import { createAeMcpServer } from "../../apps/mcp-server/src/server";
 import { FakeAe } from "../fake-ae/fake-ae";
 import { card } from "../fixtures/plans";
+
+// The watch timers are unref'd: a real server stays alive through its sockets,
+// but a fake host that never answers needs something else to hold the process.
+const keepAlive = setInterval(() => undefined, 1000);
+after(() => clearInterval(keepAlive));
 
 // The owner's settings file must not change these tests: expressions are off.
 setExpressionsOverride(false);
