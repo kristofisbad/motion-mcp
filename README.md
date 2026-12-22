@@ -81,10 +81,9 @@ ran stays in the plan's single undo step.
 
 ### AI-written expressions (off by default)
 
-Expressions are off unless you turn them on: add `"expressions": true` to
-`settings.json` in the user data folder (create the file with
-`{"expressions": true}` if it does not exist), then reopen the panel. While
-off, the AI cannot write expressions.
+Expressions are off unless you turn them on in the panel: settings menu →
+**Expressions**, or type `/expressions`. While off, the AI cannot write
+expressions.
 
 ### Skills: your own know-how
 
@@ -174,6 +173,8 @@ Unsupported state is refused rather than approximated.
 
 - Motion checks (built, in the next release): automatic checks of timing and
   motion quality.
+- Ask before applying (built, in the next release): a panel switch that shows
+  each plan for your OK first.
 - A curated template library for good-looking motion.
 
 ## Development

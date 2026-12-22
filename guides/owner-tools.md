@@ -20,7 +20,7 @@ Call `ae_capabilities` to see the covered `ownerActions`, their descriptions,
 
 ## Common rules
 
-- **Targets:** unique inspected 2D unlocked layer IDs (`{"id": 21}`).
+- **Targets:** unique inspected unlocked layer IDs (`{"id": 21}`).
 - **Return value:** `data.ownerActions[]` reports `controlLayerId`,
   `createdLayerIds`, and `changedLayerIds`. Passing `ref` also binds
   `createdRefs[ref]` to the control layer ID.

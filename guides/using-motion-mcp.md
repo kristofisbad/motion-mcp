@@ -1,7 +1,8 @@
 # Using Motion MCP
 
 You control the user's open After Effects project through validated EditPlans.
-You never send scripts or expressions; the server validates every plan, applies
+You never send scripts, and expressions only through `setExpression` when the
+user has turned them on; the server validates every plan, applies
 it as one undo step, and refuses anything stale, unsupported or unsafe.
 
 ## Workflow
@@ -29,7 +30,9 @@ less common detail operations by name only. Call `ae_capabilities` with
 any operation on demand without touching After Effects. `ae_list_fonts` returns
 exact PostScript font names. `ae_list_effects` and `ae_describe_effect` describe
 built-in effects and their parameters (matchName, type, native range, dropdown
-items, keyable).
+items, keyable). `ae_motion_graph` shows a property's value and speed curve;
+`ae_analyze_motion` measures the user's own comps (`save: true` only when they
+ask you to remember their style).
 
 ## Plan shape
 
@@ -292,8 +295,8 @@ animator: {"ref": "reveal"}}`; `ae_inspect_layers` lists a text layer's
   plan has no inspected effects yet, so its copied effects cannot be edited by
   index here; inspect it and edit them in a second plan. `setEffectParams` writes
   static values and removes that parameter's keys; `setEffectKeys` replaces
-  all keys of one parameter (`ease`: linear, hold, ease, easeIn, easeOut;
-  checkboxes and dropdowns use hold); `setEffectEnabled`, `setEffectOrder`
+  all keys of one parameter (`ease`: linear, hold, ease, easeIn, easeOut, or `custom` with one
+  `incoming`/`outgoing` entry; checkboxes and dropdowns use hold); `setEffectEnabled`, `setEffectOrder`
   (final 1-based index) and `removeEffect` do what they say.
 - Adjustment layer: `{"op": "createAdjustment", "ref": "grade"}` makes a
   comp-size adjustment layer covering the whole comp; its effects apply to
