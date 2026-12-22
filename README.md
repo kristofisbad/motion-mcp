@@ -135,7 +135,9 @@ has been verified end to end.
 
 Tools: `ae_status`, `ae_capabilities`, `ae_list_comps`, `ae_list_items`,
 `ae_inspect_comp`, `ae_inspect_layers`, `ae_explain_comp`, `ae_render_frame`,
-`ae_compare_frames`, `ae_build_scene`, `ae_list_fonts`, `ae_list_effects`,
+`ae_compare_frames`, `ae_motion_graph` (value and speed curves),
+`ae_analyze_motion` (your own timing and eases, measured from your comps),
+`ae_build_scene`, `ae_list_fonts`, `ae_list_effects`,
 `ae_describe_effect`, `ae_apply_plan` (with `dryRun`) and `ae_undo_last`
 (explains the manual Ctrl+Z; it never runs Undo). The server also offers the
 [guides](guides/) as MCP resources and prompts.

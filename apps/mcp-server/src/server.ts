@@ -57,8 +57,12 @@ import {
   compareFrames,
   contactSheet,
   decodePng,
+  curveMoves,
   encodePng,
+  GRAPH_COLORS,
+  motionGraph,
   sheetLayout,
+  type GraphSeries,
   type PngImage
 } from "@motion-mcp/visual";
 import {
@@ -73,6 +77,9 @@ import {
   enabledSkills,
   expressionsEnabled,
   readSkill,
+  saveStyleSkill,
+  summarizeMotion,
+  type MotionKeys,
   type SkillPaths,
   resolvedPlanProblem,
   applyPlan,
@@ -104,9 +111,10 @@ import sceneGuide from "../../../guides/scene-building.md";
 import recreationGuide from "../../../guides/recreation-workflow.md";
 import ownerToolsGuide from "../../../guides/owner-tools.md";
 import effectsGuide from "../../../guides/effects.md";
+import expressionsGuide from "../../../guides/expressions.md";
 
 export const SERVER_INSTRUCTIONS = `Motion MCP controls the user's open After Effects project through validated plans. You never send scripts.
-Workflow: find the comp with ae_list_comps when the user names one, call ae_inspect_comp (or ae_status for new comps) and ae_inspect_layers for the layers you edit, then write ONE EditPlan and call ae_apply_plan. Use dryRun to check a plan without changing AE. Read the guide resource ${"`"}motion-mcp://guides/using-motion-mcp${"`"} for plan examples. When layers should follow a leader's animation, react to a moving layer, or move as a carousel, use the owner action from ${"`"}motion-mcp://guides/owner-tools${"`"}; never key it by hand. For effect recipes (glow, drop shadow, gradients, displacement, Colorama, motion blur, light sweep), read ${"`"}motion-mcp://guides/effects${"`"}. After visual changes follow ${"`"}motion-mcp://guides/self-check${"`"}: read Check warnings, ae_render_frame, fix at most twice, then stop. To recreate a reference image or video, follow ${"`"}motion-mcp://guides/recreation-workflow${"`"} (video: every frame).
+Workflow: find the comp with ae_list_comps when the user names one, call ae_inspect_comp (or ae_status for new comps) and ae_inspect_layers for the layers you edit, then write ONE EditPlan and call ae_apply_plan. Use dryRun to check a plan without changing AE. Read the guide resource ${"`"}motion-mcp://guides/using-motion-mcp${"`"} for plan examples. When layers should follow a leader's animation, react to a moving layer, or move as a carousel, use the owner action from ${"`"}motion-mcp://guides/owner-tools${"`"}; never key it by hand. For effect recipes (glow, drop shadow, gradients, displacement, Colorama, motion blur, light sweep), read ${"`"}motion-mcp://guides/effects${"`"}. For springs, hops, squash or follow-through when setExpression is offered, read ${"`"}motion-mcp://guides/expressions${"`"}. After visual changes follow ${"`"}motion-mcp://guides/self-check${"`"}: read Check warnings, ae_render_frame, fix at most twice, then stop. To recreate a reference image or video, follow ${"`"}motion-mcp://guides/recreation-workflow${"`"} (video: every frame).
 - Address existing layers by their numeric id from the inspection ({"id": 431}); layers created in the same plan by {"ref": "name"}. Never guess ids or use names as identity.
 - target: {"compId", "expectRevision"} from ae_inspect_comp; after an applied plan, the result's revision is that comp's new expectRevision, and after a project plan that creates comps, each new comp's revision is in data.createdCompRevisions[compId]. Any applied plan changes every other comp's revision, but an older revision still works while nothing the plan uses (its layers, their parents and mattes, comp settings) changed; STALE_STATE names what to inspect again. Project targets {"project": true, "expectRevision": projectRevision from ae_status, ae_list_comps or ae_list_items} run createComp, createFolder, moveItems, renameItem, importFile, placeItem, replaceFootage, copyLayers, or cross-comp copyAnimation / copyEffects / recolor / createImage (with like) (addressing layers as {"compId", "id"} or {"comps", "match"}).
 - Frames are integers at the comp's real frame rate; colors are "#RRGGBB"; text fonts must be exact PostScript names from ae_list_fonts.
@@ -138,6 +146,7 @@ export const SCENE_GUIDE_URI = "motion-mcp://guides/scene-building";
 export const RECREATION_GUIDE_URI = "motion-mcp://guides/recreation-workflow";
 export const OWNER_TOOLS_GUIDE_URI = "motion-mcp://guides/owner-tools";
 export const EFFECTS_GUIDE_URI = "motion-mcp://guides/effects";
+export const EXPRESSIONS_GUIDE_URI = "motion-mcp://guides/expressions";
 // Compact plan and scene definitions (Stage 10): one signature line per
 // operation instead of the full JSON schema, which core still validates.
 const PLAN_NAMES = {
@@ -565,6 +574,50 @@ export const TOOLS = [
     }
   },
   {
+    name: "ae_motion_graph",
+    description:
+      "Value and speed curves of a layer's properties, expressions included: judge easing here, not from still frames. Per move: frames, shape, peak speed, progress (% done at 1/4, 1/2, 3/4 of its time), overshoot; plus a graph (image: false for numbers only). properties: transform names, or an effect's (index) parameters. Default range: first to last key. Read-only.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        compId: idSchema,
+        layerId: idSchema,
+        properties: {
+          type: "array",
+          minItems: 1,
+          maxItems: LIMITS.graphProperties,
+          uniqueItems: true,
+          items: { type: "string", minLength: 1, maxLength: 120 }
+        },
+        effect: { type: "integer", minimum: 1 },
+        fromFrame: { type: "integer", minimum: 0 },
+        toFrame: { type: "integer", minimum: 1 },
+        image: { type: "boolean" }
+      },
+      required: ["layerId", "properties"],
+      additionalProperties: false
+    }
+  },
+  {
+    name: "ae_analyze_motion",
+    description:
+      'Measure how the user\'s own comps (default the active one) move: lengths, eases, overshoot, stagger, holds, as numbers and style lines. save: true keeps the lines as their skill "My motion style"; only when they ask to learn or remember it. The project is read-only.',
+    inputSchema: {
+      type: "object",
+      properties: {
+        compIds: {
+          type: "array",
+          minItems: 1,
+          maxItems: LIMITS.motionComps,
+          uniqueItems: true,
+          items: { type: "integer", minimum: 1 }
+        },
+        save: { type: "boolean" }
+      },
+      additionalProperties: false
+    }
+  },
+  {
     name: "ae_list_fonts",
     description:
       "Find installed fonts as exact PostScript names for createText/setTextStyle. query matches family/style/PostScript ignoring case/spaces/hyphens; use | for alternatives. Unmatched queries return suggestions. limit = families (default 30). Read-only.",
@@ -649,6 +702,16 @@ export const TOOLS = [
     inputSchema: emptySchema
   }
 ] as const;
+
+// ae_motion_graph's transform names: the plan aliases of the Transform group.
+const GRAPH_PROPERTIES = Object.entries(KEY_PROPERTY_ALIASES)
+  .filter(([, path]) => path[0] === "ADBE Transform Group")
+  .map(([alias]) => alias);
+function graphPath(alias: string): string | undefined {
+  return GRAPH_PROPERTIES.includes(alias)
+    ? KEY_PROPERTY_ALIASES[alias as keyof typeof KEY_PROPERTY_ALIASES][1]
+    : undefined;
+}
 
 // Capabilities come from the contracts so they never drift from validation.
 function capabilities(): JsonValue {
@@ -1811,6 +1874,107 @@ export function createAeMcpServer(host: PlanHost, options: ServerOptions = {}): 
       ]
     };
   }
+  async function motionGraphs(input: {
+    compId?: number;
+    layerId: number;
+    names: string[];
+    effect?: number;
+    fromFrame?: number;
+    toFrame?: number;
+    image: boolean;
+  }): Promise<CallToolResult> {
+    const { names, effect, image, ...target } = input;
+    const series: GraphSeries[] = [];
+    const properties: JsonValue[] = [];
+    let first: { reply: HostReply; layer: string; compId: number } | undefined;
+    for (const name of names) {
+      const reply = await read(
+        "sampleProperty",
+        {
+          ...target,
+          // The first reply fixes the comp when it was the active one.
+          ...(first === undefined ? {} : { compId: first.compId }),
+          property: effect === undefined ? graphPath(name)! : name,
+          ...(effect === undefined ? {} : { effectIndex: effect })
+        },
+        first?.reply.hostSessionId
+      );
+      const data = reply.result.data as unknown as GraphSeries & {
+        compId: number;
+        layer: string;
+        expression: boolean;
+        truncated: boolean;
+      };
+      first ??= { reply, layer: data.layer, compId: data.compId };
+      if (data.frames.length < 2)
+        throw new MotionAgentError(
+          agentError("TIMEOUT", "The expression is too slow to sample; graph a shorter range.")
+        );
+      series.push(data);
+      const { moves, omitted } = curveMoves(data);
+      properties.push({
+        property: name,
+        range: [data.frames[0]!, data.frames.at(-1)!],
+        keyFrames: data.keyFrames.slice(0, 40),
+        ...(data.expression ? { expression: true } : {}),
+        ...(moves.length === 0 ? { still: true } : { moves: moves as unknown as JsonValue }),
+        ...(omitted > 0 ? { movesOmitted: omitted } : {}),
+        ...(data.truncated
+          ? { warning: "Sampling stopped early: a slow expression. Graph a shorter range." }
+          : {})
+      });
+    }
+    const body: Record<string, JsonValue> = {
+      compId: first!.compId,
+      layerId: input.layerId,
+      layer: first!.layer,
+      revision: first!.reply.result.revision ?? null,
+      frameRate: series[0]!.frameRate,
+      properties
+    };
+    if (image) body.graph = "Top to bottom in the order above. " + GRAPH_COLORS + ".";
+    return {
+      content: [
+        { type: "text", text: JSON.stringify(body) },
+        ...(image
+          ? [
+              {
+                type: "image" as const,
+                data: Buffer.from(encodePng(motionGraph(series))).toString("base64"),
+                mimeType: "image/png"
+              }
+            ]
+          : [])
+      ]
+    };
+  }
+  async function analyzeMotion(
+    compIds: number[] | undefined,
+    save: boolean
+  ): Promise<CallToolResult> {
+    const reply = await read("motionKeys", compIds === undefined ? {} : { compIds });
+    const { suggestedLines, notes, ...summary } = summarizeMotion(
+      reply.result.data as unknown as MotionKeys
+    );
+    const body: Record<string, JsonValue> = {
+      lines: suggestedLines,
+      notes,
+      ...(summary as unknown as Record<string, JsonValue>)
+    };
+    if (save) {
+      if (suggestedLines.length === 0) body.saved = false;
+      else {
+        const file = saveStyleSkill(suggestedLines, options.skills);
+        body.saved = file !== null;
+        if (file !== null) body.file = file;
+        else
+          notes.push(
+            "Not saved: the user already has their own skill file with this name. Ask them to rename it."
+          );
+      }
+    }
+    return text(body);
+  }
   const budgetError = (error: unknown): boolean =>
     error instanceof MotionAgentError &&
     (error.detail.code === "TIMEOUT" ||
@@ -2395,6 +2559,15 @@ export function createAeMcpServer(host: PlanHost, options: ServerOptions = {}): 
         "Built-in effect recipes (glow, drop shadow, gradients, displacement map, Colorama, motion blur, light sweep, Linear Wipe) and when to use each.",
       mimeType: "text/markdown",
       text: effectsGuide
+    },
+    {
+      uri: EXPRESSIONS_GUIDE_URI,
+      name: "expressions",
+      title: "Expression recipes",
+      description:
+        "Tested expressions for setExpression: spring between keys with presets, gravity hops, squash and stretch, follow-through.",
+      mimeType: "text/markdown",
+      text: expressionsGuide
     }
   ];
   server.setRequestHandler(ListResourcesRequestSchema, () => ({
@@ -2820,6 +2993,81 @@ export function createAeMcpServer(host: PlanHost, options: ServerOptions = {}): 
           (input.maxSize as number | undefined) ?? 512,
           input.image !== false
         );
+      }
+      if (name === "ae_motion_graph") {
+        const input = args(raw, [
+          "compId",
+          "layerId",
+          "properties",
+          "effect",
+          "fromFrame",
+          "toFrame",
+          "image"
+        ]);
+        const frame = (value: unknown): boolean =>
+          value === undefined || (Number.isSafeInteger(value) && (value as number) >= 0);
+        if (
+          (input.compId !== undefined && !isPositiveId(input.compId)) ||
+          !isPositiveId(input.layerId) ||
+          !Array.isArray(input.properties) ||
+          input.properties.length === 0 ||
+          input.properties.length > LIMITS.graphProperties ||
+          new Set(input.properties).size !== input.properties.length ||
+          !input.properties.every(
+            (entry) => typeof entry === "string" && /^[^\u0000]{1,120}$/.test(entry)
+          ) ||
+          (input.effect !== undefined && !isPositiveId(input.effect)) ||
+          !frame(input.fromFrame) ||
+          !frame(input.toFrame) ||
+          (input.fromFrame !== undefined &&
+            input.toFrame !== undefined &&
+            (input.toFrame as number) <= (input.fromFrame as number)) ||
+          (input.image !== undefined && typeof input.image !== "boolean")
+        )
+          throw new McpError(
+            ErrorCode.InvalidParams,
+            "Pass layerId and 1-" +
+              LIMITS.graphProperties +
+              " property names; optional compId, effect (index), fromFrame < toFrame and image."
+          );
+        const effect = input.effect as number | undefined;
+        const names = input.properties as string[];
+        const unknown = effect === undefined && names.find((entry) => !graphPath(entry));
+        if (unknown)
+          throw new McpError(
+            ErrorCode.InvalidParams,
+            JSON.stringify(unknown) +
+              " is not a transform property (" +
+              GRAPH_PROPERTIES.join(", ") +
+              "); for an effect parameter pass effect."
+          );
+        return await motionGraphs({
+          ...(input.compId === undefined ? {} : { compId: input.compId as number }),
+          layerId: input.layerId as number,
+          names,
+          ...(effect === undefined ? {} : { effect }),
+          ...(input.fromFrame === undefined ? {} : { fromFrame: input.fromFrame as number }),
+          ...(input.toFrame === undefined ? {} : { toFrame: input.toFrame as number }),
+          image: input.image !== false
+        });
+      }
+      if (name === "ae_analyze_motion") {
+        const input = args(raw, ["compIds", "save"]);
+        const compIds = input.compIds;
+        if (
+          (compIds !== undefined &&
+            (!Array.isArray(compIds) ||
+              compIds.length === 0 ||
+              compIds.length > LIMITS.motionComps ||
+              !compIds.every(isPositiveId) ||
+              new Set(compIds).size !== compIds.length)) ||
+          (input.save !== undefined && typeof input.save !== "boolean")
+        )
+          throw new McpError(
+            ErrorCode.InvalidParams,
+            "compIds takes 1-" + LIMITS.motionComps + " unique comp ids; save is a boolean."
+          );
+        return await analyzeMotion(compIds as number[] | undefined, input.save === true);
       }
       if (name === "ae_build_scene") {
         const input = args(raw, ["scene", "dryRun"]);

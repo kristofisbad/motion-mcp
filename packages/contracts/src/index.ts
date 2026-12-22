@@ -53,6 +53,11 @@ export const LIMITS = {
   // Post-apply motion checks: layers per sampleMotion call and sampled frames.
   motionLayers: 40,
   motionSamples: 300,
+  // ae_analyze_motion: comps per call and keys read across them.
+  motionComps: 8,
+  motionKeys: 4000,
+  // ae_motion_graph: properties per call.
+  graphProperties: 4,
   // ae_explain_comp: layers per page, and per-layer entry/text bounds.
   explainPage: 50,
   explainKeyed: 100,
@@ -160,6 +165,24 @@ export const HOST_CONTRACT = {
         step: { type: "frame", required: true }
       }
     },
+    // ae_analyze_motion: raw keys (time, interpolation, ease, value) of whole comps.
+    motionKeys: {
+      mutates: false,
+      params: { compIds: { type: "ids", max: LIMITS.motionComps } }
+    },
+    // ae_motion_graph: one property's values (expressions included) over a range;
+    // without a range, from its first key to its last.
+    sampleProperty: {
+      mutates: false,
+      params: {
+        compId: { type: "id" },
+        layerId: { type: "id", required: true },
+        property: { type: "propertyName", required: true },
+        effectIndex: { type: "id" },
+        fromFrame: { type: "frame" },
+        toFrame: { type: "frame" }
+      }
+    },
     listComps: {
       mutates: false,
       params: { offset: { type: "offset" }, limit: { type: "limit", max: LIMITS.compPage } }
@@ -244,6 +267,15 @@ export interface HostParams {
     fromFrame: number;
     toFrame: number;
     step: number;
+  };
+  motionKeys: { compIds?: number[] };
+  sampleProperty: {
+    compId?: number;
+    layerId: number;
+    property: string;
+    effectIndex?: number;
+    fromFrame?: number;
+    toFrame?: number;
   };
   applyBatch: { batch: HostBatch };
 }
@@ -475,6 +507,11 @@ export function validateHostRequest(
     if (spec.type === "offset" && !integer(item, 0)) return false;
     if (spec.type === "frame" && !integer(item, 0)) return false;
     if (spec.type === "flag" && item !== true) return false;
+    if (
+      spec.type === "propertyName" &&
+      (typeof item !== "string" || !/^[^\u0000]{1,120}$/.test(item))
+    )
+      return false;
     if (spec.type === "limit" && !integer(item, 1, spec.max)) return false;
     if (
       spec.type === "frames" &&

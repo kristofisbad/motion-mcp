@@ -293,6 +293,11 @@
           fail("VALIDATION_FAILED", "Expected a non-negative integer offset.");
         if (spec.type === "frame" && !integer(value, 0))
           fail("VALIDATION_FAILED", "Expected a non-negative integer frame.");
+        if (
+          spec.type === "propertyName" &&
+          (typeof value !== "string" || !/^[^\u0000]{1,120}$/.test(value))
+        )
+          fail("VALIDATION_FAILED", "Expected a property name.");
         if (spec.type === "flag" && value !== true)
           fail("VALIDATION_FAILED", "Expected true or no value.");
         if (spec.type === "limit" && !integer(value, 1, spec.max))
@@ -2356,6 +2361,277 @@
       files: files
     };
   }
+  // Retiming and mixing, not motion; markers are not keyed values.
+  var STYLE_SKIP = {
+    "ADBE Time Remapping": true,
+    "ADBE Audio Group": true,
+    "ADBE Audio Levels": true,
+    "ADBE Marker": true
+  };
+  function round4(value) {
+    return Math.round(value * 10000) / 10000;
+  }
+  // A property value as 1-4 finite numbers, or null (path, text, marker).
+  function numericValue(value) {
+    var list = [],
+      i;
+    if (typeof value === "number") return isFinite(value) ? [round4(value)] : null;
+    if (!(value instanceof Array) || value.length < 1 || value.length > 4) return null;
+    for (i = 0; i < value.length; i += 1) {
+      if (typeof value[i] !== "number" || !isFinite(value[i])) return null;
+      list[i] = round4(value[i]);
+    }
+    return list;
+  }
+  function interpolationLetter(type) {
+    if (type === KeyframeInterpolationType.HOLD) return "h";
+    if (type === KeyframeInterpolationType.LINEAR) return "l";
+    return "b";
+  }
+  // One key: [time, in, out, inInfluence, inSpeed, outInfluence, outSpeed, value];
+  // the first ease entry of each side stands for all dimensions.
+  function styleKey(property, index) {
+    var incoming = null,
+      outgoing = null,
+      value = null;
+    try {
+      incoming = property.keyInTemporalEase(index)[0];
+      outgoing = property.keyOutTemporalEase(index)[0];
+    } catch (easeError) {}
+    try {
+      value = numericValue(property.keyValue(index));
+    } catch (valueError) {}
+    return [
+      Math.round(property.keyTime(index) * 100000) / 100000,
+      interpolationLetter(property.keyInInterpolationType(index)),
+      interpolationLetter(property.keyOutInterpolationType(index)),
+      incoming ? round4(incoming.influence) : null,
+      incoming ? round4(incoming.speed) : null,
+      outgoing ? round4(outgoing.influence) : null,
+      outgoing ? round4(outgoing.speed) : null,
+      value
+    ];
+  }
+  function collectStyleKeys(group, names, layer, state) {
+    var count = 0,
+      property,
+      path,
+      total,
+      expression,
+      keys,
+      reversed,
+      swapped,
+      i,
+      k;
+    try {
+      count = group.numProperties;
+    } catch (countError) {}
+    for (i = 1; i <= count; i += 1) {
+      property = null;
+      try {
+        property = group.property(i);
+      } catch (propertyError) {}
+      if (!property) continue;
+      if (own(STYLE_SKIP, property.matchName)) {
+        if (property.matchName !== "ADBE Marker" && property.numKeys > 0)
+          state.skipped.notMotion += 1;
+        continue;
+      }
+      path = names.concat([String(property.name)]);
+      if (property.propertyType !== PropertyType.PROPERTY) {
+        collectStyleKeys(property, path, layer, state);
+        continue;
+      }
+      // Separated dimensions carry the keys; the leader is not what plays.
+      if (property.matchName === "ADBE Position" && property.dimensionsSeparated) continue;
+      total = property.numKeys;
+      if (!total) continue;
+      expression = false;
+      try {
+        expression = !!property.expressionEnabled && !!property.expression;
+      } catch (expressionError) {}
+      if (expression) {
+        state.skipped.expressionDriven += 1;
+        continue;
+      }
+      // A property that does not fit is counted, never read in part.
+      if (
+        state.read + total > contract.limits.motionKeys ||
+        new Date().getTime() - state.started > STYLE_BUDGET_MS
+      ) {
+        state.truncated = true;
+        state.keysNotRead += total;
+        state.propsNotRead += 1;
+        continue;
+      }
+      keys = [];
+      for (k = 1; k <= total; k += 1) keys[keys.length] = styleKey(property, k);
+      state.read += total;
+      // A time-reversed layer lists its keys backwards in comp time: turn the
+      // order and each key's sides around.
+      reversed = keys.length > 1 && keys[0][0] > keys[keys.length - 1][0];
+      if (reversed) {
+        keys.reverse();
+        for (k = 0; k < keys.length; k += 1) {
+          swapped = keys[k];
+          keys[k] = [
+            swapped[0],
+            swapped[2],
+            swapped[1],
+            swapped[5],
+            swapped[6],
+            swapped[3],
+            swapped[4],
+            swapped[7]
+          ];
+        }
+      }
+      state.props[state.props.length] = {
+        layerId: layer.id,
+        layer: layer.name,
+        path: path.join(" > "),
+        matchName: property.matchName,
+        reversed: reversed,
+        inPoint: Math.min(layer.inPoint, layer.outPoint),
+        outPoint: Math.max(layer.inPoint, layer.outPoint),
+        keys: keys
+      };
+    }
+  }
+  var STYLE_BUDGET_MS = 10000;
+  // Read-only raw keys of whole comps for ae_analyze_motion.
+  function motionKeys(params) {
+    var comps = [],
+      out = [],
+      state = {
+        started: new Date().getTime(),
+        read: 0,
+        truncated: false,
+        keysNotRead: 0,
+        propsNotRead: 0
+      },
+      i,
+      j;
+    // Every comp is resolved before any is read, so a bad id costs nothing.
+    if (params.compIds && params.compIds.length)
+      for (i = 0; i < params.compIds.length; i += 1) comps[i] = getComp(params.compIds[i]);
+    else comps[0] = getComp();
+    for (i = 0; i < comps.length; i += 1) {
+      state.props = [];
+      state.skipped = { notMotion: 0, expressionDriven: 0 };
+      for (j = 1; j <= comps[i].numLayers; j += 1)
+        collectStyleKeys(comps[i].layer(j), [], comps[i].layer(j), state);
+      out[i] = {
+        id: comps[i].id,
+        name: comps[i].name,
+        frameRate: comps[i].frameRate,
+        duration: comps[i].duration,
+        numLayers: comps[i].numLayers,
+        props: state.props,
+        skipped: state.skipped
+      };
+    }
+    return {
+      comps: out,
+      keysRead: state.read,
+      maxKeys: contract.limits.motionKeys,
+      truncated: state.truncated,
+      keysNotRead: state.keysNotRead,
+      propsNotRead: state.propsNotRead
+    };
+  }
+  // Read-only values of one property over a frame range, expressions included.
+  function sampleProperty(params) {
+    var comp = getComp(params.compId),
+      layer = project().layerByID(params.layerId),
+      started = new Date().getTime(),
+      last = Math.round(comp.duration / comp.frameDuration) - 1,
+      from = params.fromFrame,
+      to = params.toFrame,
+      group,
+      property,
+      tracks,
+      seen = {},
+      keyFrames = [],
+      frames = [],
+      values = [],
+      expression = false,
+      truncated = false,
+      step,
+      frame,
+      value,
+      i,
+      j;
+    if (!layer || !layer.containingComp || layer.containingComp.id !== comp.id)
+      fail("LAYER_NOT_FOUND", "Layer " + params.layerId + " is not in this comp.");
+    if (params.effectIndex) {
+      group = layer.property("ADBE Effect Parade");
+      if (!group || params.effectIndex > group.numProperties)
+        fail("PROPERTY_NOT_FOUND", "The layer has no effect " + params.effectIndex + ".");
+      group = group.property(params.effectIndex);
+    } else group = layer.property("ADBE Transform Group");
+    property = group ? group.property(params.property) : null;
+    if (!property || property.propertyType !== PropertyType.PROPERTY)
+      fail("PROPERTY_NOT_FOUND", "The layer has no property " + params.property + ".");
+    tracks = [property];
+    if (property.matchName === "ADBE Position" && property.dimensionsSeparated) {
+      tracks = [group.property("ADBE Position_0"), group.property("ADBE Position_1")];
+      if (layer.threeDLayer) tracks[2] = group.property("ADBE Position_2");
+    }
+    for (i = 0; i < tracks.length; i += 1) {
+      for (j = 1; j <= tracks[i].numKeys; j += 1) {
+        frame = Math.round(tracks[i].keyTime(j) / comp.frameDuration);
+        if (own(seen, "$" + frame)) continue;
+        seen["$" + frame] = true;
+        keyFrames[keyFrames.length] = frame;
+      }
+      try {
+        if (tracks[i].expressionEnabled && tracks[i].expression) expression = true;
+      } catch (expressionError) {}
+    }
+    keyFrames.sort(function (a, b) {
+      return a - b;
+    });
+    if (typeof from !== "number" || typeof to !== "number") {
+      if (!keyFrames.length)
+        fail("INVALID_VALUE", "This property has no keys: pass fromFrame and toFrame.");
+      if (typeof from !== "number") from = Math.max(0, keyFrames[0]);
+      if (typeof to !== "number") {
+        to = keyFrames[keyFrames.length - 1];
+        // An expression (a spring) can still move after the last key.
+        if (expression) to += Math.round(1 / comp.frameDuration);
+      }
+    }
+    if (to > last) to = last;
+    if (to <= from)
+      fail("INVALID_VALUE", "Nothing to graph: the range needs two frames inside the comp.");
+    step = Math.ceil((to - from) / (contract.limits.motionSamples - 1));
+    for (frame = from; frame <= to; frame += step) {
+      if (new Date().getTime() - started > MOTION_BUDGET_MS) {
+        truncated = true;
+        break;
+      }
+      value = [];
+      for (i = 0; i < tracks.length; i += 1)
+        value = value.concat(tracks[i].valueAtTime(frame * comp.frameDuration, false));
+      value = numericValue(value);
+      if (!value) fail("UNSUPPORTED", "Only properties with number values can be graphed.");
+      frames[frames.length] = frame;
+      values[values.length] = value;
+    }
+    return {
+      compId: comp.id,
+      layerId: layer.id,
+      layer: layer.name,
+      property: property.name,
+      frameRate: comp.frameRate,
+      frames: frames,
+      values: values,
+      keyFrames: keyFrames.slice(0, contract.limits.motionSamples),
+      expression: expression,
+      truncated: truncated
+    };
+  }
   // Preview with overrides (D12): a temporary duplicate comp carries the
   // overrides and is rendered; the original comp is never touched. The caller
   // removes the copy (removePreview) once the PNG files are complete (D4).
@@ -2906,6 +3182,8 @@
       else if (request.method === "selectLayers") data = selectLayers(request.params);
       else if (request.method === "checkLayers") data = checkLayers(request.params);
       else if (request.method === "sampleMotion") data = sampleMotion(request.params);
+      else if (request.method === "motionKeys") data = motionKeys(request.params);
+      else if (request.method === "sampleProperty") data = sampleProperty(request.params);
       else if (request.method === "renderFrame")
         data = renderFrame(request.params, request.requestId);
       else if (request.method === "renderPreview")
@@ -2925,7 +3203,8 @@
         request.method === "inspectLayers" ||
         request.method === "explainLayers" ||
         request.method === "checkLayers" ||
-        request.method === "sampleMotion"
+        request.method === "sampleMotion" ||
+        request.method === "sampleProperty"
       )
         result.revision = stateRevision(getComp(data.compId));
     } catch (error) {

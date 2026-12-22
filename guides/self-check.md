@@ -68,7 +68,8 @@ look at it as a viewer, from frames across the whole animation:
   key change.
 - **Rhythm:** not everything enters at once and then waits; holds are long
   enough to read.
-- **Motion:** no unintended linear moves, floaty drift or cheap bounces.
+- **Motion:** no unintended linear moves, floaty drift or cheap bounces. Easing
+  does not show in still frames: check the main moves with `ae_motion_graph`.
 - **Sameness:** if every shot is the same layout with new text, change the
   layout or the main move, not the easing or effect presets.
 

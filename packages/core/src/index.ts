@@ -36,6 +36,7 @@ export {
   listSkills,
   readSkill,
   setSkillOn,
+  saveStyleSkill,
   type SkillPaths,
   type UserSkill
 } from "./skills";
@@ -131,3 +132,12 @@ export {
   type InstalledFont
 } from "./fonts";
 export { readTokenFile } from "./token-file";
+export {
+  STYLE_SKILL_FILE,
+  styleSkill,
+  summarizeMotion,
+  type MotionKeys,
+  type RawComp,
+  type RawKey,
+  type RawProp
+} from "./motion-style";

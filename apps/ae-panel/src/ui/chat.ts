@@ -72,6 +72,8 @@ const TOOL_LABELS: Record<string, string> = {
   ae_build_scene: "Built a scene",
   ae_render_frame: "Rendered frames",
   ae_compare_frames: "Compared with the reference",
+  ae_motion_graph: "Checked the motion curve",
+  ae_analyze_motion: "Measured the motion style",
   ae_undo_last: "Looked up undo",
   ae_read_skill: "Read skill",
   ask_comp_settings: "Asked for comp settings"
@@ -92,6 +94,8 @@ const RUNNING_LABELS: Record<string, [string, string]> = {
   ae_build_scene: ["Writing the scene", "Building in After Effects"],
   ae_render_frame: ["Choosing frames", "Rendering frames"],
   ae_compare_frames: ["Preparing the comparison", "Comparing with the reference"],
+  ae_motion_graph: ["Choosing a curve", "Checking the motion curve"],
+  ae_analyze_motion: ["Choosing comps", "Measuring the motion style"],
   ae_undo_last: ["Looking up undo", "Looking up undo"],
   ae_read_skill: ["Reading a skill", "Reading a skill"],
   ask_comp_settings: ["Preparing comp choices", "Preparing comp choices"]

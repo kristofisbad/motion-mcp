@@ -111,6 +111,10 @@ test("fixture preparation uses the real compiler and writes only ignored trusted
       resolve(directory, "tests/host/MotionChecks-SelfTest.jsx")
     );
     await cp(
+      "tests/host/MotionStyle-SelfTest.jsx",
+      resolve(directory, "tests/host/MotionStyle-SelfTest.jsx")
+    );
+    await cp(
       "tests/host/RecolorFitFont-SelfTest.jsx",
       resolve(directory, "tests/host/RecolorFitFont-SelfTest.jsx")
     );

@@ -3,6 +3,7 @@
 // model sees names and descriptions and reads one only when a request matches.
 import { mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
+import { STYLE_SKILL_FILE, styleSkill } from "./motion-style";
 import { settingsFile, readSettingsFile, updateSettings } from "./settings";
 import { userPaths } from "./user-paths";
 
@@ -163,4 +164,22 @@ export function ensureSkillsFolder(paths: SkillPaths = {}): string {
   setSkillOn(EXAMPLE_SKILL_FILE, false, paths);
   writeFileSync(join(dir, EXAMPLE_SKILL_FILE), EXAMPLE_SKILL, "utf8");
   return dir;
+}
+/**
+ * Writes the measured motion lines into the user's style skill and returns its
+ * path; null when a file of that name exists without the measured block (it is
+ * the user's own and stays as it is).
+ */
+export function saveStyleSkill(lines: readonly string[], paths: SkillPaths = {}): string | null {
+  const file = join(ensureSkillsFolder(paths), STYLE_SKILL_FILE);
+  let existing: string | null = null;
+  try {
+    existing = readFileSync(file, "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+  }
+  const text = styleSkill(lines, existing);
+  if (text === null) return null;
+  writeFileSync(file, text, "utf8");
+  return file;
 }

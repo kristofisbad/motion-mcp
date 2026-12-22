@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
@@ -23,6 +26,7 @@ import { catalogParam, effectParamValue } from "../../packages/core/src/plan-eff
 import {
   createAeMcpServer,
   EFFECTS_GUIDE_URI,
+  EXPRESSIONS_GUIDE_URI,
   GUIDE_URI,
   OWNER_TOOLS_GUIDE_URI,
   SCENE_GUIDE_URI,
@@ -43,12 +47,16 @@ import { card, title } from "../fixtures/plans";
 
 // The owner's settings file must not change these tests: expressions are off.
 setExpressionsOverride(false);
-async function connect(ae: FakeAe, audit?: AuditEntry[]) {
+async function connect(
+  ae: FakeAe,
+  audit?: AuditEntry[],
+  skills: { dir: string; settings?: string } = { dir: "/nonexistent/skills" }
+) {
   const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
   await createAeMcpServer(ae, {
     ...(audit ? { audit: (entry) => void audit.push(entry) } : {}),
     // The owner's own skills must not change these tests.
-    skills: { dir: "/nonexistent/skills" }
+    skills
   }).connect(serverSide);
   const client = new Client({ name: "test", version: "0.0.0" });
   await client.connect(clientSide);
@@ -87,6 +95,8 @@ test("lists exactly the Stage 3-4 tools with the contracts' EditPlan schema and 
       "ae_inspect_layers",
       "ae_render_frame",
       "ae_compare_frames",
+      "ae_motion_graph",
+      "ae_analyze_motion",
       "ae_list_fonts",
       "ae_list_effects",
       "ae_describe_effect",
@@ -116,9 +126,10 @@ test("lists exactly the Stage 3-4 tools with the contracts' EditPlan schema and 
   // 17,344 chars after the cameras/lights batch (2 operations, 31 option
   // aliases, #RRGGBB light color) raised the old ~16,970 (+~1% headroom);
   // about 17,437 with copyLayers, setExpression vector and the paths section;
-  // about 17,789 with the ae_render_frame sheet input, about 17,946 with proofFrame.
+  // about 17,789 with the ae_render_frame sheet input, about 17,946 with proofFrame;
+  // about 19,410 with ae_motion_graph and ae_analyze_motion.
   assert.ok(
-    JSON.stringify(tools).length < 18000,
+    JSON.stringify(tools).length < 19500,
     `tool definitions stay compact (${JSON.stringify(tools).length} chars)`
   );
   assert.ok(!apply.description!.includes("MaskSpec ="));
@@ -137,7 +148,7 @@ test("tool definitions stay compact when expressions are enabled", async () => {
     assert.ok(apply.description!.includes("setExpression"));
     // Stage 17 D23 + D28: detail op names are listed, signatures on demand.
     assert.ok(
-      JSON.stringify(tools).length < 18020,
+      JSON.stringify(tools).length < 19600,
       `tool definitions with expressions ON stay compact (${JSON.stringify(tools).length} chars)`
     );
   } finally {
@@ -543,7 +554,8 @@ test("the usage and self-check guides are served as resources and prompts", asyn
       SCENE_GUIDE_URI,
       RECREATION_GUIDE_URI,
       OWNER_TOOLS_GUIDE_URI,
-      EFFECTS_GUIDE_URI
+      EFFECTS_GUIDE_URI,
+      EXPRESSIONS_GUIDE_URI
     ]
   );
   const read = await client.readResource({ uri: GUIDE_URI });
@@ -559,7 +571,8 @@ test("the usage and self-check guides are served as resources and prompts", asyn
       "scene-building",
       "recreation-workflow",
       "owner-tools",
-      "effects"
+      "effects",
+      "expressions"
     ]
   );
   const prompt = await client.getPrompt({ name: "using-motion-mcp" });
@@ -794,4 +807,90 @@ test("instructions, setTimeStretch notes/guide and self-check guide match shippe
     (await client.readResource({ uri: SELF_CHECK_URI })).contents[0] as { text: string }
   ).text;
   assert.doesNotMatch(selfCheck, /cannot do\s*\([^)]*masks/i);
+});
+
+test("ae_motion_graph returns curve numbers and one image for a keyed property", async () => {
+  const ae = new FakeAe();
+  const layer = ae.addLayer("shape");
+  const { client, call } = await connect(ae);
+  const inspection = await call("ae_inspect_comp");
+  const applied = await call("ae_apply_plan", {
+    plan: plan(inspection.data, [
+      {
+        op: "setKeyframes",
+        layer: { id: layer.id },
+        property: "opacity",
+        keys: [
+          { frame: 0, value: 0, ease: "linear" },
+          { frame: 10, value: 100, ease: "linear" }
+        ]
+      }
+    ])
+  });
+  assert.equal(applied.isError, false, JSON.stringify(applied.data));
+  const before = mutations(ae);
+  const result = (await client.callTool({
+    name: "ae_motion_graph",
+    arguments: { layerId: layer.id, properties: ["opacity"] }
+  })) as { content: { type: string; text?: string; mimeType?: string }[] };
+  assert.deepEqual(
+    result.content.map((item) => item.type),
+    ["text", "image"]
+  );
+  const body = JSON.parse(result.content[0]!.text!);
+  assert.deepEqual(body.properties[0].range, [0, 10]);
+  assert.equal(body.properties[0].moves[0].shape, "linear");
+  assert.deepEqual(body.properties[0].moves[0].progress, [25, 50, 75]);
+  const numbers = await call("ae_motion_graph", {
+    layerId: layer.id,
+    properties: ["opacity"],
+    image: false
+  });
+  assert.equal(numbers.data.graph, undefined);
+  assert.equal(mutations(ae), before);
+  for (const bad of [
+    { layerId: layer.id, properties: [] },
+    { layerId: layer.id, properties: ["glow"] },
+    { layerId: layer.id, properties: ["opacity"], fromFrame: 5, toFrame: 5 },
+    { properties: ["opacity"] }
+  ])
+    await assert.rejects(call("ae_motion_graph", bad), /property|properties/);
+});
+
+test("ae_analyze_motion measures without saving unless asked", async () => {
+  const root = mkdtempSync(join(tmpdir(), "analyze-"));
+  const skills = { dir: join(root, "skills"), settings: join(root, "settings.json") };
+  try {
+    const ae = new FakeAe();
+    const layer = ae.addLayer("shape");
+    const { call } = await connect(ae, undefined, skills);
+    const inspection = await call("ae_inspect_comp");
+    await call("ae_apply_plan", {
+      plan: plan(inspection.data, [
+        {
+          op: "setKeyframes",
+          layer: { id: layer.id },
+          property: "opacity",
+          keys: [
+            { frame: 0, value: 0, ease: "ease" },
+            { frame: 12, value: 100, ease: "ease" }
+          ]
+        }
+      ])
+    });
+    const measured = await call("ae_analyze_motion");
+    assert.ok(measured.data.moves >= 1);
+    assert.match(measured.data.lines.join(" "), /Typical move/);
+    assert.equal(measured.data.saved, undefined);
+    assert.equal(existsSync(skills.dir), false);
+    const saved = await call("ae_analyze_motion", {
+      compIds: [inspection.data.compId],
+      save: true
+    });
+    assert.equal(saved.data.saved, true);
+    assert.match(readFileSync(saved.data.file, "utf8"), /Typical move/);
+    await assert.rejects(call("ae_analyze_motion", { compIds: [] }), /compIds takes/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });

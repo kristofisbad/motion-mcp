@@ -886,7 +886,7 @@ writeFileSync(
   "utf8"
 );
 // These drive the host directly (no compiled plan): copy them beside the others.
-for (const name of ["RenderPreview", "FieldReport2", "MotionChecks"])
+for (const name of ["RenderPreview", "FieldReport2", "MotionChecks", "MotionStyle"])
   writeFileSync(
     ".local/stage-2/Compiled" + name + "-SelfTest.jsx",
     readFileSync("tests/host/" + name + "-SelfTest.jsx", "utf8"),

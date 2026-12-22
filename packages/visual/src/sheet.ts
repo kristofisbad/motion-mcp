@@ -19,6 +19,8 @@ const DIGIT_ROWS = [
   "111101111101111",
   "111101111001111"
 ] as const;
+const MINUS = "000000111000000";
+const POINT = "000000000000010";
 const DIGIT_SCALE = 2;
 const GLYPH_WIDTH = 3 * DIGIT_SCALE;
 const GLYPH_HEIGHT = 5 * DIGIT_SCALE;
@@ -72,7 +74,7 @@ export function sheetLayout(
   };
 }
 
-function fill(
+export function fill(
   pixels: Uint8Array,
   width: number,
   x: number,
@@ -101,11 +103,33 @@ function drawLabel(
   tileWidth: number
 ): void {
   const text = String(frame);
-  const textWidth = text.length * DIGIT_ADVANCE - DIGIT_SCALE;
-  const startX = x + Math.floor((tileWidth - textWidth) / 2);
-  const startY = y + DIGIT_SCALE;
+  drawNumber(
+    pixels,
+    sheetWidth,
+    text,
+    x + Math.floor((tileWidth - numberWidth(text)) / 2),
+    y + DIGIT_SCALE,
+    LABEL_INK
+  );
+}
+
+export const NUMBER_HEIGHT = GLYPH_HEIGHT;
+export function numberWidth(text: string): number {
+  return text.length * DIGIT_ADVANCE - DIGIT_SCALE;
+}
+// Digits, minus and point only; the caller keeps the text inside the image.
+export function drawNumber(
+  pixels: Uint8Array,
+  sheetWidth: number,
+  text: string,
+  startX: number,
+  startY: number,
+  ink: [number, number, number]
+): void {
   for (let index = 0; index < text.length; index++) {
-    const rows = DIGIT_ROWS[text.charCodeAt(index) - 48]!;
+    const character = text[index]!;
+    const rows =
+      character === "-" ? MINUS : character === "." ? POINT : DIGIT_ROWS[Number(character)]!;
     for (let row = 0; row < 5; row++)
       for (let column = 0; column < 3; column++)
         if (rows[row * 3 + column] === "1")
@@ -116,7 +140,7 @@ function drawLabel(
             startY + row * DIGIT_SCALE,
             DIGIT_SCALE,
             DIGIT_SCALE,
-            LABEL_INK
+            ink
           );
   }
 }

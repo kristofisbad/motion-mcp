@@ -490,6 +490,8 @@ failing expression. Inside one comp use `duplicate`.
 
 ### Expressions and presets
 
+Ready-made springs, hops, squash and follow-through: the `expressions` guide.
+
 Prefer keys, `copyAnimation`, owner actions or an `applyPreset`: they are
 reviewable and animate predictably. `setExpression` exists only when the user
 enabled expressions (the tool description lists it; otherwise the plan is

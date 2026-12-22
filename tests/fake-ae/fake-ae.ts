@@ -7836,6 +7836,70 @@ export class FakeAe implements PlanHost {
           truncated: false,
           layers: request.params.layerIds.map((id) => this.motionLayer(comp, id, request.params))
         };
+      } else if (request.method === "motionKeys") {
+        const letter = { linear: "l", hold: "h" } as Record<string, string>;
+        const comps = (request.params.compIds ?? [undefined]).map((id) => this.comp(id));
+        const list = comps.map((comp) => ({
+          id: comp.id,
+          name: comp.name ?? "Comp",
+          frameRate: comp.frameRate,
+          duration: comp.durationSeconds,
+          numLayers: comp.layers.length,
+          props: comp.layers.flatMap((layer) =>
+            layer.properties
+              .filter((property) => property.keys.length > 0 && !property.expressionEnabled)
+              .map((property) => ({
+                layerId: layer.id,
+                layer: layer.name,
+                path: "Transform > " + property.path[1]!.replace("ADBE ", ""),
+                matchName: property.path[1]!,
+                reversed: false,
+                inPoint: layer.timing.inPoint,
+                outPoint: layer.timing.outPoint,
+                keys: property.keys.map(({ time, value, key }) => {
+                  const kind = letter[key.interpolation] ?? "b";
+                  return [time, kind, kind, 33, 0, 33, 0, [value].flat()];
+                })
+              }))
+          ),
+          skipped: { notMotion: 0, expressionDriven: 0 }
+        }));
+        data = {
+          comps: list,
+          keysRead: list.flatMap((comp) => comp.props.flatMap((prop) => prop.keys)).length,
+          maxKeys: LIMITS.motionKeys,
+          truncated: false,
+          keysNotRead: 0,
+          propsNotRead: 0
+        } as unknown as JsonValue;
+      } else if (request.method === "sampleProperty") {
+        const { layerId, property: matchName, fromFrame, toFrame } = request.params;
+        const comp = this.comp(request.params.compId);
+        revision = this.revision(comp.id);
+        const layer = comp.layers.find((entry) => entry.id === layerId);
+        if (!layer) return reject("LAYER_NOT_FOUND", "Missing graph layer.");
+        const property = layer.properties.find((entry) => entry.path[1] === matchName);
+        if (!property) return reject("PROPERTY_NOT_FOUND", "Missing graph property.");
+        const keyFrames = property.keys.map((key) => Math.round(key.time / comp.frameDuration));
+        if (keyFrames.length === 0 && (fromFrame === undefined || toFrame === undefined))
+          reject("INVALID_VALUE", "This property has no keys: pass fromFrame and toFrame.");
+        const from = fromFrame ?? keyFrames[0]!,
+          to = toFrame ?? keyFrames.at(-1)!;
+        const frames = Array.from({ length: to - from + 1 }, (_, index) => from + index);
+        data = {
+          compId: comp.id,
+          layerId,
+          layer: layer.name,
+          property: matchName,
+          frameRate: comp.frameRate,
+          frames,
+          values: frames.map((frame) =>
+            [this.evalProp(layer, matchName, frame * comp.frameDuration)].flat()
+          ),
+          keyFrames,
+          expression: property.expressionEnabled === true,
+          truncated: false
+        };
       } else if (request.method === "listItems") {
         const offset = request.params.offset ?? 0,
           limit = request.params.limit ?? LIMITS.itemPage,
