@@ -23,6 +23,15 @@ async function squatter(t: TestContext) {
   return { port: (server.address() as AddressInfo).port, connections: () => connections };
 }
 
+// A port nothing listens on: taken from the system, then given back.
+async function freePort(): Promise<number> {
+  const probe = createServer();
+  await new Promise<void>((done) => probe.listen(0, "127.0.0.1", done));
+  const { port } = probe.address() as AddressInfo;
+  await new Promise<void>((done) => probe.close(() => done()));
+  return port;
+}
+
 test("a taken bridge port is reported and never contacted", async (t) => {
   const other = await squatter(t);
   await assert.rejects(
@@ -62,8 +71,7 @@ test("the panel's clients read and send no token without the panel's own bridge"
 
 test("ownsBridge follows the bridge this process runs", async (t) => {
   t.after(shutdownOwnedBridge);
-  const free = await squatter(t);
-  const port = free.port + 1 > 65535 ? free.port - 1 : free.port + 1;
+  const port = await freePort();
   const started = await ensureBridge({ schemaVersion: 1, port, token: TOKEN });
   assert.equal(started.state, "STARTED");
   assert.equal(ownsBridge(), true);
