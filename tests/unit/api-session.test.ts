@@ -106,7 +106,7 @@ test("init line carries the session id, provider and model, defaulting to opus",
       provider: "anthropic"
     }
   ]);
-  assert.equal(DEFAULT_API_MODEL, "claude-opus-5-5");
+  assert.equal(DEFAULT_API_MODEL, "claude-opus-5-6");
   const b = setup([], { model: "claude-haiku-5-5" });
   assert.equal(b.lines[0]!.model, "claude-haiku-5-5");
   assert.equal(b.session.model, "claude-haiku-5-5");
@@ -322,13 +322,21 @@ test("unknown model or effort throws", () => {
   assert.throws(() => setup([], { effort: "huge" }), /Unknown effort/);
 });
 
-test("request params: fallbacks, effort, system prompt and cache control", async () => {
+const THINKING_BETA = "thinking-binding-controls-2026-08-01";
+const FALLBACK_BETA = "server-side-fallback-2026-07-01";
+const DROP_CHANGED_THINKING = {
+  type: "adaptive",
+  block_binding: { prefix_mismatch_behavior: "drop_block" }
+};
+
+test("request params: fallbacks, thinking, effort, system prompt and cache control", async () => {
   const opus = setup([text("a")], { effort: "high" });
   await opus.session.send("x");
   const p = opus.seen[0];
-  assert.equal(p.model, "claude-opus-5-5");
+  assert.equal(p.model, "claude-opus-5-6");
   assert.equal(p.fallbacks, "default");
-  assert.equal(p.betas.length, 1);
+  assert.deepEqual(p.betas, [THINKING_BETA, FALLBACK_BETA]);
+  assert.deepEqual(p.thinking, DROP_CHANGED_THINKING);
   assert.deepEqual(p.output_config, { effort: "high" });
   assert.ok(p.system[0].text.startsWith(PANEL_PROMPT));
   assert.ok(p.system[0].text.includes("HOST INSTRUCTIONS"));
@@ -339,17 +347,35 @@ test("request params: fallbacks, effort, system prompt and cache control", async
     description: "Status",
     input_schema: { type: "object" }
   });
-  for (const model of ["claude-sonnet-5-5", "claude-fable-5-1"]) {
+  for (const model of [
+    "claude-sonnet-5-6",
+    "claude-fable-5-2",
+    "claude-opus-5-5",
+    "claude-sonnet-5-5",
+    "claude-fable-5-1"
+  ]) {
     const s = setup([text("a")], { model });
     await s.session.send("x");
     assert.equal(s.seen[0].fallbacks, "default", model);
-    assert.ok(s.seen[0].betas, model);
+    assert.equal(s.seen[0].model, model);
+    assert.deepEqual(s.seen[0].betas, [THINKING_BETA, FALLBACK_BETA], model);
+    assert.deepEqual(s.seen[0].thinking, DROP_CHANGED_THINKING, model);
     assert.ok(!("output_config" in s.seen[0]), "no effort unless set");
   }
   const haiku = setup([text("a")], { model: "claude-haiku-5-5" });
   await haiku.session.send("x");
-  assert.ok(!("betas" in haiku.seen[0]));
+  assert.deepEqual(haiku.seen[0].betas, [THINKING_BETA]);
+  assert.deepEqual(haiku.seen[0].thinking, DROP_CHANGED_THINKING);
   assert.ok(!("fallbacks" in haiku.seen[0]));
+});
+
+test("a key file's earlier Claude model is used, and an unknown one is refused", async () => {
+  const { api, seen } = fakeApi([text("a")], "claude-opus-5-5");
+  const s = setup([], { api });
+  assert.equal(s.lines[0]!.model, "claude-opus-5-5");
+  await s.session.send("x");
+  assert.equal(seen[0].model, "claude-opus-5-5");
+  assert.throws(() => setup([], { api: fakeApi([], "claude-opus-1").api }), /Unknown model/);
 });
 
 test("the round cap ends a runaway tool loop with an error result", async () => {
@@ -690,6 +716,9 @@ test("long session with 5 renders sends only the newest 2 images to Anthropic wh
   }
   assert.deepEqual(sentImages, ["ANTHROPIC_IMG_4", "ANTHROPIC_IMG_5"]);
   assert.equal(prunedNotes, 3);
+  // Pruning changes earlier turns, so every request asks to drop the thinking
+  // bound to them instead of failing with a 400.
+  for (const params of seen) assert.deepEqual(params.thinking, DROP_CHANGED_THINKING);
 
   const stored = readFileSync(join(dir, `${session.id}.json`), "utf8");
   for (let i = 1; i <= 5; i++) {

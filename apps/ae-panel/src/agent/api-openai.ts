@@ -424,6 +424,8 @@ export function createOpenAiApi(config: KeyConfig, options?: OpenAiApiOptions): 
               method: "POST",
               headers,
               body: bodyJson,
+              // A redirect could carry the key to another server.
+              redirect: "error",
               signal: controller.signal
             });
           } catch (error) {

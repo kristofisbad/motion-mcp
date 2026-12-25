@@ -23,6 +23,7 @@ import {
   validModelId,
   type KeyConfig
 } from "../../../../scripts/api-providers.mjs";
+import { DEFAULT_CLAUDE_MODEL, knownClaudeModel } from "../../../../scripts/claude-models.mjs";
 import { formatUserInstructions } from "./instructions";
 import { PANEL_MODELS, panelPrompt } from "./runner";
 import { ALL_THINKING_LEVELS, type ThinkingLevel } from "./thinking";
@@ -79,7 +80,7 @@ export interface ApiSessionOptions {
   now?: () => number;
 }
 
-export const DEFAULT_API_MODEL = "claude-opus-5-5";
+export const DEFAULT_API_MODEL = DEFAULT_CLAUDE_MODEL;
 export const MAX_TOKENS = 32000;
 // Tool rounds per request: a runaway loop stops instead of spending the key.
 export const MAX_ROUNDS = 40;
@@ -243,7 +244,7 @@ export function toResultContent(content: unknown[]): ResultBlocks {
 function resolveModel(api: ModelApi, requested: string | null): string {
   if (api.provider === "anthropic") {
     const model = requested ?? api.defaultModel ?? DEFAULT_API_MODEL;
-    if (!PANEL_MODELS.includes(model)) throw new Error("Unknown model.");
+    if (!knownClaudeModel(model)) throw new Error("Unknown model.");
     return model;
   }
   const model = requested ?? api.defaultModel;

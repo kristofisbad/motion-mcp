@@ -79,6 +79,7 @@ interface RecordedRequest {
   url: string;
   headers: Record<string, string>;
   body: Record<string, any>;
+  redirect: string | undefined;
 }
 
 function fakeFetch(handlers: ((req: RecordedRequest) => Response | Promise<Response>)[]): {
@@ -94,7 +95,7 @@ function fakeFetch(handlers: ((req: RecordedRequest) => Response | Promise<Respo
         headers[k.toLowerCase()] = v;
     }
     const body = typeof init?.body === "string" ? JSON.parse(init.body) : {};
-    const rec: RecordedRequest = { url, headers, body };
+    const rec: RecordedRequest = { url, headers, body, redirect: init?.redirect };
     requests.push(rec);
     const handler = handlers.shift();
     if (!handler) throw new Error("unexpected fetch call");
@@ -768,6 +769,8 @@ test("request body fields match preset: stream_options, reasoning_effort, maxTok
   assert.equal(b1.max_completion_tokens, MAX_TOKENS);
   assert.equal("$schema" in b1.tools[0].function.parameters, false);
   assert.equal(s1.requests[0]!.headers["authorization"], "Bearer " + FAKE_KEY);
+  // A redirect is an error: following it could carry the key to another server.
+  assert.equal(s1.requests[0]!.redirect, "error");
 
   // Mistral non-reasoning model with high effort -> no reasoning_effort, no stream_options, no max_completion_tokens
   const s2 = setupSession(
@@ -873,6 +876,27 @@ test("listModelsForKeyFile covers missing file, Anthropic, OpenAI-compatible and
     defaultModel: DEFAULT_API_MODEL,
     images: true
   });
+
+  assert.deepEqual(ant.models, [
+    "claude-haiku-5-5",
+    "claude-sonnet-5-6",
+    "claude-opus-5-6",
+    "claude-fable-5-2"
+  ]);
+
+  // A key file naming an earlier Claude model keeps it as the default.
+  const earlierPath = join(dir, "earlier.json");
+  writeFileSync(
+    earlierPath,
+    serializeKeyFile({
+      provider: "anthropic",
+      key: "sk-ant-FAKEKEY-012345678901234567890",
+      model: "claude-opus-5-5"
+    })
+  );
+  const earlier = await listModelsForKeyFile(earlierPath);
+  assert.equal(earlier.defaultModel, "claude-opus-5-5");
+  assert.equal(earlier.error, undefined);
 
   // Mistral key file: key-file model listed first even if missing from /models
   const mistralPath = join(dir, "mistral.json");

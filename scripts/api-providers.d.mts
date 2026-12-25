@@ -35,6 +35,7 @@ export interface KeyConfig {
 export function validModelId(id: unknown): id is string;
 export function validKey(provider: string, key: unknown): boolean;
 export function normalizeBaseUrl(text: string): string;
+export function sameServer(a: string, b: string): boolean;
 export function parseKeyFile(text: string): KeyConfig;
 export function serializeKeyFile(input: {
   provider: ProviderId;

@@ -106,11 +106,18 @@ test("setupApiKey configures Anthropic with default model on Enter", async () =>
     provider: "anthropic",
     baseUrl: PROVIDERS.anthropic.baseUrl,
     key: FAKE_ANTHROPIC_KEY,
-    model: "claude-opus-5-5"
+    model: "claude-opus-5-6"
   });
   const out = run.getPrinted();
   assert.ok(out.includes("Anthropic"));
-  assert.ok(out.includes("claude-opus-5-5"));
+  assert.ok(out.includes("claude-opus-5-6"));
+  // The menu: the four current models, largest first, no earlier ones.
+  assert.deepEqual(out.match(/^\d+\. claude-.*$/gm), [
+    "1. claude-fable-5-2",
+    "2. claude-opus-5-6",
+    "3. claude-sonnet-5-6",
+    "4. claude-haiku-5-5"
+  ]);
   assert.equal(out.includes(FAKE_ANTHROPIC_KEY), false);
 });
 

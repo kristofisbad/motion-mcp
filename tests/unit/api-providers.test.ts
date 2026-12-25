@@ -6,6 +6,7 @@ import {
   filterModels,
   normalizeBaseUrl,
   parseKeyFile,
+  sameServer,
   serializeKeyFile,
   validKey,
   validModelId
@@ -212,12 +213,20 @@ test("filterModels handles OpenAI, Mistral, OpenRouter, Gemini shapes and drops 
 });
 
 test("fetchModels sends Bearer header only when key is set and never leaks key in errors", async () => {
-  const calls: Array<{ url: string; headers: Record<string, string> }> = [];
+  const calls: Array<{
+    url: string;
+    headers: Record<string, string>;
+    redirect: string | undefined;
+  }> = [];
   const okFetch: typeof globalThis.fetch = (async (
     url: string | URL | Request,
     init?: RequestInit
   ) => {
-    calls.push({ url: String(url), headers: (init?.headers ?? {}) as Record<string, string> });
+    calls.push({
+      url: String(url),
+      headers: (init?.headers ?? {}) as Record<string, string>,
+      redirect: init?.redirect
+    });
     return new Response(JSON.stringify({ data: [{ id: "mistral-large-latest" }] }), {
       status: 200,
       headers: { "content-type": "application/json" }
@@ -240,6 +249,11 @@ test("fetchModels sends Bearer header only when key is set and never leaks key i
     provider: "ollama"
   });
   assert.equal(calls[1]?.headers.authorization, undefined);
+  // A redirect is an error: following it could carry the key to another server.
+  assert.deepEqual(
+    calls.map((call) => call.redirect),
+    ["error", "error"]
+  );
 
   const authFailFetch: typeof globalThis.fetch = (async () =>
     new Response("unauthorized", { status: 401 })) as typeof globalThis.fetch;
@@ -271,4 +285,36 @@ test("fetchModels sends Bearer header only when key is set and never leaks key i
     (err: Error) =>
       err.message.includes("Could not reach Mistral") && !err.message.includes(FAKE_OPENAI_KEY)
   );
+});
+
+test("sameServer compares scheme, host and port, not the path", () => {
+  const base = "https://llm.example.com/v1";
+  for (const same of [
+    "https://llm.example.com/v2/",
+    " https://LLM.example.com:443/v1 ",
+    "https://llm.example.com"
+  ])
+    assert.equal(sameServer(base, same), true, same);
+  for (const other of [
+    "https://llm.example.org/v1",
+    "https://llm.example.com.evil.example/v1",
+    "https://api.llm.example.com/v1",
+    "https://llm.example.com:8443/v1",
+    "",
+    "https://",
+    "https://user:pass@llm.example.com/v1"
+  ])
+    assert.equal(sameServer(base, other), false, other);
+  assert.equal(sameServer("http://localhost:1234/v1", "https://localhost:1234/v1"), false);
+  assert.equal(sameServer("http://127.0.0.1:1234/v1", "http://127.0.0.1:8080/v1"), false);
+  assert.equal(sameServer("", ""), false, "two unusable URLs never match");
+});
+
+test("a key file naming an earlier Claude model still parses to that model", () => {
+  const text = serializeKeyFile({
+    provider: "anthropic",
+    key: FAKE_ANTHROPIC_KEY,
+    model: "claude-opus-5-5"
+  });
+  assert.equal(parseKeyFile(text).model, "claude-opus-5-5");
 });

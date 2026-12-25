@@ -11,6 +11,13 @@ import {
   type ModelCaps,
   type ThinkingLevel
 } from "../agent/thinking";
+import { sameServer } from "../../../../scripts/api-providers.mjs";
+import {
+  CLAUDE_MODELS,
+  CREDITS_CLAUDE_MODEL,
+  EARLIER_CLAUDE_MODELS,
+  knownClaudeModel
+} from "../../../../scripts/claude-models.mjs";
 import { icon, type IconName } from "./icons";
 
 export interface CompEntry {
@@ -107,13 +114,8 @@ const TOOLS: [IconName, string, string][] = [
   ["image", "Recreate an image", "Recreate the attached reference image in "],
   ["render", "Render a frame", "Render frame "]
 ];
-// [id, name]; Fable needs usage credits on a Claude subscription.
-const MODELS: [string, string][] = [
-  ["claude-haiku-5-5", "Haiku 5.5"],
-  ["claude-sonnet-5-5", "Sonnet 5.5"],
-  ["claude-opus-5-5", "Opus 5.5"],
-  ["claude-fable-5-1", "Fable 5.1"]
-];
+// [id, name] of every accepted Claude model; the menu offers CLAUDE_MODELS.
+const MODELS: [string, string][] = [...CLAUDE_MODELS, ...EARLIER_CLAUDE_MODELS];
 // From this conversation size on, every message costs noticeably more.
 const LONG_CHAT_TOKENS = 40000;
 const MAX_IMAGE_BYTES = 50 * 1024 * 1024;
@@ -510,13 +512,13 @@ export function startChat(
   });
   // The four Claude models, for the subscription and for an Anthropic key.
   function appendClaudeModels(panel: Item, locked: boolean): void {
-    for (const [id, label] of MODELS) {
+    for (const [id, label] of CLAUDE_MODELS) {
       const selected = agent?.model === id;
       const node = item("model", label);
       node.setAttribute("role", "menuitemradio");
       node.setAttribute("aria-checked", String(selected));
       if (selected) node.classList.add("on");
-      if (id === "claude-fable-5-1") node.classList.add("dim");
+      if (id === CREDITS_CLAUDE_MODEL) node.classList.add("dim");
       (node as HTMLButtonElement).disabled = locked;
       choose(panel, node, () => setModel(id));
     }
@@ -645,14 +647,19 @@ export function startChat(
     const backend = agent?.backend ?? "subscription";
     if (backend === "api" && !readKeyStatusSafe().hasKey) return "No key";
     const model = agent?.model ?? reported;
-    const known = MODELS.find(([id]) => model !== null && model.startsWith(id));
-    return known
-      ? known[1].split(" ")[0]!
-      : model === null
-        ? "Default"
-        : backend === "api"
-          ? shortModelId(model)
-          : model;
+    const is = ([id]: [string, string]): boolean => model !== null && model.startsWith(id);
+    // An earlier model is not in the menu: its full name says it is still in use.
+    const earlier = EARLIER_CLAUDE_MODELS.find(is);
+    const known = CLAUDE_MODELS.find(is);
+    return earlier
+      ? earlier[1]
+      : known
+        ? known[1].split(" ")[0]!
+        : model === null
+          ? "Default"
+          : backend === "api"
+            ? shortModelId(model)
+            : model;
   }
   function providerLabel(id: string | null): string {
     const map = runner?.PROVIDERS;
@@ -718,8 +725,13 @@ export function startChat(
     const render = (): void => {
       container.replaceChildren();
       const locked = saving || isBusy();
-      const savedForThisProvider =
-        opts.hasSavedKey && readKeyStatusSafe().provider === selectedProvider;
+      // The saved key goes only to the server it was typed for: another custom
+      // server URL needs its own key.
+      const saved = readKeyStatusSafe();
+      const keepsSavedKey = (): boolean =>
+        opts.hasSavedKey &&
+        saved.provider === selectedProvider &&
+        (selectedProvider !== "custom" || sameServer(draftUrl, saved.baseUrl ?? ""));
       const provBtn = item(null, providerLabel(selectedProvider)) as HTMLButtonElement;
       provBtn.classList.add("select-btn");
       provBtn.insertAdjacentHTML("beforeend", icon("caret"));
@@ -749,6 +761,9 @@ export function startChat(
         urlInput.disabled = locked;
         urlInput.addEventListener("input", () => {
           draftUrl = urlInput!.value;
+          if (keyEdited) return;
+          keyInput.value = keepsSavedKey() ? FIXED_KEY_MASK : "";
+          keyInput.placeholder = keepsSavedKey() ? "" : "Key";
         });
         container.appendChild(urlInput);
       }
@@ -760,7 +775,7 @@ export function startChat(
       if (keyEdited) {
         keyInput.placeholder = "Key";
         keyInput.value = draftKey;
-      } else if (savedForThisProvider) {
+      } else if (keepsSavedKey()) {
         keyInput.placeholder = "";
         keyInput.value = FIXED_KEY_MASK;
       } else {
@@ -774,7 +789,7 @@ export function startChat(
         }
       });
       keyInput.addEventListener("blur", () => {
-        if (!keyEdited && keyInput.value === "" && savedForThisProvider) {
+        if (!keyEdited && keyInput.value === "" && keepsSavedKey()) {
           keyInput.value = FIXED_KEY_MASK;
           keyInput.placeholder = "";
         }
@@ -864,7 +879,7 @@ export function startChat(
               provider: selectedProvider,
               baseUrl,
               key: typedKey,
-              keepExistingKey: !keyEdited && savedForThisProvider
+              keepExistingKey: !keyEdited && keepsSavedKey()
             });
           } catch (error) {
             saving = false;
@@ -2135,10 +2150,14 @@ export function startChat(
         refreshOpenModelPage();
       });
   }
-  // The remembered API model for a provider, only when it still lists it.
+  // The remembered API model for a provider, only when it still lists it (or, for
+  // Anthropic, still accepts it).
   function storedApiModel(provider: string): string | null {
     const saved = storedAny(API_MODEL_KEY + provider);
-    return modelList !== null && saved !== null && modelList.models.includes(saved) ? saved : null;
+    if (modelList === null || saved === null) return null;
+    const accepted =
+      modelList.models.includes(saved) || (provider === "anthropic" && knownClaudeModel(saved));
+    return accepted ? saved : null;
   }
   // The API model is remembered per provider and restored only when the
   // provider still lists it; otherwise its key-file default applies.

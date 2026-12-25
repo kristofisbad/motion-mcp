@@ -7,8 +7,13 @@ import { thinkingLevelsForModel, type ThinkingLevel } from "./thinking";
 type Params = Anthropic.Beta.Messages.MessageCreateParamsNonStreaming;
 
 // Server-side refusal fallback where the model supports it (not Haiku).
-const FALLBACK_MODELS = ["claude-opus-5-5", "claude-sonnet-5-5", "claude-fable-5-1"];
+const fallbackSupported = (model: string): boolean => !model.startsWith("claude-haiku-");
 const FALLBACK_BETA = "server-side-fallback-2026-07-01";
+// These models tie each thinking block to everything before it, and the 5.6 and
+// Fable 5.2 models answer 400 when that changed. It does change here: older
+// rendered frames become a note (pruneToolResultImages), and a resumed chat can
+// meet new tools or instructions. "drop_block" leaves out the affected thinking.
+const THINKING_BETA = "thinking-binding-controls-2026-08-01";
 
 /** The slice of the SDK the adapter uses; tests pass a fake. */
 export interface MessagesApi {
@@ -53,7 +58,7 @@ export function createAnthropicApi(
         err.name = "AbortError";
         throw err;
       }
-      const fallback = FALLBACK_MODELS.includes(request.model);
+      const fallback = fallbackSupported(request.model);
       // Stable prefix (tools, then system) with a cache breakpoint at its end;
       // the top-level breakpoint caches the conversation so far.
       const tools: Anthropic.Beta.Messages.BetaTool[] = request.tools.map((tool) => ({
@@ -81,7 +86,12 @@ export function createAnthropicApi(
         messages: stripProviderData(request.messages),
         cache_control: { type: "ephemeral" },
         ...(effort ? { output_config: { effort } } : {}),
-        ...(fallback ? { betas: [FALLBACK_BETA], fallbacks: "default" as const } : {})
+        thinking: {
+          type: "adaptive",
+          block_binding: { prefix_mismatch_behavior: "drop_block" }
+        },
+        betas: fallback ? [THINKING_BETA, FALLBACK_BETA] : [THINKING_BETA],
+        ...(fallback ? { fallbacks: "default" as const } : {})
       };
       const stream = client.stream(params, signal ? { signal } : undefined);
       const onAbort = () => {

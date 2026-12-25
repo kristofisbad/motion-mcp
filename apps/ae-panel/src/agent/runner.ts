@@ -20,15 +20,18 @@ import {
   type UserSkill
 } from "@motion-mcp/core";
 import { writeKeyFileAtomically } from "../../../../scripts/api-key-path.mjs";
+import { CLAUDE_MODELS, knownClaudeModel } from "../../../../scripts/claude-models.mjs";
 // Pure data plus function bodies at load (no Node 17+ API runs at import), so
 // the CEP node16 bundle can share the model-id rule with the agent process.
 import {
   PROVIDERS,
   normalizeBaseUrl,
   parseKeyFile,
+  sameServer,
   serializeKeyFile,
   validKey,
   validModelId,
+  type KeyConfig,
   type ProviderId
 } from "../../../../scripts/api-providers.mjs";
 import { readPairing } from "../bridge/embedded";
@@ -385,19 +388,25 @@ export function saveKeyFile(
 ): KeyStatus {
   const preset = PROVIDERS[input.provider];
   if (!preset) throw new Error("Unknown provider.");
+  const baseUrl = preset.baseUrl ?? normalizeBaseUrl(input.baseUrl ?? "");
   let key = input.key ?? "";
   if (input.keepExistingKey && !key) {
+    let existing: KeyConfig | null = null;
     try {
-      const existing = parseKeyFile(readFileSync(keyFile, "utf8"));
-      if (existing.provider === input.provider) key = existing.key;
+      existing = parseKeyFile(readFileSync(keyFile, "utf8"));
     } catch {
       // No existing key to keep.
+    }
+    if (existing?.provider === input.provider && existing.key) {
+      // The saved key belongs to the server it was typed for.
+      if (!sameServer(existing.baseUrl, baseUrl))
+        throw new Error("The server changed. Type the key for the new server.");
+      key = existing.key;
     }
   }
   if (!validKey(input.provider, key)) {
     throw new Error(`That does not look like a valid ${preset.label} API key.`);
   }
-  const baseUrl = preset.baseUrl ?? normalizeBaseUrl(input.baseUrl ?? "");
   const serialized = serializeKeyFile({
     provider: input.provider,
     baseUrl,
@@ -665,12 +674,7 @@ export interface Agent {
   cancel(): void;
   dispose(): void;
 }
-export const PANEL_MODELS = [
-  "claude-fable-5-1",
-  "claude-opus-5-5",
-  "claude-sonnet-5-5",
-  "claude-haiku-5-5"
-];
+export const PANEL_MODELS = CLAUDE_MODELS.map(([id]) => id);
 export const PANEL_EFFORTS = ["low", "medium", "high", "xhigh", "max"];
 export function createAgent(
   initial: AgentConfig,
@@ -1018,7 +1022,7 @@ export function createAgent(
         if (model !== null && !validModelId(model)) throw new Error("Unknown model.");
         restartWith({ ...config, apiModel: model });
       } else {
-        if (model !== null && !PANEL_MODELS.includes(model)) throw new Error("Unknown model.");
+        if (model !== null && !knownClaudeModel(model)) throw new Error("Unknown model.");
         restartWith({ ...config, model });
       }
     },

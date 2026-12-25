@@ -14,6 +14,7 @@ class Node {
   hidden = false;
   disabled = false;
   value = "";
+  placeholder = "";
   type = "";
   src = "";
   alt = "";
@@ -520,9 +521,9 @@ test("the settings pill shows Model · Level and its menu switches model and lev
   const { module, state } = fakeRunner();
   const { elements } = setup();
   const { startChat } = await import("../../apps/ae-panel/src/ui/chat");
-  const { map, storage } = storageOf([["ae-motion-agent.model", "claude-sonnet-5-5"]]);
+  const { map, storage } = storageOf([["ae-motion-agent.model", "claude-sonnet-5-6"]]);
   startChat(() => module, "C:/ext", { host: fakeHost().host, storage });
-  assert.equal(state.configs[0]!.model, "claude-sonnet-5-5");
+  assert.equal(state.configs[0]!.model, "claude-sonnet-5-6");
   const label = elements["settings-label"]!;
   assert.equal(label.textContent, "Sonnet");
   assert.equal(elements["settings-key"]!.hidden, true);
@@ -544,13 +545,13 @@ test("the settings pill shows Model · Level and its menu switches model and lev
   popup.children[1]!.click();
   assert.deepEqual(
     popup.children.slice(1).map((item) => item.textContent),
-    ["Haiku 5.5", "Sonnet 5.5", "Opus 5.5", "Fable 5.1"]
+    ["Haiku 5.5", "Sonnet 5.6", "Opus 5.6", "Fable 5.2"]
   );
   assert.equal(popup.children[2]!.className, "item on");
   assert.equal(popup.children[4]!.className, "item dim");
   popup.children[3]!.click();
-  assert.deepEqual(state.models, ["claude-opus-5-5"]);
-  assert.equal(map.get("ae-motion-agent.model"), "claude-opus-5-5");
+  assert.deepEqual(state.models, ["claude-opus-5-6"]);
+  assert.equal(map.get("ae-motion-agent.model"), "claude-opus-5-6");
   assert.equal(popup.hidden, true);
   assert.equal(label.textContent, "Opus");
   // Open Thinking page -> back row + five Anthropic levels; High, then High again for default.
@@ -684,7 +685,7 @@ test("without a chosen model the pill names the model Claude Code reports", asyn
   const { startChat } = await import("../../apps/ae-panel/src/ui/chat");
   startChat(() => module, "C:/ext", { host: fakeHost().host });
   assert.equal(elements["settings-label"]!.textContent, "Default");
-  state.emit({ type: "started", sessionId: "s1", model: "claude-opus-5-5[1m]", provider: null });
+  state.emit({ type: "started", sessionId: "s1", model: "claude-opus-5-6[1m]", provider: null });
   assert.equal(elements["settings-label"]!.textContent, "Opus");
   state.emit({ type: "started", sessionId: "s1", model: "some-new-model", provider: null });
   assert.equal(elements["settings-label"]!.textContent, "some-new-model");
@@ -1119,8 +1120,8 @@ test("replies drop Markdown bold and list markers", async () => {
 const ANTHROPIC_LIST: ModelList = {
   provider: "anthropic",
   label: "Anthropic",
-  models: ["claude-fable-5-1", "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"],
-  defaultModel: "claude-opus-5-5",
+  models: ["claude-haiku-5-5", "claude-sonnet-5-6", "claude-opus-5-6", "claude-fable-5-2"],
+  defaultModel: "claude-opus-5-6",
   images: true
 };
 const MISTRAL_LIST: ModelList = {
@@ -1143,16 +1144,81 @@ test("an Anthropic key keeps the four Claude models and the Thinking row enabled
   await tick();
   assert.equal(state.listModelsCalls, 1, "the list is fetched once per session");
   // The key-file default applies to the agent.
-  assert.deepEqual(state.models, ["claude-opus-5-5"]);
+  assert.deepEqual(state.models, ["claude-opus-5-6"]);
   elements["settings-button"]!.click();
   const popup = elements.popup!;
   assert.equal(popup.children[2]!.disabled, false);
   popup.children[1]!.click();
   assert.deepEqual(
     menuItems(popup).map((item) => item.textContent),
-    ["Haiku 5.5", "Sonnet 5.5", "Opus 5.5", "Fable 5.1"]
+    ["Haiku 5.5", "Sonnet 5.6", "Opus 5.6", "Fable 5.2"]
   );
   assert.equal(elements["settings-label"]!.textContent, "Opus");
+});
+
+test("a remembered earlier Claude model still starts, for the subscription and an Anthropic key", async () => {
+  const { startChat } = await import("../../apps/ae-panel/src/ui/chat");
+  const openModels = (elements: Record<string, Node>) => {
+    elements["settings-button"]!.click();
+    elements.popup!.children[1]!.click();
+    return menuItems(elements.popup!);
+  };
+  const names = ["Haiku 5.5", "Sonnet 5.6", "Opus 5.6", "Fable 5.2"];
+
+  const sub = fakeRunner();
+  const subPage = setup();
+  const subStore = storageOf([["ae-motion-agent.model", "claude-opus-5-5"]]);
+  startChat(() => sub.module, "C:/ext", { host: fakeHost().host, storage: subStore.storage });
+  assert.equal(sub.state.configs[0]!.model, "claude-opus-5-5");
+  assert.equal(subPage.elements["settings-label"]!.textContent, "Opus 5.5");
+  // The menu offers only the current models, so none of them is marked.
+  const subItems = openModels(subPage.elements);
+  assert.deepEqual(
+    subItems.map((item) => item.textContent),
+    names
+  );
+  assert.ok(subItems.every((item) => item.getAttribute("aria-checked") === "false"));
+  assert.deepEqual(sub.state.models, [], "the saved choice is not switched");
+  assert.equal(subStore.map.get("ae-motion-agent.model"), "claude-opus-5-5");
+
+  const key = fakeRunner(true, ANTHROPIC_LIST);
+  const keyPage = setup();
+  const keyStore = storageOf([
+    ["ae-motion-agent.backend", "api"],
+    ["ae-motion-agent.apiModel.anthropic", "claude-opus-5-5"]
+  ]);
+  startChat(() => key.module, "C:/ext", { host: fakeHost().host, storage: keyStore.storage });
+  await tick();
+  assert.deepEqual(key.state.models, ["claude-opus-5-5"]);
+  assert.equal(keyPage.elements["settings-label"]!.textContent, "Opus 5.5");
+  assert.deepEqual(
+    openModels(keyPage.elements).map((item) => item.textContent),
+    names
+  );
+  // New chat starts on the remembered model too, now that the list is loaded.
+  keyPage.elements["new-chat"]!.click();
+  await tick();
+  assert.equal(key.state.configs.at(-1)!.apiModel, "claude-opus-5-5");
+
+  // A key file that names it, with nothing remembered.
+  const file = fakeRunner(true, { ...ANTHROPIC_LIST, defaultModel: "claude-opus-5-5" });
+  const filePage = setup();
+  const fileStore = storageOf([["ae-motion-agent.backend", "api"]]);
+  startChat(() => file.module, "C:/ext", { host: fakeHost().host, storage: fileStore.storage });
+  await tick();
+  assert.deepEqual(file.state.models, ["claude-opus-5-5"]);
+  assert.equal(filePage.elements["settings-label"]!.textContent, "Opus 5.5");
+
+  // An id that was never a Claude model falls back to the default.
+  const gone = fakeRunner(true, ANTHROPIC_LIST);
+  setup();
+  const goneStore = storageOf([
+    ["ae-motion-agent.backend", "api"],
+    ["ae-motion-agent.apiModel.anthropic", "claude-opus-1"]
+  ]);
+  startChat(() => gone.module, "C:/ext", { host: fakeHost().host, storage: goneStore.storage });
+  await tick();
+  assert.deepEqual(gone.state.models, ["claude-opus-5-6"]);
 });
 
 test("a Mistral list shows its models with the default first, restores the stored choice and disables Thinking for non-thinking models", async () => {
@@ -1700,6 +1766,95 @@ test("failed key check rolls back to previous key file bytes when one existed", 
   assert.equal(elements.popup!.hidden, false);
   const errNode = formWrap.children.find((c) => c.className === "form-error");
   assert.ok(errNode && /401/.test(errNode.textContent));
+});
+
+test("the key form keeps a saved key only while the custom server stays the same", async () => {
+  const MASK = "••••••••••••••••••••";
+  const SERVER = "https://llm.example.com/v1";
+  const saves: { baseUrl?: string | null; key?: string | null; keepExistingKey?: boolean }[] = [];
+  const { startChat } = await import("../../apps/ae-panel/src/ui/chat");
+  const openForm = async () => {
+    const { module } = fakeRunner(false, MISTRAL_LIST);
+    const status = {
+      hasKey: true,
+      provider: "custom" as const,
+      label: "Other server",
+      baseUrl: SERVER,
+      model: null
+    };
+    const customRunner = {
+      ...module,
+      PROVIDERS: { custom: { label: "Other server", baseUrl: null, keyOptional: true } },
+      readKeyStatus: () => status,
+      saveKeyFile: (input: (typeof saves)[number]) => {
+        saves.push(input);
+        return status;
+      }
+    };
+    const { elements } = setup();
+    startChat(() => customRunner, "C:/ext", { host: fakeHost().host });
+    await tick();
+    elements["settings-button"]!.click();
+    elements.popup!.children[0]!.click();
+    const form = elements.popup!.children[2]!;
+    const [, url, key, actions] = form.children;
+    const type = (field: Node, value: string) => {
+      field.value = value;
+      field.listeners.get("input")!({});
+    };
+    return {
+      url: url!,
+      key: key!,
+      type,
+      save: async () => {
+        actions!.children.find((child) => child.textContent === "Save")!.click();
+        await tick();
+        const { baseUrl, key: sent, keepExistingKey } = saves.at(-1)!;
+        return { baseUrl, key: sent, keepExistingKey };
+      }
+    };
+  };
+
+  // Another server clears the mask; leaving the empty key field keeps it clear.
+  const changed = await openForm();
+  assert.equal(changed.url.value, SERVER);
+  assert.equal(changed.key.value, MASK);
+  changed.type(changed.url, "https://llm.example.org/v1");
+  assert.equal(changed.key.value, "");
+  assert.equal(changed.key.placeholder, "Key");
+  changed.key.listeners.get("focus")!({});
+  changed.key.listeners.get("blur")!({});
+  assert.equal(changed.key.value, "");
+  assert.deepEqual(await changed.save(), {
+    baseUrl: "https://llm.example.org/v1",
+    key: "",
+    keepExistingKey: false
+  });
+
+  // The original server typed back restores the mask and keeps the key.
+  const restored = await openForm();
+  restored.type(restored.url, "https://llm.example.org/v1");
+  restored.type(restored.url, SERVER);
+  assert.equal(restored.key.value, MASK);
+  assert.equal(restored.key.placeholder, "");
+  assert.deepEqual(await restored.save(), { baseUrl: SERVER, key: "", keepExistingKey: true });
+
+  // Another path on the same server keeps it as well.
+  const path = await openForm();
+  path.type(path.url, "https://llm.example.com/v2");
+  assert.equal(path.key.value, MASK);
+  assert.equal((await path.save()).keepExistingKey, true);
+
+  // A key typed by hand survives URL edits and is the one sent.
+  const typed = await openForm();
+  typed.type(typed.key, "sk-FAKE-typed-key-12345");
+  typed.type(typed.url, "https://llm.example.org/v1");
+  assert.equal(typed.key.value, "sk-FAKE-typed-key-12345");
+  assert.deepEqual(await typed.save(), {
+    baseUrl: "https://llm.example.org/v1",
+    key: "sk-FAKE-typed-key-12345",
+    keepExistingKey: false
+  });
 });
 
 test("switching model or provider resets stored thinking level when unsupported", async () => {

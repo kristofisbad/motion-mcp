@@ -8,16 +8,9 @@ import {
   validKey,
   validModelId
 } from "./api-providers.mjs";
+import { CLAUDE_MODELS, DEFAULT_CLAUDE_MODEL } from "./claude-models.mjs";
 
-// Mirrors PANEL_MODELS in apps/ae-panel/src/agent/runner.ts (plain .mjs cannot
-// import the TypeScript module directly).
-const ANTHROPIC_MODELS = [
-  "claude-fable-5-1",
-  "claude-opus-5-5",
-  "claude-sonnet-5-5",
-  "claude-haiku-5-5"
-];
-const DEFAULT_ANTHROPIC_MODEL = "claude-opus-5-5";
+const ANTHROPIC_MODELS = CLAUDE_MODELS.map(([id]) => id).reverse();
 const IMAGE_OVERRIDE_PROVIDERS = new Set(["custom", "ollama", "lmstudio"]);
 
 async function chooseProvider(ask, print) {
@@ -70,8 +63,8 @@ async function chooseAnthropicModel(ask, print) {
     ask,
     print,
     ANTHROPIC_MODELS,
-    `Choose a model (1-${ANTHROPIC_MODELS.length}, Enter for ${DEFAULT_ANTHROPIC_MODEL}): `,
-    DEFAULT_ANTHROPIC_MODEL
+    `Choose a model (1-${ANTHROPIC_MODELS.length}, Enter for ${DEFAULT_CLAUDE_MODEL}): `,
+    DEFAULT_CLAUDE_MODEL
   );
 }
 

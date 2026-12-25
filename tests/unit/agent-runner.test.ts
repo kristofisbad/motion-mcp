@@ -268,6 +268,7 @@ test("a model change applies from the next message and resumes the session", asy
   children[1]!.emitLines([{ type: "result", subtype: "success", is_error: false, result: "ok" }]);
   await tick();
   assert.throws(() => agent.setModel("gpt"), /Unknown model/);
+  assert.throws(() => agent.setModel("claude-opus-1"), /Unknown model/);
   // Thinking effort follows the same rule and adds --effort.
   agent.setEffort("high");
   assert.equal(agent.effort, "high");
@@ -281,6 +282,24 @@ test("a model change applies from the next message and resumes the session", asy
     "--resume",
     "s7"
   ]);
+});
+
+test("the subscription accepts every current and earlier Claude model", () => {
+  for (const model of [
+    "claude-haiku-5-5",
+    "claude-sonnet-5-6",
+    "claude-opus-5-6",
+    "claude-fable-5-2",
+    "claude-sonnet-5-5",
+    "claude-opus-5-5",
+    "claude-fable-5-1"
+  ]) {
+    const { agent, calls } = harness();
+    agent.setModel(model);
+    agent.send("go");
+    assert.deepEqual(calls[0]!.args.slice(-2), ["--model", model]);
+    agent.dispose();
+  }
 });
 
 test("a failed turn and a spawn error both end the turn with a message", async () => {
@@ -860,6 +879,50 @@ test("readKeyFileBytes and restoreKeyFileBytes snapshot and roll back key files"
   writeFileSync(file, '{"provider":"openai","key":"sk-FAKE-bad"}\n');
   restoreKeyFileBytes(snap, file);
   assert.equal(readFileSync(file).equals(prev), true);
+});
+
+test("saveKeyFile keeps a saved key only for the server it was typed for", () => {
+  const file = join(mkdtempSync(join(tmpdir(), "runner-key-server-")), "api-key.json");
+  const key = "sk-FAKE-custom-0123456789";
+  const custom = { provider: "custom" as const, key: "", keepExistingKey: true };
+  const saved = () => JSON.parse(readFileSync(file, "utf8"));
+  saveKeyFile({ provider: "custom", baseUrl: "https://llm.example.com/v1", key }, file);
+
+  // Another host, port or scheme: refused, and the file stays as it was.
+  const before = readFileSync(file, "utf8");
+  for (const baseUrl of [
+    "https://llm.example.org/v1",
+    "https://llm.example.com:8443/v1",
+    "http://127.0.0.1:1234/v1"
+  ]) {
+    assert.throws(
+      () => saveKeyFile({ ...custom, baseUrl }, file),
+      (error: Error) =>
+        error.message === "The server changed. Type the key for the new server." &&
+        !error.message.includes(key)
+    );
+    assert.equal(readFileSync(file, "utf8"), before, baseUrl);
+  }
+
+  // Another path on the same server keeps the key.
+  saveKeyFile({ ...custom, baseUrl: "https://llm.example.com/v2/" }, file);
+  assert.equal(saved().baseUrl, "https://llm.example.com/v2");
+  assert.equal(saved().key, key);
+
+  // A typed key, or none for a server that needs none, goes to the new server.
+  const other = "sk-FAKE-other-0123456789";
+  saveKeyFile({ ...custom, baseUrl: "https://llm.example.org/v1", key: other }, file);
+  assert.equal(saved().key, other);
+  saveKeyFile({ ...custom, baseUrl: "http://127.0.0.1:1234/v1", keepExistingKey: false }, file);
+  assert.equal(saved().key, "");
+  // No saved key to protect, so a changed server is not refused.
+  saveKeyFile({ ...custom, baseUrl: "http://127.0.0.1:8080/v1" }, file);
+  assert.equal(saved().baseUrl, "http://127.0.0.1:8080/v1");
+
+  // A provider with a fixed server keeps its key.
+  saveKeyFile({ provider: "mistral", key }, file);
+  saveKeyFile({ provider: "mistral", key: "", keepExistingKey: true }, file);
+  assert.equal(saved().key, key);
 });
 
 test("tool-result carries bounded errorCode, errorMessage and partialChanges and comp_choices emits comp-choices", async () => {

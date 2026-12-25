@@ -145,6 +145,15 @@ export function normalizeBaseUrl(text) {
   } else if (url.protocol !== "https:") throw new Error("The base URL must use https.");
   return url.href.replace(/\/+$/, "");
 }
+// Whether two base URLs name the same server (scheme, host and port): a saved
+// key may only ever go back to the server it was typed for.
+export function sameServer(a, b) {
+  try {
+    return new URL(normalizeBaseUrl(a)).origin === new URL(normalizeBaseUrl(b)).origin;
+  } catch {
+    return false;
+  }
+}
 
 // The key file: JSON {schemaVersion: 1, provider, baseUrl, key, model, images?}.
 // A file holding only an Anthropic key (Stage 11-1) still works.
@@ -222,7 +231,12 @@ export async function fetchModels({ fetch, baseUrl, key, provider, signal, timeo
   try {
     let response;
     try {
-      response = await fetch(baseUrl + "/models", { headers, signal: controller.signal });
+      // A redirect could carry the key to another server.
+      response = await fetch(baseUrl + "/models", {
+        headers,
+        redirect: "error",
+        signal: controller.signal
+      });
     } catch {
       throw new Error("Could not reach " + PROVIDERS[provider].label + " to list its models.");
     }
