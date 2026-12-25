@@ -1,7 +1,7 @@
 // Modal dialogs After Effects is showing, seen from outside the process.
 //
-// While AE shows a modal dialog (missing footage, a font warning, a script
-// alert) no host call runs: from the bridge that looks exactly like a hung AE,
+// A modal dialog can stop every host call (seen with an alert raised through the
+// panel's script channel): from the bridge that looks exactly like a hung AE,
 // and the dialog is often hidden behind the main window. When a call times out
 // or AE stays busy, this scan tells the agent what the dialog says, so it can
 // ask the owner to close it instead of guessing. It only reads: it never

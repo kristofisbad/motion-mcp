@@ -805,12 +805,15 @@ main {
 /* Ask before applying (option 2B): the pending Apply/Skip bar on the composer. */
 .approval {
   display: flex;
+  /* In a narrow panel the buttons go below the question. */
+  flex-wrap: wrap;
+  justify-content: flex-end;
   align-items: center;
   gap: 6px;
   margin-bottom: 8px;
 }
 .approval .text {
-  flex: 1;
+  flex: 1 1 110px;
   min-width: 0;
   overflow-wrap: anywhere;
 }

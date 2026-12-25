@@ -1,6 +1,8 @@
-// Fail fast when After Effects shows a modal dialog: while one is open no host
-// call runs, so a request would otherwise wait out the whole 30 s timeout and
-// the owner would see nothing. This PlanHost wrapper watches read-only requests
+// Fail fast when an After Effects modal dialog blocks host calls: a request would
+// otherwise wait out the whole 30 s timeout and the owner would see nothing. Not
+// every dialog blocks them (AE 26.5.4: New Composition does not); then requests
+// simply go through and nothing is reported. This PlanHost wrapper watches
+// read-only requests
 // (HOST_CONTRACT `mutates: false`): when the reply has not come after
 // firstScanMs it scans for open dialogs, repeating every repeatMs after the
 // previous scan ended (never two at once), and rejects at once with the
