@@ -203,12 +203,19 @@ export const BATCH_CONTRACT = {
   // start/end/offset are percentages, so the host pins Units = percentage (1)
   // before writing them. "Based On" is "ADBE Text Range Type2" (1-4), NOT
   // the units property.
+  // An Expression selector is another kind of selector in the same group
+  // (names and the 1-4 Based On values proven in AE 26.5.4, 2026-12-25). The
+  // host looks each name up and refuses when AE does not have it.
   textAnimators: {
     textGroup: "ADBE Text Properties",
     parade: "ADBE Text Animators",
     atom: "ADBE Text Animator",
     selectors: "ADBE Text Selectors",
     selector: "ADBE Text Selector",
+    expressionSelector: "ADBE Text Expressible Selector",
+    // The Expression selector's Amount, the property its expression sits on.
+    // Its Based On is the type property below, directly on the selector.
+    expressionAmount: "ADBE Text Expressible Amount",
     propsGroup: "ADBE Text Animator Properties",
     // AE 26.5.4: the properties group always enumerates this many children.
     propsChildren: 103,
@@ -1695,6 +1702,13 @@ export const BATCH_CONTRACT = {
       property: "shapeField",
       expression: "expressionText"
     },
+    // The same on one mask value (setExpression with mask).
+    setMaskExpression: {
+      layer: "layer",
+      mask: "maskTarget",
+      property: "maskKeyProperty",
+      expression: "expressionText"
+    },
     // Stage 9b-4 layer switches. matte null removes the link (type null with it).
     setBlendMode: { layer: "layer", mode: "blendMode" },
     setLayerEnabled: { layer: "layer", enabled: "boolean" },
@@ -1771,7 +1785,7 @@ export const BATCH_CONTRACT = {
       ref: "optionalRef",
       name: "optionalName",
       properties: "textAnimatorProperties",
-      selector: "optionalTextSelectorPatch"
+      selector: "optionalTextSelector"
     },
     removeTextAnimator: { layer: "layer", animator: "animatorTarget" },
     setTextAnimatorSelector: {
@@ -1885,7 +1899,7 @@ export const BATCH_CONTRACT = {
     "setEffectOrder",
     "applyPreset"
   ],
-  maskOperations: ["addMask", "setMask", "setMaskKeys", "removeMask"],
+  maskOperations: ["addMask", "setMask", "setMaskKeys", "removeMask", "setMaskExpression"],
   // Stage 17 item 7 (D29): shape modifier operations, dispatched together.
   shapeModifierOperations: ["addShapeModifier", "setShapeModifier", "removeShapeModifier"],
   // Stage 17 item 5 (D28): text animator operations on text layers.
@@ -2365,6 +2379,12 @@ export interface TextSelectorPatch {
   end?: TextSelectorValue;
   offset?: TextSelectorValue;
 }
+// addTextAnimator's other selector form: an Expression selector whose Amount
+// carries the expression, evaluated per unit of basedOn.
+export interface TextExpressionSelector {
+  expression: string;
+  basedOn: TextSelectorBasedOn;
+}
 export type AnimatorTarget = { index: number } | { ref: string };
 export interface BatchTextKey {
   frame: number;
@@ -2633,6 +2653,13 @@ export type BatchOperation =
       property: string;
       expression: string | null;
     }
+  | {
+      op: "setMaskExpression";
+      layer: LayerTarget;
+      mask: MaskTarget;
+      property: MaskKeyProperty;
+      expression: string | null;
+    }
   | { op: "setBlendMode"; layer: LayerTarget; mode: BlendMode }
   // The video switch; hidden layers still serve as mattes and effect layer inputs.
   | { op: "setLayerEnabled"; layer: LayerTarget; enabled: boolean }
@@ -2701,7 +2728,7 @@ export type BatchOperation =
       ref: string | null;
       name: string | null;
       properties: TextAnimatorProperties;
-      selector: TextSelectorPatch | null;
+      selector: TextSelectorPatch | TextExpressionSelector | null;
     }
   | { op: "removeTextAnimator"; layer: LayerTarget; animator: AnimatorTarget }
   | {
@@ -3703,8 +3730,10 @@ function field(value: unknown, kind: string): boolean {
       );
     case "textAnimatorProperties":
       return textAnimatorPropertiesValid(value);
-    case "optionalTextSelectorPatch":
-      return value === null || textSelectorPatchValid(value, false);
+    case "optionalTextSelector":
+      return (
+        value === null || textExpressionSelectorValid(value) || textSelectorPatchValid(value, false)
+      );
     case "textSelectorPatch":
       return textSelectorPatchValid(value, true);
     case "animatorTarget":
@@ -3812,6 +3841,18 @@ function textSelectorValueValid(value: unknown): boolean {
         ["linear", "hold", "ease", "easeIn", "easeOut"].includes(key.ease as string) &&
         (i === 0 || key.frame > value[i - 1].frame)
     )
+  );
+}
+// The Expression selector form of addTextAnimator, exclusive with the range fields.
+function textExpressionSelectorValid(value: unknown): boolean {
+  return (
+    record(value) &&
+    exact(value, ["expression", "basedOn"]) &&
+    typeof value.expression === "string" &&
+    value.expression.length >= 1 &&
+    value.expression.length <= BATCH_CONTRACT.expressions.maxLength &&
+    typeof value.basedOn === "string" &&
+    own(BATCH_CONTRACT.textAnimators.basedOnByName, value.basedOn)
   );
 }
 // D28: selector spec/patch: basedOn/shape names plus static-or-keyed
@@ -4533,9 +4574,16 @@ export function batchProblem(
           index
         );
     }
-    if (op.op === "setShapeExpression" && typeof op.expression === "string") {
+    if (
+      (op.op === "setShapeExpression" || op.op === "setMaskExpression") &&
+      typeof op.expression === "string"
+    ) {
       const textProblem = expressionTextProblem(op.expression);
       if (textProblem) return problem("UNSUPPORTED", "setExpression: " + textProblem, index);
+    }
+    if (op.op === "addTextAnimator" && record(op.selector) && own(op.selector, "expression")) {
+      const textProblem = expressionTextProblem(op.selector.expression as string);
+      if (textProblem) return problem("UNSUPPORTED", "addTextAnimator: " + textProblem, index);
     }
     if (op.op === "setExpression") {
       if ((op.effect === null) !== Array.isArray(op.property))
@@ -5866,7 +5914,9 @@ function keyRetimeConflict(operations: BatchOperation[]): AgentError | undefined
       continue;
     if (
       op.op === "addTextAnimator" &&
-      ![op.selector?.start, op.selector?.end, op.selector?.offset].some(Array.isArray)
+      (op.selector === null ||
+        "expression" in op.selector ||
+        ![op.selector.start, op.selector.end, op.selector.offset].some(Array.isArray))
     )
       continue;
     if (op.op === "setShapeGeometry" && !isShapeGeometryKeyed(op.geometry)) continue;

@@ -948,7 +948,7 @@ function batchField(value, type) {
   if (
     type === "optionalBox" ||
     type === "textAnimatorProperties" ||
-    type === "optionalTextSelectorPatch" ||
+    type === "optionalTextSelector" ||
     type === "textSelectorPatch" ||
     type === "animatorTarget" ||
     type === "textKeys"
@@ -991,8 +991,8 @@ function textAnimatorField(value, type) {
       (!own(value, "tracking") || boundedNumber(value.tracking, -A.trackingBound, A.trackingBound))
     );
   }
-  if (type === "optionalTextSelectorPatch")
-    return value === null || validSelectorPatch(value, false);
+  if (type === "optionalTextSelector")
+    return value === null || validExpressionSelector(value) || validSelectorPatch(value, false);
   if (type === "textSelectorPatch") return validSelectorPatch(value, true);
   if (type === "animatorTarget")
     return (
@@ -1039,6 +1039,17 @@ function validSelectorValue(value) {
       return false;
   }
   return true;
+}
+// The Expression selector form of addTextAnimator, exclusive with the range fields.
+function validExpressionSelector(value) {
+  return (
+    exactFields(value, ["expression", "basedOn"]) &&
+    typeof value.expression === "string" &&
+    value.expression.length >= 1 &&
+    value.expression.length <= contract.batch.expressions.maxLength &&
+    typeof value.basedOn === "string" &&
+    own(contract.batch.textAnimators.basedOnByName, value.basedOn)
+  );
 }
 function validSelectorPatch(value, nonEmpty) {
   var A = contract.batch.textAnimators,
@@ -2760,9 +2771,19 @@ function validateBatch(batch) {
     if (op.op === "setShapeGeometry") validateShapeGeometryPatch(op.geometry, i);
     if (op.op === "setGradient" || op.op === "addGradientFill" || op.op === "addGradientStroke")
       validateGradientPatch(op.gradient, gradientAddKind(op.op), i);
-    if (op.op === "setShapeExpression" && typeof op.expression === "string")
+    if (
+      (op.op === "setShapeExpression" || op.op === "setMaskExpression") &&
+      typeof op.expression === "string"
+    )
       if (expressionTextProblem(op.expression) !== "")
         batchFail("UNSUPPORTED", "setExpression: " + expressionTextProblem(op.expression), i);
+    if (op.op === "addTextAnimator" && op.selector !== null && own(op.selector, "expression"))
+      if (expressionTextProblem(op.selector.expression) !== "")
+        batchFail(
+          "UNSUPPORTED",
+          "addTextAnimator: " + expressionTextProblem(op.selector.expression),
+          i
+        );
     if (op.op === "setExpression") {
       if ((op.effect === null) !== op.property instanceof Array)
         batchFail(
@@ -11222,6 +11243,17 @@ function preflightMask(op, slots, layer, comp) {
     if (own(op.patch, "expansion")) checkKeyed("expansion");
     return;
   }
+  if (op.op === "setMaskExpression") {
+    if (op.expression !== null) requireExpressionEngine();
+    if (slot.nativeIndex > 0 && layer)
+      checkExpressionTarget(
+        maskParade(layer).property(slot.nativeIndex).property(maskKeyMatchName(op.property))
+      );
+    if (op.expression === null && !slot[op.property].expressionEnabled)
+      fail("INVALID_VALUE", "The property has no expression to remove.");
+    slot[op.property].expressionEnabled = op.expression !== null;
+    return;
+  }
   if (op.property === "path" && typeof Shape !== "function")
     fail("UNSUPPORTED", "Native Shape constructor is unavailable.");
   if (slot[op.property].expressionEnabled)
@@ -11392,6 +11424,10 @@ function applyMask(op, layer, tokens, comp) {
     return;
   }
   prop = atom.property(maskKeyMatchName(op.property));
+  if (op.op === "setMaskExpression") {
+    writeExpression(prop, op.expression, layer, comp);
+    return;
+  }
   if (!prop) fail("PROPERTY_NOT_FOUND", "The mask property is unavailable.");
   clearEffectKeys(prop);
   for (i = 0; i < op.keys.length; i += 1) {
@@ -11554,6 +11590,10 @@ function preflightTextAnimator(op, slots, layer, comp) {
       ]
     };
     if (op.ref !== null) slot.token = "r:" + op.ref;
+    if (op.selector !== null && own(op.selector, "expression")) {
+      requireExpressionEngine();
+      slot.selectors[0].matchName = contract.batch.textAnimators.expressionSelector;
+    }
     slots[slots.length] = slot;
     if (op.selector !== null)
       for (f = 0; f < fields.length; f += 1)
@@ -11653,19 +11693,104 @@ function applySelectorPatch(sel, patch, comp) {
     }
   }
 }
+// The Expression selector's own Based On and Amount, looked up on the selector
+// itself: either one missing refuses instead of guessing another property.
+function applyExpressionSelector(sel, spec, layer, comp) {
+  var A = contract.batch.textAnimators,
+    type = sel.property(A.type),
+    amount = sel.property(A.expressionAmount);
+  if (!type)
+    fail("UNSUPPORTED", "This Expression selector has no Based On property (" + A.type + ").");
+  if (!amount || !amount.canSetExpression)
+    fail(
+      "UNSUPPORTED",
+      "This Expression selector has no Amount that takes an expression (" +
+        A.expressionAmount +
+        ")."
+    );
+  type.setValue(A.basedOnByName[spec.basedOn]);
+  if (type.value !== A.basedOnByName[spec.basedOn])
+    fail("HOST_EXCEPTION", "The Expression selector's Based On did not read back.");
+  requireExpressionEngine();
+  amount.expression = spec.expression;
+  evaluateExpressionOrRemove(amount, layer, comp, "addTextAnimator");
+}
+// Fills the animator just added at index: its properties, one selector, its name.
+function buildTextAnimator(op, layer, index, comp) {
+  var A = contract.batch.textAnimators,
+    expressive = op.selector !== null && own(op.selector, "expression"),
+    selectorName = expressive ? A.expressionSelector : A.selector,
+    parade,
+    added,
+    atom,
+    props,
+    sels,
+    sel,
+    propKey,
+    prop;
+  // addProperty invalidates earlier references (AE 26.5.4 probed): re-fetch
+  // the atom and the properties group before every add and after every add.
+  // The group always enumerates propsChildren children (hidden until
+  // activated), so verify each added property itself by reading it back,
+  // never the child count.
+  for (propKey in A.props)
+    if (own(A.props, propKey) && own(op.properties, propKey)) {
+      parade = animatorParade(layer);
+      atom = parade.property(index);
+      if (!atom) fail("HOST_EXCEPTION", "Added animator could not be reacquired.");
+      props = atom.property(A.propsGroup);
+      if (!props || typeof props.addProperty !== "function")
+        fail("HOST_EXCEPTION", "ADBE Text Animator Properties is unavailable.");
+      added = props.addProperty(A.props[propKey]);
+      if (!added) fail("HOST_EXCEPTION", "Animator property " + propKey + " could not be added.");
+      added.setValue(animatorPropertyValue(propKey, op.properties[propKey]));
+      parade = animatorParade(layer);
+      atom = parade.property(index);
+      prop = atom ? atom.property(A.propsGroup).property(A.props[propKey]) : null;
+      // canSetExpression is the native "added" marker: false on the
+      // dormant children, true once addProperty activated it.
+      if (
+        !prop ||
+        prop.canSetExpression !== true ||
+        !animatorValueMatches(propKey, prop.value, op.properties[propKey])
+      )
+        fail(
+          "HOST_EXCEPTION",
+          "Animator property " + propKey + " did not read back after being added."
+        );
+    }
+  parade = animatorParade(layer);
+  atom = parade.property(index);
+  sels = atom ? atom.property(A.selectors) : null;
+  if (!sels || typeof sels.addProperty !== "function")
+    fail("HOST_EXCEPTION", "ADBE Text Selectors is unavailable.");
+  if (expressive && !sels.canAddProperty(selectorName))
+    fail(
+      "UNSUPPORTED",
+      "This After Effects cannot add an Expression selector (" + selectorName + ")."
+    );
+  sel = sels.addProperty(selectorName);
+  if (!sel) fail("HOST_EXCEPTION", "The text selector could not be added.");
+  parade = animatorParade(layer);
+  atom = parade.property(index);
+  sels = atom ? atom.property(A.selectors) : null;
+  sel = sels ? sels.property(sels.numProperties) : null;
+  if (!sel || sel.matchName !== selectorName)
+    fail("HOST_EXCEPTION", "The added text selector could not be reacquired.");
+  if (expressive) applyExpressionSelector(sel, op.selector, layer, comp);
+  else if (op.selector !== null) applySelectorPatch(sel, op.selector, comp);
+  if (op.name !== null) atom.name = op.name;
+}
 function applyTextAnimator(op, layer, tokens, comp) {
   var A = contract.batch.textAnimators,
     parade = animatorParade(layer),
     added,
     index,
     atom,
-    props,
     sels,
     sel,
     key,
-    i,
-    propKey,
-    prop;
+    i;
   if (op.op === "addTextAnimator") {
     added = parade.addProperty(A.atom);
     parade = animatorParade(layer);
@@ -11676,52 +11801,21 @@ function applyTextAnimator(op, layer, tokens, comp) {
     )
       fail("HOST_EXCEPTION", "Added animator did not bind to the end of the animator parade.");
     index = added.propertyIndex;
-    // addProperty invalidates earlier references (AE 26.5.4 probed): re-fetch
-    // the atom and the properties group before every add and after every add.
-    // The group always enumerates propsChildren children (hidden until
-    // activated), so verify each added property itself by reading it back,
-    // never the child count.
-    for (propKey in A.props)
-      if (own(A.props, propKey) && own(op.properties, propKey)) {
-        parade = animatorParade(layer);
-        atom = parade.property(index);
-        if (!atom) fail("HOST_EXCEPTION", "Added animator could not be reacquired.");
-        props = atom.property(A.propsGroup);
-        if (!props || typeof props.addProperty !== "function")
-          fail("HOST_EXCEPTION", "ADBE Text Animator Properties is unavailable.");
-        added = props.addProperty(A.props[propKey]);
-        if (!added) fail("HOST_EXCEPTION", "Animator property " + propKey + " could not be added.");
-        added.setValue(animatorPropertyValue(propKey, op.properties[propKey]));
-        parade = animatorParade(layer);
-        atom = parade.property(index);
-        prop = atom ? atom.property(A.propsGroup).property(A.props[propKey]) : null;
-        // canSetExpression is the native "added" marker: false on the
-        // dormant children, true once addProperty activated it.
-        if (
-          !prop ||
-          prop.canSetExpression !== true ||
-          !animatorValueMatches(propKey, prop.value, op.properties[propKey])
-        )
-          fail(
-            "HOST_EXCEPTION",
-            "Animator property " + propKey + " did not read back after being added."
-          );
+    // A failed operation leaves no half-built animator behind.
+    try {
+      buildTextAnimator(op, layer, index, comp);
+    } catch (buildError) {
+      try {
+        animatorParade(layer).property(index).remove();
+      } catch (removeError) {
+        fail(
+          "HOST_EXCEPTION",
+          "The text animator failed and could not be removed: " +
+            String(buildError.description || buildError.message || buildError)
+        );
       }
-    parade = animatorParade(layer);
-    atom = parade.property(index);
-    sels = atom ? atom.property(A.selectors) : null;
-    if (!sels || typeof sels.addProperty !== "function")
-      fail("HOST_EXCEPTION", "ADBE Text Selectors is unavailable.");
-    sel = sels.addProperty(A.selector);
-    if (!sel) fail("HOST_EXCEPTION", "A range selector could not be added.");
-    parade = animatorParade(layer);
-    atom = parade.property(index);
-    sels = atom ? atom.property(A.selectors) : null;
-    sel = sels ? sels.property(sels.numProperties) : null;
-    if (!sel || sel.matchName !== A.selector)
-      fail("HOST_EXCEPTION", "The added range selector could not be reacquired.");
-    if (op.selector !== null) applySelectorPatch(sel, op.selector, comp);
-    if (op.name !== null && atom) atom.name = op.name;
+      throw buildError;
+    }
     tokens[tokens.length] = "-";
     if (op.ref !== null) tokens[tokens.length - 1] = "r:" + op.ref;
     return;
@@ -11966,16 +12060,19 @@ function evaluateExpressionOrRemove(property, layer, comp, label) {
     fail("INVALID_VALUE", label + " expression error: " + message);
   }
 }
-function applySetExpression(op, layer, tokens, comp) {
-  var property = expressionTarget(op, layer, tokens);
+// Sets, or with null removes, the expression of one resolved property.
+function writeExpression(property, expression, layer, comp) {
   checkExpressionTarget(property);
-  if (op.expression === null) {
+  if (expression === null) {
     property.expression = "";
     return;
   }
   requireExpressionEngine();
-  property.expression = op.expression;
+  property.expression = expression;
   evaluateExpressionOrRemove(property, layer, comp, "setExpression");
+}
+function applySetExpression(op, layer, tokens, comp) {
+  writeExpression(expressionTarget(op, layer, tokens), op.expression, layer, comp);
 }
 function preflightExpression(op, layer, slots, expressionModels, identity, threeD, shownInPlan) {
   var key, property, index, slot, effect, model;
@@ -12130,14 +12227,7 @@ function applyShapeExpression(op, layer, comp) {
     i;
   if (path === null) fail("PROPERTY_NOT_FOUND", "A vector item changed after preflight.");
   for (i = 0; i < path.length && property; i += 1) property = property.property(path[i]);
-  checkExpressionTarget(property);
-  if (op.expression === null) {
-    property.expression = "";
-    return;
-  }
-  requireExpressionEngine();
-  property.expression = op.expression;
-  evaluateExpressionOrRemove(property, layer, comp, "setExpression");
+  writeExpression(property, op.expression, layer, comp);
 }
 function sealedEffectsMessage() {
   return "applyPreset adds effects this plan cannot address; apply it last on the layer and inspect it again before editing its effects.";

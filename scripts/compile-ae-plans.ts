@@ -731,6 +731,47 @@ removeContext.layers[0]!.effects = {
     }
   ]
 };
+// One mask on the harness layer, with or without expressions on its values.
+function maskContext(driven: boolean): ReturnType<typeof planContext> {
+  const plan = planContext();
+  const value = { keyed: false, expressionEnabled: driven };
+  plan.layers[0]!.maskItems = {
+    complete: true,
+    items: [
+      {
+        index: 1,
+        name: "Mask 1",
+        mode: "add",
+        inverted: false,
+        path: { vertices: 3, closed: true, ...value },
+        feather: { value: [0, 0], ...value },
+        opacity: { value: 100, ...value },
+        expansion: { value: 0, ...value }
+      }
+    ]
+  };
+  return plan;
+}
+const freeMaskContext = maskContext(false);
+const drivenMaskContext = maskContext(true);
+const badMaskFixture = (name: string, property: string, expression: string) => ({
+  name,
+  batch: compilePlan(
+    exprPlan(
+      [
+        {
+          op: "setExpression",
+          layer: { id: exprLayer.id },
+          mask: { index: 1 },
+          property,
+          expression
+        }
+      ],
+      freeMaskContext
+    ),
+    freeMaskContext
+  ).batch
+});
 const harnessCycle = [
   { pos: 0, color: "#FF0000" },
   { pos: 0.5, color: "#00FF00" },
@@ -819,6 +860,76 @@ const expressionsPresetsFixtures = [
         removeContext
       ),
       removeContext
+    ).batch
+  },
+  {
+    name: "maskExpressions",
+    batch: compilePlan(
+      exprPlan([
+        {
+          op: "createShape",
+          ref: "masked",
+          name: "Masked",
+          shape: "rect",
+          size: [400, 400],
+          fill: "#3366CC",
+          position: [960, 540]
+        },
+        {
+          op: "addMask",
+          layer: { ref: "masked" },
+          ref: "m",
+          mask: { shape: { rect: { x: 0, y: 0, width: 100, height: 100 } } }
+        },
+        {
+          op: "setExpression",
+          layer: { ref: "masked" },
+          mask: { ref: "m" },
+          property: "path",
+          expression: "createPath([[0, 0], [100 + time * 100, 0], [100, 100]], [], [], true)"
+        },
+        {
+          op: "setExpression",
+          layer: { ref: "masked" },
+          mask: { ref: "m" },
+          property: "feather",
+          expression: "[time * 10, time * 20]"
+        },
+        {
+          op: "setExpression",
+          layer: { ref: "masked" },
+          mask: { ref: "m" },
+          property: "opacity",
+          expression: "time * 50"
+        },
+        {
+          op: "setExpression",
+          layer: { ref: "masked" },
+          mask: { ref: "m" },
+          property: "expansion",
+          expression: "time * 4"
+        }
+      ]),
+      exprContext
+    ).batch
+  },
+  // The wrong result type, then a syntax error.
+  badMaskFixture("maskWrongType", "path", "5"),
+  badMaskFixture("maskBadSyntax", "opacity", "nope("),
+  {
+    name: "removeMaskExpressions",
+    batch: compilePlan(
+      exprPlan(
+        BATCH_CONTRACT.masks.keyProperties.map((property) => ({
+          op: "setExpression" as const,
+          layer: { id: exprLayer.id },
+          mask: { index: 1 },
+          property,
+          expression: null
+        })),
+        drivenMaskContext
+      ),
+      drivenMaskContext
     ).batch
   },
   {
@@ -1188,6 +1299,46 @@ const textAnimatorFixtures = Object.entries(textAnimatorPlans(context)).map(([na
   name,
   batch: compilePlan(plan, context).batch
 }));
+// Expression selectors need the owner's switch on while compiling. The time-only
+// text is read back as a value; the per-word one uses the selector's own names.
+setExpressionsOverride(true);
+textAnimatorFixtures.push({
+  name: "expressionSelector",
+  batch: compilePlan(
+    exprPlan(
+      [
+        {
+          op: "createText",
+          ref: "wave",
+          name: "Expression wave",
+          text: "ONE TWO THREE",
+          style: { font: context.fonts[0]!, size: 120, fill: "#FFFFFF" },
+          position: [960, 540]
+        },
+        {
+          op: "addTextAnimator",
+          layer: { ref: "wave" },
+          name: "Timed",
+          properties: { opacity: 0 },
+          selector: { expression: "time * 50" }
+        },
+        {
+          op: "addTextAnimator",
+          layer: { ref: "wave" },
+          name: "Per word",
+          properties: { position: [0, -200] },
+          selector: {
+            expression: "selectorValue * (textIndex == 1 ? 1 : 0) * (textTotal > 0 ? 1 : 0)",
+            basedOn: "words"
+          }
+        }
+      ],
+      context
+    ),
+    context
+  ).batch
+});
+setExpressionsOverride(false);
 const textAnimatorSource = readFileSync("tests/host/TextAnimators-SelfTest.jsx", "utf8"),
   textAnimatorMarker = "/* @TEXT_ANIMATOR_PLANS@ */ []",
   textAnimatorSpecsMarker = "/* @TEXT_ANIMATOR_SPECS@ */ {}";

@@ -347,6 +347,7 @@ export interface FakeMaskProp<T> {
   value: T;
   keys: { time: number; value: T; ease: string }[];
   expressionEnabled: boolean;
+  expression?: string;
 }
 export interface FakeMaskPath {
   vertices: Pair[];
@@ -359,6 +360,7 @@ export interface FakeMaskPath {
     ease: string;
   }[];
   expressionEnabled: boolean;
+  expression?: string;
 }
 export interface FakeMask {
   name: string;
@@ -385,6 +387,8 @@ export interface FakeTextSelector {
   start: FakeSelectorProp;
   end: FakeSelectorProp;
   offset: FakeSelectorProp;
+  // Set on an Expression selector: its Amount's text; the range fields read null.
+  expression?: string;
 }
 export interface FakeAnimatorProp {
   value: JsonValue;
@@ -619,6 +623,7 @@ function fakeCapsFields(patch: FakeCapsPatch): FakeCaps {
   return text;
 }
 // Stage 17 item 5 (D28): text animator inspection data and batch ops.
+const ABSENT_SELECTOR_PROP = { value: null, keyed: false, expressionEnabled: false };
 function textAnimatorItemsData(layer: FakeLayer): JsonValue {
   if (layer.type !== "text") return null;
   const list = layer.animators ?? [];
@@ -641,11 +646,23 @@ function textAnimatorItemsData(layer: FakeLayer): JsonValue {
       selectors: atom.selectors.map((sel, selIndex) => ({
         index: selIndex + 1,
         basedOn: sel.basedOn,
-        units: sel.units,
-        shape: sel.shape,
-        start: propData(sel.start),
-        end: propData(sel.end),
-        offset: propData(sel.offset)
+        ...(sel.expression === undefined
+          ? {
+              units: sel.units,
+              shape: sel.shape,
+              start: propData(sel.start),
+              end: propData(sel.end),
+              offset: propData(sel.offset)
+            }
+          : {
+              units: null,
+              shape: null,
+              start: ABSENT_SELECTOR_PROP,
+              end: ABSENT_SELECTOR_PROP,
+              offset: ABSENT_SELECTOR_PROP,
+              expressionText: sel.expression.slice(0, BATCH_CONTRACT.expressions.inspectText),
+              expressionLength: sel.expression.length
+            })
       }))
     }))
   };
@@ -714,7 +731,10 @@ function fakeAnimator(
     end: fakeSelectorProp(100),
     offset: fakeSelectorProp(0)
   };
-  if (op.selector !== null) applySelectorPatchFake(selector, op.selector, time);
+  if (op.selector !== null && "expression" in op.selector) {
+    selector.basedOn = op.selector.basedOn;
+    selector.expression = op.selector.expression;
+  } else if (op.selector !== null) applySelectorPatchFake(selector, op.selector, time);
   return {
     name: op.name ?? "Animator",
     properties,
@@ -725,6 +745,9 @@ function editTextAnimator(
   layer: FakeLayer,
   op: TextAnimatorOperation,
   tokens: AnimatorTokens,
+  env: FakeExpressionEnv,
+  // The host evaluates while applying, never in preflight.
+  evaluate: boolean,
   time?: (frame: number) => number
 ) {
   if (layer.type !== "text") reject("UNSUPPORTED", "Not a text layer.");
@@ -734,6 +757,13 @@ function editTextAnimator(
   if (op.op === "addTextAnimator") {
     if (list.length >= BATCH_CONTRACT.limits.inspectTextAnimators)
       reject("LIMIT_EXCEEDED", "Resulting layer would exceed the animator inspection limit.");
+    if (op.selector !== null && "expression" in op.selector) {
+      if (env.engine !== "javascript-1.0")
+        reject("UNSUPPORTED", "Expressions need the JavaScript expression engine.");
+      const error = evaluate ? env.evaluate(op.selector.expression) : null;
+      if (error !== null)
+        reject("INVALID_VALUE", "addTextAnimator expression error: " + error.slice(0, 300));
+    }
     const created = fakeAnimator(op, time);
     list.push(created);
     if (op.ref !== null) tokens.set(created, "r:" + op.ref);
@@ -753,6 +783,8 @@ function editTextAnimator(
   }
   const selector = atom.selectors[op.selector - 1];
   if (!selector) reject("PROPERTY_NOT_FOUND", "The animator has no selector at that index.");
+  if (selector.expression !== undefined)
+    reject("UNSUPPORTED", "Only Range selectors are writable; this selector is another kind.");
   if (op.patch.basedOn !== undefined) selector.basedOn = op.patch.basedOn;
   if (op.patch.shape !== undefined) selector.shape = op.patch.shape;
   for (const field of ["start", "end", "offset"] as const) {
@@ -779,6 +811,9 @@ function editMask(
   layer: FakeLayer,
   op: MaskOperation,
   tokens: MaskTokens,
+  env: FakeExpressionEnv,
+  // The host evaluates while applying, never in preflight.
+  evaluate: boolean,
   time?: (frame: number) => number
 ) {
   if (layer.type === "camera" || layer.type === "light")
@@ -850,6 +885,10 @@ function editMask(
     return;
   }
   const prop = atom[op.property];
+  if (op.op === "setMaskExpression") {
+    writeFakeExpression(prop, op.expression, env, evaluate);
+    return;
+  }
   if (prop.expressionEnabled)
     reject("UNSUPPORTED", "Expression-driven mask properties are not writable.");
   if (op.property === "path") {
@@ -1028,6 +1067,30 @@ function recomputeShapeExpressionAggregates(
   if (node?.matchName === VECTORS.stroke && node.dashes && DASH_SLOT_FIELDS.includes(op.property))
     recomputeFakeDashesExpression(node.dashes);
 }
+// Sets or removes one expression; an evaluation error removes it again.
+function writeFakeExpression(
+  target: { expressionEnabled: boolean; expression?: string },
+  expression: string | null,
+  env: FakeExpressionEnv,
+  evaluate: boolean
+) {
+  if (expression === null) {
+    if (!target.expressionEnabled) reject("INVALID_VALUE", "No expression to remove.");
+    target.expressionEnabled = false;
+    delete target.expression;
+    return;
+  }
+  if (env.engine !== "javascript-1.0")
+    reject("UNSUPPORTED", "Expressions need the JavaScript expression engine.");
+  target.expression = expression;
+  target.expressionEnabled = true;
+  const error = evaluate ? env.evaluate(expression) : null;
+  if (error !== null) {
+    target.expressionEnabled = false;
+    delete target.expression;
+    reject("INVALID_VALUE", "setExpression expression error: " + error.slice(0, 300));
+  }
+}
 function editExpression(
   layer: FakeLayer,
   op: Extract<BatchOperation, { op: "setExpression" | "setShapeExpression" }>,
@@ -1040,25 +1103,11 @@ function editExpression(
     op.op === "setShapeExpression"
       ? shapeExpressionTarget(layer, op)
       : expressionProperty(layer, op, tokens);
-  if (op.expression === null) {
-    if (!target.expressionEnabled) reject("INVALID_VALUE", "No expression to remove.");
-    target.expressionEnabled = false;
-    delete target.expression;
+  try {
+    writeFakeExpression(target, op.expression, env, evaluate);
+  } finally {
     if (op.op === "setShapeExpression") recomputeShapeExpressionAggregates(layer, op);
-    return;
   }
-  if (env.engine !== "javascript-1.0")
-    reject("UNSUPPORTED", "Expressions need the JavaScript expression engine.");
-  target.expression = op.expression;
-  target.expressionEnabled = true;
-  const error = evaluate ? env.evaluate(op.expression) : null;
-  if (error !== null) {
-    target.expressionEnabled = false;
-    delete target.expression;
-    if (op.op === "setShapeExpression") recomputeShapeExpressionAggregates(layer, op);
-    reject("INVALID_VALUE", "setExpression expression error: " + error.slice(0, 300));
-  }
-  if (op.op === "setShapeExpression") recomputeShapeExpressionAggregates(layer, op);
 }
 // ---- rename expression guard (field report 2) ----
 // Mirrors the host preflight (batch.jsx checkRenameExpressions /
@@ -1168,6 +1217,29 @@ function collectFakeExpressions(
       for (const effect of layer.effects ?? [])
         for (const param of effect.params ?? [])
           collect(param.expression, "effect:" + effect.matchName + "/" + param.matchName);
+      const M = BATCH_CONTRACT.masks;
+      for (const mask of layer.maskList ?? [])
+        for (const [prop, name] of [
+          [mask.path, M.shape],
+          [mask.feather, M.feather],
+          [mask.opacity, M.opacity],
+          [mask.expansion, M.expansion]
+        ] as const)
+          collect(prop.expression, [M.parade, M.atom, name].join("/"));
+      const A = BATCH_CONTRACT.textAnimators;
+      for (const atom of layer.animators ?? [])
+        for (const selector of atom.selectors)
+          collect(
+            selector.expression,
+            [
+              A.textGroup,
+              A.parade,
+              A.atom,
+              A.selectors,
+              A.expressionSelector,
+              A.expressionAmount
+            ].join("/")
+          );
     }
   }
   return entries;
@@ -4064,7 +4136,7 @@ export class FakeAe implements PlanHost {
           continue;
         }
         if (isMaskOp(op)) {
-          editMask(model.layer, op, maskTokens, time);
+          editMask(model.layer, op, maskTokens, this.expressionEnv, false, time);
           continue;
         }
         if (op.op === "duplicate") {
@@ -4353,7 +4425,14 @@ export class FakeAe implements PlanHost {
           continue;
         }
         if (isTextAnimatorOp(op)) {
-          editTextAnimator(model.layer, op, animatorTokens, (frame) => frame * comp.frameDuration);
+          editTextAnimator(
+            model.layer,
+            op,
+            animatorTokens,
+            this.expressionEnv,
+            false,
+            (frame) => frame * comp.frameDuration
+          );
           continue;
         }
         let property = model.layer.properties.find(
@@ -7369,9 +7448,23 @@ export class FakeAe implements PlanHost {
           )
             modifierLayer(target, op, (frame) => frame * comp.frameDuration);
           else if (isMaskOp(op))
-            editMask(target, op, maskTokens, (frame) => frame * comp.frameDuration);
+            editMask(
+              target,
+              op,
+              maskTokens,
+              this.expressionEnv,
+              true,
+              (frame) => frame * comp.frameDuration
+            );
           else if (isTextAnimatorOp(op))
-            editTextAnimator(target, op, animatorTokens, (frame) => frame * comp.frameDuration);
+            editTextAnimator(
+              target,
+              op,
+              animatorTokens,
+              this.expressionEnv,
+              true,
+              (frame) => frame * comp.frameDuration
+            );
           else if (op.op === "setOrder") {
             comp.layers.splice(comp.layers.indexOf(target), 1);
             comp.layers.splice(op.index - 1, 0, target);

@@ -162,6 +162,9 @@ export interface TextSelectorState {
   shape: TextSelectorShape | null;
   // Null values (never keyed or expression-driven) for an Expression or
   // Wiggly selector, which has no percent Start/End/Offset (isRangeSelector).
+  // ae_inspect_layers also reports an Expression selector's expressionText,
+  // expressionLength and expressionError; planning needs none of them, so the
+  // executor drops them here and older hosts stay valid.
   start: VectorValueState<number | null>;
   end: VectorValueState<number | null>;
   offset: VectorValueState<number | null>;

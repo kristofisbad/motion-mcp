@@ -316,6 +316,11 @@ export interface PlanTextSelectorPatch {
   end?: PlanTextSelectorValue;
   offset?: PlanTextSelectorValue;
 }
+// An Expression selector instead of the range one; basedOn defaults to characters.
+export interface PlanTextExpressionSelector {
+  expression: string;
+  basedOn?: TextSelectorBasedOn;
+}
 export type PlanAnimatorTarget = { index: number } | { ref: string };
 export interface PlanTextKey {
   frame: number;
@@ -608,13 +613,15 @@ export type PlanOperation =
   // D16: apply an .ffx from an allowed root; effects outside the catalog are removed and refused.
   | { op: "applyPreset"; layer: LayerTarget; file: string }
   // D15 (off unless enabled): property is a Prop alias, or with effect a parameter name or
-  // matchName of that effect, or with vector a field of that shape item (path, end, size...).
+  // matchName of that effect, or with vector a field of that shape item (path, end, size...),
+  // or with mask one of that mask's path, feather, opacity or expansion.
   // expression null removes the expression.
   | {
       op: "setExpression";
       layer: LayerTarget;
       effect?: EffectTarget;
       vector?: VectorPath;
+      mask?: MaskTarget;
       property: string;
       expression: string | null;
     }
@@ -798,7 +805,7 @@ export type PlanOperation =
       ref?: string;
       name?: string;
       properties: PlanTextAnimatorProperties;
-      selector?: PlanTextSelectorPatch;
+      selector?: PlanTextSelectorPatch | PlanTextExpressionSelector;
     }
   | { op: "removeTextAnimator"; layer: LayerTarget; animator: PlanAnimatorTarget }
   | {
@@ -1076,6 +1083,23 @@ function planSelectorProblem(selector: unknown, requireNonEmpty: boolean): strin
       if (problem) return field + " must be " + problem + ".";
     }
   }
+  return undefined;
+}
+function planExpressionSelectorProblem(selector: Record<string, unknown>): string | undefined {
+  const A = BATCH_CONTRACT.textAnimators;
+  if (!exact(selector, ["expression"], ["basedOn"]))
+    return "A selector with expression takes only basedOn next to it, not shape, start, end or offset.";
+  if (
+    typeof selector.expression !== "string" ||
+    selector.expression.length === 0 ||
+    selector.expression.length > EXPRESSION_CONTRACT.maxLength
+  )
+    return "selector expression is text of 1-" + EXPRESSION_CONTRACT.maxLength + " characters.";
+  if (
+    own(selector, "basedOn") &&
+    !(typeof selector.basedOn === "string" && own(A.basedOnByName, selector.basedOn))
+  )
+    return "basedOn is " + Object.keys(A.basedOnByName).join(" | ") + ".";
   return undefined;
 }
 export function colorRgb(hex: string): [number, number, number] {
@@ -1363,6 +1387,14 @@ export function planOperations(
         property: op.property,
         expression: op.expression
       };
+    if (op.op === "setExpression" && op.mask !== undefined)
+      return {
+        op: "setMaskExpression",
+        layer: op.layer,
+        mask: op.mask,
+        property: op.property as MaskKeyProperty,
+        expression: op.expression
+      };
     if (op.op === "setExpression")
       return {
         op: op.op,
@@ -1581,7 +1613,15 @@ export function planOperations(
             : { fillColor: colorRgb(op.properties.fillColor) }),
           ...(op.properties.tracking === undefined ? {} : { tracking: op.properties.tracking })
         },
-        selector: op.selector === undefined ? null : planSelectorToBatch(op.selector)
+        selector:
+          op.selector === undefined
+            ? null
+            : "expression" in op.selector
+              ? {
+                  expression: op.selector.expression,
+                  basedOn: op.selector.basedOn ?? "characters"
+                }
+              : planSelectorToBatch(op.selector)
       };
     if (op.op === "removeTextAnimator")
       return { op: "removeTextAnimator", layer: op.layer, animator: op.animator };
@@ -2130,7 +2170,7 @@ export function planProblem(
                                               )[op.style as string] ?? [])
                                             ]
                                           : op.op === "setExpression"
-                                            ? ["effect", "vector"]
+                                            ? ["effect", "vector", "mask"]
                                             : op.op === "setParent"
                                               ? ["keep"]
                                               : op.op === "centerAnchor"
@@ -2265,8 +2305,29 @@ export function planProblem(
         index
       );
     if (op.op === "setExpression") {
-      if (own(op, "effect") && own(op, "vector"))
-        return issue("VALIDATION_FAILED", "setExpression takes effect or vector, not both.", index);
+      if (["effect", "vector", "mask"].filter((field) => own(op, field)).length > 1)
+        return issue(
+          "VALIDATION_FAILED",
+          "setExpression takes one of effect, vector or mask, not two of them.",
+          index
+        );
+      if (own(op, "mask")) {
+        if (!record(op.mask) || !(exact(op.mask, ["ref"]) || exact(op.mask, ["index"])))
+          return issue(
+            "INVALID_VALUE",
+            "mask must be {ref} from an earlier addMask or a 1-based {index}.",
+            index
+          );
+        if (
+          typeof op.property !== "string" ||
+          !(BATCH_CONTRACT.masks.keyProperties as readonly string[]).includes(op.property)
+        )
+          return issue(
+            "INVALID_VALUE",
+            'setExpression with mask takes the property "path", "feather", "opacity" or "expansion".',
+            index
+          );
+      }
       if (own(op, "vector") && (typeof op.property !== "string" || op.property.length > 64))
         return issue(
           "INVALID_VALUE",
@@ -2274,13 +2335,13 @@ export function planProblem(
           index
         );
       if (
-        own(op, "effect") || own(op, "vector")
+        own(op, "effect") || own(op, "vector") || own(op, "mask")
           ? typeof op.property !== "string" || op.property.length === 0 || op.property.length > 256
           : typeof op.property !== "string" || !own(KEY_PROPERTY_ALIASES, op.property)
       )
         return issue(
           own(op, "effect") || own(op, "vector") ? "INVALID_VALUE" : "PROPERTY_NOT_FOUND",
-          "setExpression property is a transform alias, with effect a parameter name, or with vector a field of that shape item.",
+          "setExpression property is a transform alias, with effect a parameter name, with vector a field of that shape item, or with mask one of its values.",
           index
         );
       if (
@@ -2421,7 +2482,10 @@ export function planProblem(
       const propsIssue = planAnimatorPropertiesProblem(op.properties);
       if (propsIssue) return issue("INVALID_VALUE", propsIssue, index);
       if (own(op, "selector")) {
-        const selectorIssue = planSelectorProblem(op.selector, false);
+        const selectorIssue =
+          record(op.selector) && own(op.selector, "expression")
+            ? planExpressionSelectorProblem(op.selector)
+            : planSelectorProblem(op.selector, false);
         if (selectorIssue) return issue("INVALID_VALUE", selectorIssue, index);
       }
     }
@@ -3805,6 +3869,10 @@ const selectorPatchFields = {
   end: selectorValueSchema,
   offset: selectorValueSchema
 };
+const expressionSelectorFields = {
+  expression: stringSchema(EXPRESSION_CONTRACT.maxLength),
+  basedOn: selectorPatchFields.basedOn
+};
 const animatorTargetSchema = {
   oneOf: [
     objectSchema({ ref: refSchema }),
@@ -4382,12 +4450,13 @@ const operationSchemas = [
       layer: targetSchema,
       effect: effectTargetSchema,
       vector: vectorPathSchema,
+      mask: maskTargetSchema,
       property: stringSchema(256),
       expression: {
         oneOf: [stringSchema(EXPRESSION_CONTRACT.maxLength), { type: "null" }]
       }
     },
-    ["effect", "vector"]
+    ["effect", "vector", "mask"]
   ),
   objectSchema({
     op: { const: "setBlendMode" },
@@ -4821,7 +4890,13 @@ const operationSchemas = [
       ref: refSchema,
       name: nameSchema,
       properties: animatorPropertiesSchema,
-      selector: objectSchema(selectorPatchFields, Object.keys(selectorPatchFields))
+      // The first form is the range selector; the second needs expressions enabled.
+      selector: {
+        oneOf: [
+          objectSchema(selectorPatchFields, Object.keys(selectorPatchFields)),
+          objectSchema(expressionSelectorFields, ["basedOn"])
+        ]
+      }
     },
     ["ref", "name", "selector"]
   ),

@@ -92,7 +92,9 @@ ease}` keys. Gradient colour stops (`colors`) are not scriptable and refuse
   fields (address by `{ref}` or 1-based inspected `{index}` from `maskItems`);
   `setMaskKeys {layer, mask, property: "path"|"feather"|"opacity"|"expansion",
 keys: [{frame, value, ease?}]}` replaces keys (all `path` keys in one call
-  must share a vertex count). `removeMask {layer, mask}` removes one mask — use
+  must share a vertex count). `setExpression {layer, mask, property,
+expression}` drives the same four properties; a `path` expression must return
+  `createPath(...)`. `removeMask {layer, mask}` removes one mask — use
   it only when the user asked.
 - Track matte: `{"op": "setTrackMatte", "layer": {"ref": "art"}, "matte":
 {"ref": "map"}, "type": "alpha"}` (`alpha`, `alphaInverted`, `luma`,

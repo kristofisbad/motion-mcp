@@ -1,7 +1,7 @@
 # Recipes for product videos
 
 Read this when you build glass, a card with depth, a button that fits its label,
-a click, a camera push into a screen, a button that becomes the next scene, a cut
+a click, text that eases in or rises from a line, a camera push into a screen, a button that becomes the next scene, a cut
 with movement, or a soft moving background.
 
 Every recipe was rendered in After Effects 2026 in a 1920×1080, 60 fps comp. At
@@ -382,6 +382,69 @@ m.toComp([m.anchorPoint[0], m.anchorPoint[1] - s[1] / 2]);
 4. Parent the old label to `Morph` (`keep: "world"`) and fade it out in the first
    0.13 s. Fade the new scene in from about 30% of the move, over 0.2 s. Never
    show both readable at once.
+
+## Text that eases in letter by letter
+
+Range selectors move a soft edge over the text; they cannot give every letter its
+own ease. An expression selector can. Add three `ADBE Slider Control` effects to
+the text layer, in seconds: `Start` 0.1, `Stagger` 0.03, `Duration` 0.7. Then two
+animators with this Amount, where 100 means fully displaced and 0 means settled:
+
+```js
+var start = effect("Start")("Slider"),
+  stagger = effect("Stagger")("Slider"),
+  length = effect("Duration")("Slider");
+var t = clamp((time - start - (textIndex - 1) * stagger) / length, 0, 1);
+100 * Math.pow(1 - t, 4);
+```
+
+- Movement: `{"op": "addTextAnimator", "layer": {"ref": "title"}, "properties":
+{"position": [0, 70]}, "selector": {"basedOn": "charactersExcludingSpaces",
+"expression": "..."}}`.
+- Fade: the same with `{"opacity": 0}` and `length` multiplied by 0.6, so each
+  letter is solid before it stops moving.
+- For words use `basedOn` `words` and a `Stagger` near 0.08. The power sets the
+  curve: 2 is calm, 4 starts fast and settles long. Distance about half the font
+  size. To animate out, use `100 * Math.pow(t, 4)` with a later `Start`.
+
+## Text rising from behind an invisible line
+
+The text comes up out of nothing with a clean edge. Do not move the layer: its
+mask would move along. A text animator moves the letters inside the mask instead.
+
+1. The three sliders and the movement animator above, on `words` (or `lines`),
+   without the fade, and with a distance larger than the line is high: about 1.3
+   times the font size.
+2. `{"op": "addMask", "layer": {"ref": "title"}, "ref": "line", "mask": {"shape":
+{"rect": {"x": -400, "y": -100, "width": 800, "height": 140}}}}`; the size does
+   not matter.
+3. `{"op": "setExpression", "layer": {"ref": "title"}, "mask": {"ref": "line"},
+"property": "path", "expression": "..."}` with this, which fits the mask to the
+   settled text and follows a new wording, font or size:
+
+```js
+var t = effect("Start")("Slider") + effect("Duration")("Slider") + 60 * effect("Stagger")("Slider");
+var r = sourceRectAtTime(t, false),
+  pad = 12;
+var L = r.left - pad,
+  T = r.top - pad,
+  R = r.left + r.width + pad,
+  B = r.top + r.height + pad;
+createPath(
+  [
+    [L, T],
+    [R, T],
+    [R, B],
+    [L, B]
+  ],
+  [],
+  [],
+  true
+);
+```
+
+One line of text per layer: lower lines would show through the space of the upper
+ones. The 60 covers up to 60 words or letters.
 
 ## Cut with movement on both sides
 

@@ -48,6 +48,7 @@ const VISUAL = new Set<string>([
   "addMask",
   "setMask",
   "setMaskKeys",
+  "setMaskExpression",
   "removeMask",
   // D29: a shape modifier changes what the layer draws.
   "addShapeModifier",

@@ -40,21 +40,21 @@ items, keyable).
 
 Read `motion-mcp://guides/<name>` before you write that kind of plan.
 
-| When you need                                                           | Guide                 |
-| ----------------------------------------------------------------------- | --------------------- |
-| Text style, box text, typewriter, word reveal, animators, font swap     | `text`                |
-| Shapes, dashes, Trim Paths, repeaters, gradients, masks, mattes         | `shapes-and-masks`    |
-| Re-ease, shift keys, motion paths, markers and beats, remap, speed      | `keys-and-timing`     |
-| Background, comp settings, blend, parent, align, precompose, `recolor`  | `layers-and-comps`    |
-| 3D layers, card flips, cameras, lights, shadows, depth of field         | `cameras-and-3d`      |
-| Folders, import, file swaps, placing comps, copying between comps       | `project-and-assets`  |
-| Effects, adjustment layers, glow, shadow, layer styles                  | `effects`             |
-| Glass, click, moving cut, button to scene, camera push, soft background | `recipes`             |
-| `setExpression`, springs, hops, `.ffx` presets                          | `expressions`         |
-| A whole new comp from one SceneSpec                                     | `scene-building`      |
-| Layers that follow a leader, react to a layer, or form a carousel       | `owner-tools`         |
-| Recreating a reference image or video                                   | `recreation-workflow` |
-| Checking the result after a visual change                               | `self-check`          |
+| When you need                                                                          | Guide                 |
+| -------------------------------------------------------------------------------------- | --------------------- |
+| Text style, box text, typewriter, word reveal, animators, font swap                    | `text`                |
+| Shapes, dashes, Trim Paths, repeaters, gradients, masks, mattes                        | `shapes-and-masks`    |
+| Re-ease, shift keys, motion paths, markers and beats, remap, speed                     | `keys-and-timing`     |
+| Background, comp settings, blend, parent, align, precompose, `recolor`                 | `layers-and-comps`    |
+| 3D layers, card flips, cameras, lights, shadows, depth of field                        | `cameras-and-3d`      |
+| Folders, import, file swaps, placing comps, copying between comps                      | `project-and-assets`  |
+| Effects, adjustment layers, glow, shadow, layer styles                                 | `effects`             |
+| Glass, eased letters, click, moving cut, button to scene, camera push, soft background | `recipes`             |
+| `setExpression`, springs, hops, `.ffx` presets                                         | `expressions`         |
+| A whole new comp from one SceneSpec                                                    | `scene-building`      |
+| Layers that follow a leader, react to a layer, or form a carousel                      | `owner-tools`         |
+| Recreating a reference image or video                                                  | `recreation-workflow` |
+| Checking the result after a visual change                                              | `self-check`          |
 
 ## Plan shape
 

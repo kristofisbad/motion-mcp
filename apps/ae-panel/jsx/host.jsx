@@ -1348,6 +1348,26 @@
     for (key in map) if (own(map, key) && map[key] === value) return key;
     return null;
   }
+  // What an Expression selector has instead of Start/End/Offset: its own Based
+  // On and the expression on its Amount, bounded like expressionMeta's text.
+  function expressionSelectorSnapshot(sel, target) {
+    var A = contract.batch.textAnimators,
+      type,
+      amount;
+    try {
+      type = sel.property(A.type);
+      if (type) target.basedOn = enumNameOf(A.basedOnByName, type.value);
+    } catch (typeError) {}
+    try {
+      amount = sel.property(A.expressionAmount);
+      if (amount && amount.expressionEnabled && typeof amount.expression === "string") {
+        target.expressionText = amount.expression.substr(0, contract.batch.expressions.inspectText);
+        target.expressionLength = amount.expression.length;
+      }
+      if (amount && typeof amount.expressionError === "string" && amount.expressionError !== "")
+        target.expressionError = amount.expressionError.substr(0, 500);
+    } catch (amountError) {}
+  }
   function textAnimatorsSnapshot(layer) {
     var A = contract.batch.textAnimators,
       group = layer.property(A.textGroup),
@@ -1434,6 +1454,8 @@
             end: propStateSnapshot(sel ? sel.property(endKey) : null),
             offset: propStateSnapshot(sel ? sel.property(offsetKey) : null)
           };
+          if (sel && sel.matchName === A.expressionSelector)
+            expressionSelectorSnapshot(sel, selectors[selectors.length - 1]);
         }
       items[items.length] = {
         index: i,

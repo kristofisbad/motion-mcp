@@ -44,6 +44,11 @@ Creating centered text is in `using-motion-mcp`; turning text into shapes is in
 "linear"}]}}`. With `square` and an offset from 0 to 100 the words appear one by
   one without overlap. A `fillColor` property next to `opacity` lets them arrive
   in another colour.
+- An ease of its own for every letter or word: `"selector": {"basedOn": "words",
+"expression": "..."}` replaces the range fields. The expression returns the
+  Amount per unit (100 = the animator's properties fully applied, 0 = none) and
+  can use `textIndex` (from 1), `textTotal` and `selectorValue`. Needs expressions
+  enabled. The guide `recipes` has the letter-by-letter and rising-line builds.
 - Restyle single characters without touching the rest with
   `{"op": "setTextRangeStyle", "layer": {"ref": "box"}, "start": 0, "length": 4,
 "style": {"fill": "#FF5A36", "smallCaps": true}}` (`start` is 0-based; font,

@@ -4,7 +4,8 @@
 // is removed and fails the operation; a blocked identifier is refused before AE changes
 // anything; the legacy expression engine is refused; expressions are removed again; an AE
 // built-in preset (CD Back) applies, adds only catalog effects and loses its expressions
-// (outside roots and missing files refuse); the Colorama Output Cycle written into a copy
+// (outside roots and missing files refuse); the four mask values take, evaluate and lose an
+// expression, and one with the wrong result type or bad syntax is removed again; the Colorama Output Cycle written into a copy
 // of the template preset is read back through Colorama's own output (sampled pixels).
 // Every plan is one undo group, selection is restored and scratch comps are removed.
 (function () {
@@ -43,6 +44,10 @@
     grad,
     cycleFile,
     probe,
+    masked,
+    maskedId,
+    maskAtom,
+    maskProps,
     revBefore,
     originalSet = {},
     ownedSources = [],
@@ -462,6 +467,85 @@
     check(raw.indexOf('"status":"ok"') >= 0, "Expression removal plan ok: " + raw);
     check(oneGroup(), "Expression removal used one undo group");
     check(!rotation.expressionEnabled && !slider.expressionEnabled, "Both expressions are removed");
+
+    // 5b. The four values of a mask.
+    resetSelection();
+    raw = apply(comp, fixture("maskExpressions").batch);
+    check(raw.indexOf('"status":"ok"') >= 0, "Mask expression plan ok: " + raw);
+    check(oneGroup(), "Mask expression plan used exactly one undo group");
+    if (raw.indexOf('"status":"ok"') >= 0) {
+      maskedId = refId(raw, "masked");
+      for (i = 1; i <= comp.numLayers; i += 1)
+        if (comp.layer(i).id === maskedId) masked = comp.layer(i);
+      require(masked, "The created Masked layer is missing.");
+      maskAtom = masked.property("ADBE Mask Parade").property(1);
+      maskProps = [
+        maskAtom.property("ADBE Mask Shape"),
+        maskAtom.property("ADBE Mask Feather"),
+        maskAtom.property("ADBE Mask Opacity"),
+        maskAtom.property("ADBE Mask Offset")
+      ];
+      for (i = 0; i < maskProps.length; i += 1)
+        check(
+          maskProps[i].expressionEnabled && maskProps[i].expressionError === "",
+          maskProps[i].matchName + " carries a working expression " + maskProps[i].expressionError
+        );
+      sandboxValue = maskProps[0].valueAtTime(1, false);
+      check(
+        sandboxValue.vertices.length === 3 && close(sandboxValue.vertices[1][0], 200, 0.5),
+        "The mask path evaluates to 3 points, the second at x 200 at 1 s (" +
+          sandboxValue.vertices.length +
+          ", " +
+          sandboxValue.vertices[1][0] +
+          ")"
+      );
+      sandboxValue = maskProps[1].valueAtTime(1, false);
+      check(
+        close(sandboxValue[0], 10, 0.1) && close(sandboxValue[1], 20, 0.1),
+        "The mask feather evaluates to 10, 20 at 1 s (" + sandboxValue.join(", ") + ")"
+      );
+      sandboxValue = maskProps[2].valueAtTime(1, false);
+      check(close(sandboxValue, 50, 0.1), "The mask opacity is 50 at 1 s (" + sandboxValue + ")");
+      sandboxValue = maskProps[3].valueAtTime(1, false);
+      check(close(sandboxValue, 4, 0.1), "The mask expansion is 4 at 1 s (" + sandboxValue + ")");
+      raw = apply(comp, {
+        schemaVersion: 1,
+        taskId: "exp_mask_driven",
+        summary: "Static write on a driven mask value",
+        operations: [
+          { op: "setMask", layer: { id: maskedId }, mask: { index: 1 }, patch: { opacity: 10 } }
+        ]
+      });
+      check(
+        raw.indexOf('"code":"UNSUPPORTED"') >= 0 && raw.indexOf('"partialChanges":false') >= 0,
+        "A static write on a driven mask value is refused: " + raw
+      );
+      raw = apply(comp, retarget(fixture("removeMaskExpressions").batch, maskedId));
+      check(raw.indexOf('"status":"ok"') >= 0, "Mask expression removal ok: " + raw);
+      for (i = 0; i < maskProps.length; i += 1)
+        check(
+          !maskProps[i].expressionEnabled && maskProps[i].expression === "",
+          maskProps[i].matchName + " lost its expression"
+        );
+      raw = apply(comp, retarget(fixture("maskWrongType").batch, maskedId));
+      check(
+        raw.indexOf('"code":"INVALID_VALUE"') >= 0,
+        "A mask path expression returning a number fails: " + raw
+      );
+      check(
+        !maskProps[0].expressionEnabled && maskProps[0].expression === "",
+        "The wrong mask path expression was removed again"
+      );
+      raw = apply(comp, retarget(fixture("maskBadSyntax").batch, maskedId));
+      check(
+        raw.indexOf('"code":"INVALID_VALUE"') >= 0,
+        "A mask opacity expression with bad syntax fails: " + raw
+      );
+      check(
+        !maskProps[2].expressionEnabled && maskProps[2].expression === "",
+        "The bad mask opacity expression was removed again"
+      );
+    }
 
     // 6. An AE built-in preset: only catalog effects, expressions removed, reports the effects.
     resetSelection();

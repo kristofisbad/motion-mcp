@@ -208,6 +208,16 @@ const opName = (item: unknown) =>
   (item as { properties: { op: { const: string } } }).properties.op.const;
 // setExpression is listed only while the owner has expressions enabled (D15).
 const EXPRESSION_OPERATIONS = ["setExpression"];
+// The same for addTextAnimator's expression selector, one form of its selector field.
+function withoutExpressionSelector(item: unknown): unknown {
+  const schema = item as { properties: { selector: { oneOf: unknown[] } } };
+  return {
+    ...schema,
+    properties: { ...schema.properties, selector: schema.properties.selector.oneOf[0] }
+  };
+}
+const EXPRESSION_SELECTOR_NOTES =
+  "selector {expression, basedOn?} instead of the range fields adds an Expression selector: the expression is its Amount, evaluated once per character, word or line (basedOn, default characters) with textIndex, textTotal and selectorValue; 100 applies the animator properties fully, 0 not at all. Same text rules as setExpression; an expression AE rejects fails the operation and leaves no animator. setTextAnimatorSelector does not edit it: remove the animator and add it again.";
 const DETAIL_OP_SET = new Set<string>(DETAIL_OPERATIONS);
 const MASK_NOTES =
   "Mask = {ref}|{index}. MaskSpec = {shape: {rect|ellipse:{x,y,width,height}}|{path:{vertices,inTangents?,outTangents?,closed}}, mode?: none|add|subtract|intersect|lighten|darken|difference, inverted?, feather?: [x,y] 0-1000, expansion?: ±16000, opacity?: 0-100, name?} (layer px; path keys match vertex count & closed).";
@@ -283,7 +293,7 @@ const OP_NOTES: Record<string, string> = {
   setShapeModifier: SHAPE_MODIFIER_NOTES,
   removeShapeModifier: SHAPE_MODIFIER_NOTES,
   setExpression:
-    "property is a transform alias; with effect a parameter name; with vector (inspected path) a value of that shape item: path; trim start/end/offset; size, position, roundness, points, rotation, outerRadius...; fill/stroke color, opacity, width; gradient start/end/opacity; numeric modifier params; on a group its transform (anchorPoint, position, scale, skew, skewAxis, rotation, opacity); on a solid stroke its dash slots (dash1, gap1..dash3, gap3, dashOffset; add them with setStroke first, dashOffset needs offset: 0). A path expression must return a path (createPath(...)). null removes it.",
+    "property is a transform alias; with effect a parameter name; with vector (inspected path) a value of that shape item: path; trim start/end/offset; size, position, roundness, points, rotation, outerRadius...; fill/stroke color, opacity, width; gradient start/end/opacity; numeric modifier params; on a group its transform (anchorPoint, position, scale, skew, skewAxis, rotation, opacity); on a solid stroke its dash slots (dash1, gap1..dash3, gap3, dashOffset; add them with setStroke first, dashOffset needs offset: 0); with mask ({ref} of an earlier addMask or inspected {index}) path, feather, opacity or expansion. A path expression must return a path (createPath(...)). null removes it.",
   setTrimPaths:
     "Trim 0-100; with vector patches an inspected path, group+index adds one. PctKeys = {frame, value: 0..100, ease}[]; DegKeys = {frame, value: -360000..360000, ease}[].",
   setShapeGeometry:
@@ -347,7 +357,9 @@ export function operationNames(expressions: boolean): string[] {
 export const OPERATION_NAMES = operationNames(false);
 function opSignature(name: string): string {
   const names = PROJECT_ITEM_OPS.has(name) ? PROJECT_ITEM_NAMES : PLAN_NAMES;
+  const rangeOnly = name === "addTextAnimator" && !expressionsEnabled();
   return PLAN_OPERATIONS.filter((item) => opName(item) === name)
+    .map((item) => (rangeOnly ? withoutExpressionSelector(item) : item))
     .map((item) => abbreviate(schemaSignature(item), names))
     .join("\n");
 }
@@ -773,7 +785,10 @@ function capabilitiesOps(ops: string[]): JsonValue {
     ops: ops.map((op) => ({
       op,
       signature: opSignature(op),
-      notes: OP_NOTES[op] ?? ""
+      notes:
+        op === "addTextAnimator" && expressionsEnabled()
+          ? EXPRESSION_SELECTOR_NOTES
+          : (OP_NOTES[op] ?? "")
     }))
   };
 }

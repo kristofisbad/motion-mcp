@@ -163,7 +163,8 @@ function nativeProperty(initial, label) {
   var p = { value: initial, keys: [], canVaryOverTime: true, expressionEnabled: false, isSpatial: false,
     propertyType: PropertyType.PROPERTY, matchName: "Stub " + label, name: label, canSetExpression: true, expressionError: "",
     get expression() { return storedExpression; },
-    set expression(text) { storedExpression = text; p.expressionEnabled = text !== ""; },
+    // A text with BOOM stands for one AE's engine rejects.
+    set expression(text) { storedExpression = text; p.expressionEnabled = text !== ""; p.expressionError = text.indexOf("BOOM") >= 0 ? "Error: BOOM" : ""; },
     propertyValueType: label === "text" ? PropertyValueType.TEXT_DOCUMENT : label === "path" ? PropertyValueType.SHAPE : /^(fill|stroke)$/.test(label) ? PropertyValueType.COLOR : Array.isArray(initial) ? PropertyValueType.ThreeD : PropertyValueType.OneD,
     keySelected: function(i) { return !!p.keys[i-1].selected; }, setSelectedAtKey: function(i, value) { write(label + ":selected"); p.keys[i-1].selected = value; },
     keyLabel: function(i) { return p.keys[i-1].label || 0; }, setLabelAtKey: function(i, value) { write(label + ":label"); p.keys[i-1].label = value; },
@@ -590,7 +591,7 @@ function maskParade(layer) {
     Object.defineProperty(w, "locked", {get: function () { return node.locked; }, set: function (value) { node.locked = !!value; }});
     return w;
   }
-  var parade = {nodes: list, matchName: "ADBE Mask Parade",
+  var parade = {nodes: list, matchName: "ADBE Mask Parade", propertyType: PropertyType.INDEXED_GROUP,
     property: function (index) { return list[index - 1] ? wrap(list[index - 1]) : null; },
     canAddProperty: function (name) { return name === "ADBE Mask Atom"; },
     addProperty: function (name) { if (name !== "ADBE Mask Atom") throw {description: "Unverified mask matchName"}; write("mask:add"); owner.generation++; var node = maskNode(list.length + 1); list.push(node); return wrap(node); }};
@@ -733,7 +734,14 @@ function animatorSelectorNode() {
   return node;
 }
 function copyAnimatorSelector(node) {
-  var copy = animatorSelectorNode(), field;
+  var copy, field;
+  if (node.amount) {
+    copy = expressionSelectorNode();
+    copy.type2 = cloneRangedEnumProp(node.type2, 1, 4);
+    copy.amount = node.amount.fixtureClone();
+    return copy;
+  }
+  copy = animatorSelectorNode();
   for (field = 0; field < 3; field += 1) {
     var name = ["start", "end", "offset"][field];
     copy.percent[name] = node.percent[name].fixtureClone();
@@ -750,12 +758,37 @@ function copyAnimatorSelector(node) {
   guardSelectorFamilies(copy);
   return copy;
 }
+// An Expression selector: only Based On and Amount, both directly on it
+// (contract leads, not yet probed in AE).
+function expressionSelectorNode() {
+  var node = {
+    matchName: animatorContract.expressionSelector,
+    type2: rangedEnumProp("seltype", 1, 1, 4, false),
+    amount: nativeProperty([100, 100, 100], "selamount")
+  };
+  node.type2.matchName = animatorContract.type;
+  node.amount.matchName = animatorContract.expressionAmount;
+  return node;
+}
 function animatorNode(name) {
   return {name: name, propEntries: animatorEntries(), selectors: []};
 }
 function animatorParade(layer) {
   var owner = {generation: 0}, list = [];
   function wrapSelector(node, captured) {
+    if (node.amount)
+      return {
+        matchName: node.matchName,
+        propertyType: PropertyType.NAMED_GROUP,
+        numProperties: 2,
+        property: function (key) {
+          if (captured !== owner.generation) throw {description: "Stale selector wrapper"};
+          if (typeof key === "number") return [node.type2, node.amount][key - 1] || null;
+          if (key === animatorContract.type) return node.type2;
+          if (key === animatorContract.expressionAmount) return node.amount;
+          return null;
+        }
+      };
     return {
       // A test may set node.matchName to model an Expression or Wiggly selector.
       matchName: node.matchName || "ADBE Text Selector",
@@ -806,12 +839,12 @@ function animatorParade(layer) {
     var selectorsGroup = {
       matchName: "ADBE Text Selectors",
       propertyType: PropertyType.INDEXED_GROUP,
-      canAddProperty: function (name) { return name === "ADBE Text Selector"; },
+      canAddProperty: function (name) { return name === "ADBE Text Selector" || (name === animatorContract.expressionSelector && !parade.noExpressionSelector); },
       addProperty: function (name) {
-        if (name !== "ADBE Text Selector") throw {description: "Unverified selector matchName"};
+        if (!selectorsGroup.canAddProperty(name)) throw {description: "Unverified selector matchName"};
         write("animator:addselector");
         owner.generation++;
-        var sel = animatorSelectorNode();
+        var sel = name === animatorContract.expressionSelector ? expressionSelectorNode() : animatorSelectorNode();
         node.selectors.push(sel);
         return wrapSelector(sel, owner.generation);
       },
@@ -842,6 +875,7 @@ function animatorParade(layer) {
   var parade = {
     nodes: list,
     matchName: "ADBE Text Animators",
+    propertyType: PropertyType.INDEXED_GROUP,
     property: function (index) { return list[index - 1] ? wrapAtom(list[index - 1]) : null; },
     canAddProperty: function (name) { return name === "ADBE Text Animator"; },
     addProperty: function (name) {
@@ -1204,7 +1238,10 @@ function makeLayer(type) {
   // contents enumerate as an empty group here; native suites cover them.
   function group(type, members, name, matchName) { var g = {propertyType: type, name: name, numProperties: members.length, property: function(i) { return members[i-1]; }}; if (matchName) g.matchName = matchName; return g; }
   var marker = nativeProperty(0, "marker"); marker.matchName = "ADBE Marker";
-  function topLevel() { var list = [marker, group(PropertyType.NAMED_GROUP, Object.values(layer.transforms), "Transform", "ADBE Transform Group")]; if (layer instanceof TextLayer) list.push(group(PropertyType.NAMED_GROUP, [layer.sourceText], "Text", "ADBE Text Properties")); list.push(group(PropertyType.INDEXED_GROUP, [], "Contents", "ADBE Root Vectors Group")); return list; }
+  // Animators enumerate only once an Expression selector exists: the range
+  // selector stub is not walkable.
+  function expressionAnimators() { return layer.animators ? layer.animators.nodes.filter(function (node) { return node.selectors.some(function (sel) { return !!sel.amount; }); }) : []; }
+  function topLevel() { var list = [marker, group(PropertyType.NAMED_GROUP, Object.values(layer.transforms), "Transform", "ADBE Transform Group")]; if (layer instanceof TextLayer) list.push(group(PropertyType.NAMED_GROUP, expressionAnimators().length ? [layer.sourceText, layer.animators] : [layer.sourceText], "Text", "ADBE Text Properties")); if (layer.masks.nodes.length) list.push(layer.masks); list.push(group(PropertyType.INDEXED_GROUP, [], "Contents", "ADBE Root Vectors Group")); return list; }
   Object.defineProperty(layer, "numProperties", {get: function() { return topLevel().length; }});
   layer.marker = marker;
   layer.property = function(name) { if (typeof name === "number") return topLevel()[name-1] || null; if (name === "ADBE Marker") return marker; if (name === "ADBE Time Remapping") return layer.canSetTimeRemapEnabled ? remapView() : null; if (name === "ADBE Transform Group") return {property: function(key) {return layer.transforms[key] || null;}}; if (name === "ADBE Text Properties") return {property: function(key) { if (key === "ADBE Text Document") return layer.sourceText; if (key === "ADBE Text Animators") return layer.animators || null; return null; }}; if (name === "ADBE Root Vectors Group") return layer.root; if (name === "ADBE Effect Parade") return layer.effects; if (name === "ADBE Mask Parade") return layer.masks; return null; };

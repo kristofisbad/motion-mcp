@@ -11,7 +11,8 @@
 // Text, every TextDocument style field (leading, allCaps, smallCaps,
 // baselineShift, applyStroke, strokeColor, strokeWidth, strokeOverFill), box
 // text via addBoxText and a characterRange patch; plus each refusal with
-// nothing changed on refusal.
+// nothing changed on refusal. Stage 3b probes the Expression selector's names,
+// enum numbers and evaluation, then the host's own build, failure and removal.
 (function () {
   var runner = $.global.AE_SELFTEST,
     fixtures = /* @TEXT_ANIMATOR_PLANS@ */ [],
@@ -260,7 +261,7 @@
       runner.unattended &&
       app.project &&
       /^2[67]\./.test(app.version), "Guarded existing AE 2026 or 2027 required");
-    require(fixtures.length === 2, "Generate the trusted text animator fixtures first");
+    require(fixtures.length === 3, "Generate the trusted text animator fixtures first");
     require(A &&
       A.parade === "ADBE Text Animators" &&
       docPath.length === 2, "Generate the trusted text animator specs first");
@@ -900,6 +901,182 @@
       "Inspection reports the words animator (units percentage) and not the removed one: " +
         wordInspection.substr(0, 600)
     );
+
+    stage = "3b expression selector";
+    // 3b. First the native facts on their own, then the compiled fixture.
+    check(
+      app.project.expressionEngine === "javascript-1.0",
+      "The project uses the JavaScript expression engine (" + app.project.expressionEngine + ")"
+    );
+    var exprParade = probe.property(A.textGroup).property(A.parade),
+      exprSels,
+      exprSel,
+      exprType,
+      exprAmount,
+      enumIdx;
+    app.beginUndoGroup("Motion MCP expression selector probe");
+    try {
+      exprParade.addProperty(A.atom);
+      exprSels = probe.property(A.textGroup).property(A.parade).property(1).property(A.selectors);
+      check(
+        exprSels.canAddProperty(A.expressionSelector) === true,
+        "canAddProperty(" + A.expressionSelector + ")"
+      );
+      exprSels.addProperty(A.expressionSelector);
+      exprSels = probe.property(A.textGroup).property(A.parade).property(1).property(A.selectors);
+      exprSel = exprSels.property(exprSels.numProperties);
+      check(
+        exprSels.numProperties === 1 && exprSel.matchName === A.expressionSelector,
+        "The Expression selector is the only selector (" + exprSel.matchName + ")"
+      );
+      dumpChildren(exprSel, "expression selector");
+      exprType = exprSel.property(A.type);
+      exprAmount = exprSel.property(A.expressionAmount);
+      check(!!exprType, "Based On resolves directly on the selector at " + A.type);
+      check(
+        !!exprAmount && exprAmount.canSetExpression === true,
+        "Amount resolves at " + A.expressionAmount + " and takes an expression"
+      );
+      if (exprType) {
+        note(
+          "Based On default " +
+            exprType.value +
+            ", range " +
+            (exprType.hasMin ? exprType.minValue : "?") +
+            "-" +
+            (exprType.hasMax ? exprType.maxValue : "?")
+        );
+        for (enumIdx = 1; enumIdx <= 4; enumIdx += 1) {
+          exprType.setValue(enumIdx);
+          check(exprType.value === enumIdx, "Based On takes the enum number " + enumIdx);
+        }
+      }
+      if (exprAmount) {
+        note(
+          "Amount default value " +
+            encode(exprAmount.value) +
+            ", expression " +
+            encode(exprAmount.expression) +
+            ", enabled " +
+            exprAmount.expressionEnabled
+        );
+        exprAmount.expression = "selectorValue * textIndex / textTotal";
+        note(
+          "Amount with textIndex/textTotal/selectorValue reads " +
+            encode(exprAmount.valueAtTime(0, false)) +
+            ", error " +
+            encode(exprAmount.expressionError)
+        );
+        check(
+          exprAmount.expressionError === "",
+          "textIndex, textTotal and selectorValue evaluate on Amount without an error"
+        );
+      }
+    } catch (exprError) {
+      check(false, "Expression selector probe threw: " + errorText(exprError));
+    } finally {
+      app.endUndoGroup();
+    }
+    exprParade = probe.property(A.textGroup).property(A.parade);
+    if (exprParade.numProperties > 0) exprParade.property(1).remove();
+
+    var waveBatch = fixtures[2].batch;
+    for (i = 0; i < waveBatch.operations.length; i += 1)
+      if (waveBatch.operations[i].op === "createText")
+        waveBatch.operations[i].style.font = installed;
+    var waved = apply(comp, waveBatch);
+    check(ok(waved), "Compiled expression selector fixture applied: " + errorOf(waved));
+    if (ok(waved)) {
+      var waveLayer = layerById(createdId(waved, "wave"));
+      require(waveLayer, "Expression wave layer exists");
+      var waveParade = waveLayer.property(A.textGroup).property(A.parade);
+      check(waveParade.numProperties === 2, "The wave layer has two animators");
+      var timedSels = waveParade.property(1).property(A.selectors),
+        timedAmount = timedSels.property(1).property(A.expressionAmount);
+      check(
+        timedSels.numProperties === 1 && timedSels.property(1).matchName === A.expressionSelector,
+        "The animator has one Expression selector and no range selector"
+      );
+      check(
+        timedSels.property(1).property(A.type).value === A.basedOnByName.characters &&
+          waveParade.property(2).property(A.selectors).property(1).property(A.type).value ===
+            A.basedOnByName.words,
+        "Based On reads back characters by default and words when asked"
+      );
+      // AE evaluates Amount per unit while drawing: a script always reads the
+      // value under the expression (100), so its effect is measured below.
+      check(
+        timedAmount.expression === "time * 50" &&
+          timedAmount.expressionEnabled &&
+          timedAmount.expressionError === "",
+        "Amount holds its expression without an error: " + timedAmount.expressionError
+      );
+      // Only the first word moves up 200 px, so the text's own box grows when
+      // the per-word selector is on.
+      var perWord = waveParade.property(2),
+        rectOn = waveLayer.sourceRectAtTime(0, false),
+        rectOff;
+      perWord.enabled = false;
+      rectOff = waveLayer.sourceRectAtTime(0, false);
+      perWord.enabled = true;
+      check(
+        near(rectOn.height - rectOff.height, 200),
+        "Only the first word moves up 200 px: text height " +
+          rectOff.height +
+          " off, " +
+          rectOn.height +
+          " on"
+      );
+      var waveInspection = inspectionFragment(
+        call("inspectLayers", { compId: comp.id, layerIds: [waveLayer.id] })
+      );
+      check(
+        waveInspection.indexOf('"expressionText":"time * 50"') >= 0,
+        "Inspection reports the Amount expression: " + waveInspection
+      );
+      refusal(
+        comp,
+        [
+          {
+            op: "setTextAnimatorSelector",
+            layer: { id: waveLayer.id },
+            animator: { index: 1 },
+            selector: 1,
+            patch: { basedOn: "words" }
+          }
+        ],
+        "UNSUPPORTED",
+        "Range patch on an Expression selector",
+        revision(comp)
+      );
+      var badWave = handwritten(comp, [
+        {
+          op: "addTextAnimator",
+          layer: { id: waveLayer.id },
+          ref: null,
+          name: "Broken",
+          properties: { opacity: 0 },
+          selector: { expression: "nope(", basedOn: "characters" }
+        }
+      ]);
+      check(
+        code(badWave) === "INVALID_VALUE",
+        "A bad selector expression fails: " + errorOf(badWave)
+      );
+      waveParade = waveLayer.property(A.textGroup).property(A.parade);
+      check(
+        waveParade.numProperties === 2,
+        "The failed animator is gone again (" + waveParade.numProperties + " left)"
+      );
+      var unwaved = handwritten(comp, [
+        { op: "removeTextAnimator", layer: { id: waveLayer.id }, animator: { index: 1 } }
+      ]);
+      waveParade = waveLayer.property(A.textGroup).property(A.parade);
+      check(
+        ok(unwaved) && waveParade.numProperties === 1 && waveParade.property(1).name === "Per word",
+        "removeTextAnimator removes the expression animator: " + errorOf(unwaved)
+      );
+    }
 
     stage = "4 refusals";
     // 4. Refusals: every one before mutation, with the native state unchanged.

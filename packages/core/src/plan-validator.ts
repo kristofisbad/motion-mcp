@@ -50,6 +50,7 @@ import {
   type EffectsState,
   type EffectTarget,
   type MaskItemsState,
+  type MaskKeyProperty,
   type MaskTarget,
   type TextAnimatorsState,
   type PlanAnimatorTarget,
@@ -176,6 +177,12 @@ function expressionsGateProblem(plan: EditPlan): AgentError | undefined {
           operationIndex,
           hint: EXPRESSIONS_OFF_HINT
         }
+      );
+    if (op.op === "addTextAnimator" && op.selector !== undefined && "expression" in op.selector)
+      return agentError(
+        "UNSUPPORTED",
+        "addTextAnimator: an expression selector is off: AI-written expressions are not enabled.",
+        { operationIndex, hint: EXPRESSIONS_OFF_HINT }
       );
     if (op.op === "copyAnimation" && op.expressions === true)
       return agentError(
@@ -1037,6 +1044,18 @@ export function validatePlan(
       );
     compContains.set(containedKey, containerKey);
   };
+  function liveMasks(model: Model): MaskSlot[] {
+    if (model.masks === null) reject("UNSUPPORTED", "This layer type cannot hold masks.");
+    if (model.masks === "incomplete")
+      reject("LIMIT_EXCEEDED", "The layer has more masks than the inspected bound.");
+    return model.masks;
+  }
+  function maskPosition(slots: MaskSlot[], target: MaskTarget): number {
+    const position = slots.findIndex((slot) => slot.token === maskToken(target));
+    if (position < 0)
+      reject("PROPERTY_NOT_FOUND", "The mask does not exist or was removed earlier in the plan.");
+    return position;
+  }
   function contents(model: Model, path: number[]): VectorNode[] {
     if (model.state.type !== "shape" || model.vectors === null)
       reject("UNSUPPORTED", "Fill and stroke edits require a shape layer.");
@@ -2714,6 +2733,9 @@ export function validatePlan(
               reject("PROPERTY_NOT_FOUND", "The inspected shape property is unavailable.");
             target = found;
           }
+        } else if (op.mask !== undefined) {
+          const slots = liveMasks(model);
+          target = slots[maskPosition(slots, op.mask)]![op.property as MaskKeyProperty];
         } else if (op.effect === undefined) {
           const rawPath = KEY_PROPERTY_ALIASES[op.property as keyof typeof KEY_PROPERTY_ALIASES];
           const path = rawPath.join("/");
@@ -2876,22 +2898,14 @@ export function validatePlan(
         op.op === "setMaskKeys" ||
         op.op === "removeMask"
       ) {
-        if (model.masks === null) reject("UNSUPPORTED", "This layer type cannot hold masks.");
-        if (model.masks === "incomplete")
-          reject("LIMIT_EXCEEDED", "The layer has more masks than the inspected bound.");
-        const slots = model.masks;
+        const slots = liveMasks(model);
         if (op.op === "addMask") {
           if (slots.length >= BATCH_CONTRACT.limits.inspectMasks)
             reject("LIMIT_EXCEEDED", "Resulting layer would exceed the mask inspection limit.");
           slots.push(addedMaskSlot(op.ref === undefined ? "added" : "r:" + op.ref));
           continue;
         }
-        const position = slots.findIndex((slot) => slot.token === maskToken(op.mask));
-        if (position < 0)
-          reject(
-            "PROPERTY_NOT_FOUND",
-            "The mask does not exist or was removed earlier in the plan."
-          );
+        const position = maskPosition(slots, op.mask);
         const slot = slots[position]!;
         if (op.op === "removeMask") {
           slots.splice(position, 1);
@@ -2944,7 +2958,7 @@ export function validatePlan(
             name: op.name ?? "",
             selectors: [
               {
-                range: true,
+                range: op.selector === undefined || !("expression" in op.selector),
                 start: selectorFlag(),
                 end: selectorFlag(),
                 offset: selectorFlag()
