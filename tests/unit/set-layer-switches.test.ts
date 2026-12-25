@@ -204,14 +204,18 @@ test("every switch round-trips through FakeAe, MCP inspection and ES3 host", asy
   const before = await call("ae_inspect_layers", { compId: 12, layerIds: [shape.id] });
   assert.equal(before.isError, false);
   const b0 = before.data.layers[0] as Record<string, unknown>;
-  assert.equal(b0.shy, false);
-  assert.equal(b0.solo, false);
-  assert.equal(b0.motionBlur, false);
-  assert.equal(b0.collapseTransformation, false);
-  assert.equal(b0.quality, "best");
+  // Replies leave switches out while they are at their default.
+  for (const key of [
+    "shy",
+    "solo",
+    "motionBlur",
+    "collapseTransformation",
+    "quality",
+    "locked",
+    "adjustment"
+  ])
+    assert.ok(!(key in b0), key);
   assert.equal(b0.label, 0);
-  assert.equal(b0.locked, false);
-  assert.equal(b0.adjustment, false);
   assert.equal(b0.canSetCollapseTransformation, true);
 
   const ctx = await capturePlanContext(ae, 12);

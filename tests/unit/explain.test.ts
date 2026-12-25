@@ -95,19 +95,23 @@ test("ae_inspect_comp pages large comps and summarizes all layers", async () => 
   for (let index = 0; index < 205; index++) ae.addLayer(index % 2 ? "shape" : "text");
   const call = await connect(ae);
   const first = await call("ae_inspect_comp", { compId: 12 });
-  assert.equal(first.data.layers.length, 200);
+  assert.equal(first.data.layers.length, 50);
   assert.deepEqual(first.data.paging, {
     layerCount: 205,
     offset: 0,
-    returned: 200,
-    nextOffset: 200
+    returned: 50,
+    nextOffset: 50
   });
   assert.deepEqual(first.data.summary.types, { text: 103, shape: 102 });
-  assert.match(first.data.warnings[0], /1-200 of 205/);
+  assert.match(first.data.warnings[0], /1-50 of 205/);
   const rest = await call("ae_inspect_comp", { compId: 12, offset: 200 });
   assert.equal(rest.data.layers.length, 5);
   assert.equal(rest.data.paging.nextOffset, null);
   assert.equal(rest.data.revision, first.data.revision);
+  // An explicit limit still reads up to the whole comp in one reply.
+  const whole = await call("ae_inspect_comp", { compId: 12, limit: 1000 });
+  assert.equal(whole.data.layers.length, 205);
+  assert.equal(whole.data.paging.nextOffset, null);
   const small = await call("ae_inspect_comp", { compId: 12, offset: 0, limit: 2 });
   assert.equal(small.data.layers.length, 2);
   assert.equal(small.data.summary, undefined);

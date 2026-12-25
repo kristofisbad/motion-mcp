@@ -112,9 +112,15 @@ import recreationGuide from "../../../guides/recreation-workflow.md";
 import ownerToolsGuide from "../../../guides/owner-tools.md";
 import effectsGuide from "../../../guides/effects.md";
 import expressionsGuide from "../../../guides/expressions.md";
+import textGuide from "../../../guides/text.md";
+import shapesGuide from "../../../guides/shapes-and-masks.md";
+import timingGuide from "../../../guides/keys-and-timing.md";
+import layersGuide from "../../../guides/layers-and-comps.md";
+import camerasGuide from "../../../guides/cameras-and-3d.md";
+import projectGuide from "../../../guides/project-and-assets.md";
 
 export const SERVER_INSTRUCTIONS = `Motion MCP controls the user's open After Effects project through validated plans. You never send scripts.
-Workflow: find the comp with ae_list_comps when the user names one, call ae_inspect_comp (or ae_status for new comps) and ae_inspect_layers for the layers you edit, then write ONE EditPlan and call ae_apply_plan. Use dryRun to check a plan without changing AE. Read the guide resource ${"`"}motion-mcp://guides/using-motion-mcp${"`"} for plan examples. When layers should follow a leader's animation, react to a moving layer, or move as a carousel, use the owner action from ${"`"}motion-mcp://guides/owner-tools${"`"}; never key it by hand. For effect recipes (glow, drop shadow, gradients, displacement, Colorama, motion blur, light sweep), read ${"`"}motion-mcp://guides/effects${"`"}. For springs, hops, squash or follow-through when setExpression is offered, read ${"`"}motion-mcp://guides/expressions${"`"}. After visual changes follow ${"`"}motion-mcp://guides/self-check${"`"}: read Check warnings, ae_render_frame, fix at most twice, then stop. To recreate a reference image or video, follow ${"`"}motion-mcp://guides/recreation-workflow${"`"} (video: every frame).
+Workflow: find the comp with ae_list_comps when the user names one, call ae_inspect_comp (or ae_status for new comps) and ae_inspect_layers for the layers you edit, then write ONE EditPlan and call ae_apply_plan. Use dryRun to check a plan without changing AE. Read ${"`"}motion-mcp://guides/using-motion-mcp${"`"} first; its index names the guide for each kind of task (text, shapes-and-masks, keys-and-timing, layers-and-comps, cameras-and-3d, project-and-assets, effects, expressions): read that one before such a plan. When layers should follow a leader's animation, react to a moving layer, or move as a carousel, use the owner action from ${"`"}motion-mcp://guides/owner-tools${"`"}; never key it by hand. After visual changes follow ${"`"}motion-mcp://guides/self-check${"`"}: read Check warnings, ae_render_frame, fix at most twice, then stop. To recreate a reference image or video, follow ${"`"}motion-mcp://guides/recreation-workflow${"`"} (video: every frame).
 - Address existing layers by their numeric id from the inspection ({"id": 431}); layers created in the same plan by {"ref": "name"}. Never guess ids or use names as identity.
 - target: {"compId", "expectRevision"} from ae_inspect_comp; after an applied plan, the result's revision is that comp's new expectRevision, and after a project plan that creates comps, each new comp's revision is in data.createdCompRevisions[compId]. Any applied plan changes every other comp's revision, but an older revision still works while nothing the plan uses (its layers, their parents and mattes, comp settings) changed; STALE_STATE names what to inspect again. Project targets {"project": true, "expectRevision": projectRevision from ae_status, ae_list_comps or ae_list_items} run createComp, createFolder, moveItems, renameItem, importFile, placeItem, replaceFootage, copyLayers, or cross-comp copyAnimation / copyEffects / recolor / createImage (with like) (addressing layers as {"compId", "id"} or {"comps", "match"}).
 - Frames are integers at the comp's real frame rate; colors are "#RRGGBB"; text fonts must be exact PostScript names from ae_list_fonts.
@@ -147,6 +153,12 @@ export const RECREATION_GUIDE_URI = "motion-mcp://guides/recreation-workflow";
 export const OWNER_TOOLS_GUIDE_URI = "motion-mcp://guides/owner-tools";
 export const EFFECTS_GUIDE_URI = "motion-mcp://guides/effects";
 export const EXPRESSIONS_GUIDE_URI = "motion-mcp://guides/expressions";
+export const TEXT_GUIDE_URI = "motion-mcp://guides/text";
+export const SHAPES_GUIDE_URI = "motion-mcp://guides/shapes-and-masks";
+export const TIMING_GUIDE_URI = "motion-mcp://guides/keys-and-timing";
+export const LAYERS_GUIDE_URI = "motion-mcp://guides/layers-and-comps";
+export const CAMERAS_GUIDE_URI = "motion-mcp://guides/cameras-and-3d";
+export const PROJECT_GUIDE_URI = "motion-mcp://guides/project-and-assets";
 // Compact plan and scene definitions (Stage 10): one signature line per
 // operation instead of the full JSON schema, which core still validates.
 const PLAN_NAMES = {
@@ -415,7 +427,7 @@ export const TOOLS = [
   {
     name: "ae_inspect_comp",
     description:
-      "Inspect a comp (active when compId omitted): settings, revision and layer summaries (id, name, type, parent, selection, timing, key counts, text). Pages large comps (offset, limit; default 200). Read-only. Call before planning.",
+      "Inspect a comp (active when compId omitted): settings, revision and layer summaries (id, name, type, parent, selection, timing, key counts, text). Pages large comps (offset, limit; default 50). Omitted layer fields are at their default: enabled true, blendMode normal, quality best, parentId/trackMatte/effects/maskItems/textAnimators/keyed/keys none, locked/shy/solo/selected/threeD/adjustment/owned/motionBlur/collapseTransformation/expressionEnabled/inverted false. Read-only. Call before planning.",
     inputSchema: {
       type: "object",
       properties: {
@@ -429,7 +441,7 @@ export const TOOLS = [
   {
     name: "ae_explain_comp",
     description:
-      "Explain a comp (active when compId omitted): hierarchy, keyed properties, expressions, effects, masks, track mattes, precomp sources and uneditable items. Pages layers (offset, limit ≤50). Read-only.",
+      "Explain a comp (active when compId omitted): hierarchy, keyed properties, expressions, effects, masks, track mattes, precomp sources and uneditable items. Pages layers (offset, limit ≤50). Omits defaults like ae_inspect_comp, plus source/expressions/unsupported none, truncated/incomplete and flags false. Read-only.",
     inputSchema: {
       type: "object",
       properties: {
@@ -474,7 +486,7 @@ export const TOOLS = [
     description:
       "Detailed layer state (active comp when compId omitted): transforms/keys, text style/keys/ink and text animators, vectors/keys, effects/eases, layer styles, preExpressionValue, sourceRect, world {box, anchor} at measureFrame. Pass layerIds or omit for selection; fields keeps only the named sections (identity, timing and markers always come); fields paths adds shape/mask path points in the setShapeGeometry format. Replies stop near " +
       INSPECT_LAYERS_CHARS +
-      " characters and list the rest in omittedLayerIds. Read-only.",
+      " characters and list the rest in omittedLayerIds. Omits defaults like ae_inspect_comp, plus canVaryOverTime true, rovingKeys/dimensionsSeparated false; sections named in fields always come. Read-only.",
     inputSchema: {
       type: "object",
       properties: {
@@ -764,7 +776,7 @@ function capabilitiesOps(ops: string[]): JsonValue {
   };
 }
 // Default ae_inspect_comp page; larger comps also get a type summary.
-const INSPECT_PAGE = 200;
+const INSPECT_PAGE = 50;
 // Proof renders compare at up to this size (render/compare default lower).
 const PROOF_MAX_SIZE = 2048;
 const aliasByPath = new Map<string, string>(
@@ -781,8 +793,108 @@ function stripPathHashes<T>(value: T): T {
       .map(([key, item]) => [key, stripPathHashes(item)])
   ) as unknown as T;
 }
+// Layer fields a reply leaves out, each only at the exact default listed here.
+// The tool descriptions name these defaults: change both together. Numbers
+// (label, marker counts, times) always stay, and so does every null that means
+// unreadable or not applicable (blendMode, quality, effects on a camera).
+const NO_ITEMS: JsonValue = { complete: true, items: [] };
+const REPLY_DEFAULTS: Record<"layer" | "flags" | "item", Record<string, JsonValue[]>> = {
+  layer: {
+    parentId: [null],
+    trackMatte: [null],
+    source: [null],
+    enabled: [true],
+    locked: [false],
+    shy: [false],
+    solo: [false],
+    selected: [false],
+    threeD: [false],
+    adjustment: [false],
+    owned: [false],
+    motionBlur: [false],
+    collapseTransformation: [false],
+    blendMode: ["normal"],
+    quality: ["best"],
+    // ae_explain_comp lists effects and keyed properties as plain arrays.
+    effects: [NO_ITEMS, []],
+    maskItems: [NO_ITEMS],
+    textAnimators: [NO_ITEMS],
+    keyed: [{}, []],
+    expressions: [[]],
+    unsupported: [[]],
+    truncated: [false],
+    incomplete: [false]
+  },
+  // The flags object of ae_explain_comp; stretch is a number and stays.
+  flags: {
+    guide: [false],
+    shy: [false],
+    solo: [false],
+    timeRemap: [false],
+    collapse: [false],
+    motionBlur: [false]
+  },
+  // Entries at any depth of ITEM_SECTIONS.
+  item: {
+    enabled: [true],
+    inverted: [false],
+    keyed: [false],
+    keys: [[]],
+    expressionEnabled: [false],
+    canVaryOverTime: [true],
+    rovingKeys: [false],
+    dimensionsSeparated: [false]
+  }
+};
+const ITEM_SECTIONS = ["properties", "vectors", "effects", "maskItems", "textAnimators"];
+// Null on every other layer type; on this one a null means unreadable and stays.
+const TYPE_ONLY: Record<string, string> = {
+  lightType: "light",
+  oneNode: "camera",
+  vectors: "shape",
+  textAnimators: "text"
+};
+function atDefault(table: Record<string, JsonValue[]>, key: string, value: JsonValue): boolean {
+  if (!Object.prototype.hasOwnProperty.call(table, key)) return false;
+  const shown = JSON.stringify(value);
+  return table[key]!.some((item) => JSON.stringify(item) === shown);
+}
+function omitItemDefaults(value: JsonValue): JsonValue {
+  if (Array.isArray(value)) return value.map(omitItemDefaults);
+  if (!isRecord(value)) return value;
+  // The host reports an unreadable value as null with every flag off.
+  const unreadable = value.value === null;
+  return Object.fromEntries(
+    Object.entries(value as Record<string, JsonValue>)
+      .filter(([key, item]) => unreadable || !atDefault(REPLY_DEFAULTS.item, key, item))
+      .map(([key, item]) => [key, omitItemDefaults(item)])
+  );
+}
+// Reply text only: ShownState and the revision checks keep the full layer.
+// Sections the client asked for by name stay, since there an absent one reads
+// as not requested.
+function omitDefaults(
+  layer: Record<string, JsonValue>,
+  requested: readonly string[] = []
+): Record<string, JsonValue> {
+  const out: Record<string, JsonValue> = {};
+  for (const [key, value] of Object.entries(layer)) {
+    const typeOnly = value === null && key in TYPE_ONLY && layer.type !== TYPE_ONLY[key];
+    if (!requested.includes(key) && (typeOnly || atDefault(REPLY_DEFAULTS.layer, key, value)))
+      continue;
+    if (ITEM_SECTIONS.includes(key)) out[key] = omitItemDefaults(value);
+    else if (key === "flags" && isRecord(value))
+      out[key] = Object.fromEntries(
+        Object.entries(value as Record<string, JsonValue>).filter(
+          ([flag, item]) => !atDefault(REPLY_DEFAULTS.flags, flag, item)
+        )
+      );
+    else out[key] = value;
+  }
+  return out;
+}
 // Compact layer line for ae_inspect_comp; details stay in ae_inspect_layers.
-function compactLayer(layer: Record<string, JsonValue>): JsonValue {
+function compactLayer(layer: Record<string, JsonValue>): Record<string, JsonValue> {
   const { properties, vectors, text, sourceRect: _rect, ...summary } = layer;
   const keyed: Record<string, number> = {},
     expressions: string[] = [];
@@ -801,8 +913,9 @@ function compactLayer(layer: Record<string, JsonValue>): JsonValue {
     keyed,
     ...(expressions.length > 0 ? { expressions } : {}),
     ...(isRecord(text) && typeof text.text === "string" ? { text: text.text } : {}),
+    // Contents that were too large or unreadable have no count, never 0.
     ...(isRecord(vectors) && Array.isArray(vectors.items)
-      ? { vectorItems: vectors.items.length }
+      ? { vectorItems: vectors.complete === false ? null : vectors.items.length }
       : {})
   };
 }
@@ -1310,7 +1423,7 @@ export function createAeMcpServer(host: PlanHost, options: ServerOptions = {}): 
             ]
           }
         : {}),
-      layers: layers.map((layer) => compactLayer(stripPathHashes(layer)))
+      layers: layers.map((layer) => omitDefaults(compactLayer(stripPathHashes(layer))))
     });
   }
   async function explain(compId: unknown, offset: number, limit: number | undefined) {
@@ -1331,14 +1444,13 @@ export function createAeMcpServer(host: PlanHost, options: ServerOptions = {}): 
       throw new MotionAgentError(
         agentError("STALE_STATE", "The comp changed during inspection; inspect again.")
       );
-    return text(
-      explainComp(
-        data.comp,
-        data.layers,
-        stripPathHashes(page.result.data) as unknown as Parameters<typeof explainComp>[2],
-        summary.result.revision!
-      )
-    );
+    const explained = explainComp(
+      data.comp,
+      data.layers,
+      stripPathHashes(page.result.data) as unknown as Parameters<typeof explainComp>[2],
+      summary.result.revision!
+    ) as { layers: Record<string, JsonValue>[] };
+    return text({ ...explained, layers: explained.layers.map((layer) => omitDefaults(layer)) });
   }
   async function inspectLayers(
     compId: unknown,
@@ -1367,9 +1479,9 @@ export function createAeMcpServer(host: PlanHost, options: ServerOptions = {}): 
     const shown: Record<string, JsonValue>[] = [];
     let size = 0;
     for (const layer of kept) {
-      // The hash stays out of the reply (and its size budget); ShownState has
-      // already seen the raw read above.
-      const stripped = stripPathHashes(layer);
+      // Hashes and defaults stay out of the reply (and its size budget);
+      // ShownState gets the raw read below.
+      const stripped = omitDefaults(stripPathHashes(layer), fields);
       const length = JSON.stringify(stripped).length + 1;
       if (shown.length > 0 && size + length > INSPECT_LAYERS_CHARS) break;
       shown.push(stripped);
@@ -2516,7 +2628,8 @@ export function createAeMcpServer(host: PlanHost, options: ServerOptions = {}): 
       uri: GUIDE_URI,
       name: "using-motion-mcp",
       title: "How to use Motion MCP",
-      description: "Workflow, EditPlan format, units, recipes and failure handling.",
+      description:
+        "Start here: workflow, EditPlan format, units, common edits, failure handling, and which guide to open for the rest.",
       mimeType: "text/markdown",
       text: usageGuide
     },
@@ -2561,18 +2674,72 @@ export function createAeMcpServer(host: PlanHost, options: ServerOptions = {}): 
       name: "effects",
       title: "Effect recipes",
       description:
-        "Built-in effect recipes (glow, drop shadow, gradients, displacement map, Colorama, motion blur, light sweep, Linear Wipe) and when to use each.",
+        "Adding and editing effects, adjustment layers and layer styles, and built-in effect recipes (glow, drop shadow, gradients, displacement map, Colorama, motion blur, light sweep, Linear Wipe) and when to use each.",
       mimeType: "text/markdown",
       text: effectsGuide
     },
     {
       uri: EXPRESSIONS_GUIDE_URI,
       name: "expressions",
-      title: "Expression recipes",
+      title: "Expressions and presets",
       description:
-        "Tested expressions for setExpression: spring between keys with presets, gravity hops, squash and stretch, follow-through.",
+        "Rules for setExpression and applyPreset, and tested recipes: spring between keys with presets, gravity hops, squash and stretch, follow-through.",
       mimeType: "text/markdown",
       text: expressionsGuide
+    },
+    {
+      uri: TEXT_GUIDE_URI,
+      name: "text",
+      title: "Text",
+      description:
+        "Text style, box text, typewriter and word reveal animators, per-character style, font swap that keeps the width.",
+      mimeType: "text/markdown",
+      text: textGuide
+    },
+    {
+      uri: SHAPES_GUIDE_URI,
+      name: "shapes-and-masks",
+      title: "Shapes, masks and mattes",
+      description:
+        "Shape geometry and path morphs, strokes, dashes, Trim Paths, gradients, path modifiers, masks, track mattes, convert to shapes.",
+      mimeType: "text/markdown",
+      text: shapesGuide
+    },
+    {
+      uri: TIMING_GUIDE_URI,
+      name: "keys-and-timing",
+      title: "Keys and timing",
+      description:
+        "Re-easing and shifting keys, motion paths, separate X/Y, markers and beats, time remap, stretch, sequence.",
+      mimeType: "text/markdown",
+      text: timingGuide
+    },
+    {
+      uri: LAYERS_GUIDE_URI,
+      name: "layers-and-comps",
+      title: "Layers and comps",
+      description:
+        "Background, comp settings, switches and blend modes, parenting, anchor, measuring, precompose, align, distribute, colour swaps.",
+      mimeType: "text/markdown",
+      text: layersGuide
+    },
+    {
+      uri: CAMERAS_GUIDE_URI,
+      name: "cameras-and-3d",
+      title: "Cameras, lights and 3D layers",
+      description:
+        "3D layers and card flips, cameras, lights, shadows, depth of field and material options.",
+      mimeType: "text/markdown",
+      text: camerasGuide
+    },
+    {
+      uri: PROJECT_GUIDE_URI,
+      name: "project-and-assets",
+      title: "Project and assets",
+      description:
+        "Project folders and renaming, importing and replacing files, placing comps, copying animation, effects or layers between comps.",
+      mimeType: "text/markdown",
+      text: projectGuide
     }
   ];
   server.setRequestHandler(ListResourcesRequestSchema, () => ({

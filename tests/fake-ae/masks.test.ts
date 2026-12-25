@@ -165,5 +165,5 @@ test("MCP ae_inspect_layers supports fields:['maskItems'] and ae_explain_comp ke
   assert.equal(explained.data.totals.masks, 1);
   const explainedLayer = explained.data.layers.find((l: { id: number }) => l.id === layer.id);
   assert.equal(explainedLayer.masks, 1);
-  assert.ok(!explainedLayer.unsupported.includes("masks (read-only)"));
+  assert.equal(explainedLayer.unsupported, undefined);
 });

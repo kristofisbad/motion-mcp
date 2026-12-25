@@ -1,5 +1,7 @@
 # Effect recipes
 
+Read this when you add, change or animate an effect or a layer style.
+
 Built-in AE effects work both inside `ae_build_scene` (`element.effects[]`) and in
 `ae_apply_plan` (`addEffect`, `setEffectParams`, `setEffectKeys`). Check exact
 parameter names and ranges with `ae_describe_effect` when in doubt.
@@ -31,6 +33,30 @@ parameter names and ranges with `ae_describe_effect` when in doubt.
 - **Gradient Wipe** (`ADBE Gradient Wipe`) — soft reveal driven by a gradient
   layer. Its values are 0–1 (not 0–100), and it ignores the effects on its
   gradient layer: precompose a filtered copy of that layer instead.
+
+## Add and edit effects in a plan
+
+- Add an effect: `{"op": "addEffect", "layer": {"ref": "card"}, "effect":
+"ADBE Glo2", "effectRef": "glow", "params": {"Glow Radius": 40, "Glow Colors":
+"A & B Colors", "Color A": "#FF8800"}}`. Name parameters by matchName or exact
+  name; values use the native units and ranges from `ae_describe_effect`
+  (numbers, `true`/`false` checkboxes, dropdown item names or 1-based indexes,
+  `"#RRGGBB"`, `[x, y]` layer-space points, `{"id"}`/`{"ref"}`/`null` for layer
+  parameters such as Displacement Map Layer). Params are written in the given
+  order. At most 16 effects per layer and 64 effect operations per plan.
+- Edit an effect: address it by `{"ref": "glow"}` (created earlier in the
+  plan) or by `{"index": 2, "matchName": "ADBE Glo2"}` from the layer's
+  inspected `effects`. Inspected indices name the effect as inspected even
+  after earlier removes or moves in the same plan. A duplicate made in this
+  plan has no inspected effects yet, so its copied effects cannot be edited by
+  index here; inspect it and edit them in a second plan. `setEffectParams` writes
+  static values and removes that parameter's keys; `setEffectKeys` replaces
+  all keys of one parameter (`ease`: linear, hold, ease, easeIn, easeOut, or `custom` with one
+  `incoming`/`outgoing` entry; checkboxes and dropdowns use hold); `setEffectEnabled`, `setEffectOrder`
+  (final 1-based index) and `removeEffect` do what they say.
+- Adjustment layer: `{"op": "createAdjustment", "ref": "grade"}` makes a
+  comp-size adjustment layer covering the whole comp; its effects apply to
+  every layer below it.
 
 ## Soft glow (`ADBE Glo2`)
 

@@ -10,7 +10,7 @@ import {
 } from "@motion-mcp/contracts";
 import { validatePlan } from "@motion-mcp/core";
 import { card, planContext } from "../fixtures/plans";
-import usageGuide from "../../guides/using-motion-mcp.md";
+import timingGuide from "../../guides/keys-and-timing.md";
 
 const plan = (...operations: Record<string, unknown>[]) => ({
   schemaVersion: 1,
@@ -176,6 +176,6 @@ test("inspection marker counts are optional but must be consistent", () => {
 
 test("the guide's beat formula multiplies by the frame rate", () => {
   // Prettier once rewrapped "* f" into a Markdown bullet, turning it into "- f".
-  assert.ok(usageGuide.includes("`round((t0+n*60/b)*f)`"));
-  assert.ok(!/\)\s*\n\s*-\s*f\)/.test(usageGuide));
+  assert.ok(timingGuide.includes("`round((t0+n*60/b)*f)`"));
+  assert.ok(!/\)\s*\n\s*-\s*f\)/.test(timingGuide));
 });

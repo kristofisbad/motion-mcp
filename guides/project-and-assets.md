@@ -1,0 +1,87 @@
+# Project and assets
+
+Read this when you organize the Project panel, import or replace files, place comps, or copy between comps.
+
+## Project housekeeping (folders, move, rename)
+
+Discover project item IDs and `projectRevision` with `ae_list_items` (filter by `query`, `type: comp|footage|folder|solid`, `folderId`, `offset`, `limit ≤ 200`). Footage entries also report `footageKind` (`video|audio|still|sequence|vector|missing|placeholder`), `durationFrames`, `frameRate`, `hasVideo`, `hasAudio`, `width` and `height` (audio-only items without a frame duration report `durationSeconds` and `frameRate: null` instead). In a project-targeted plan (`target: {project: true, expectRevision}`), organize items with `createFolder`, `moveItems` (1–200 unique items, `to: Folder`), and `renameItem` (`Item = {id} | {ref}` from earlier `createComp`/`createFolder`/`importFile`; `Folder = Item | {root: true}`; names 1–255 printable; no delete). Moving a folder into itself/descendants or moving/renaming root refuses before mutating; moving an item already in the destination is a no-op.
+
+```json
+{"op": "createFolder", "ref": "comps", "name": "01 Comps"}
+{"op": "moveItems", "items": [{"id": 12}], "to": {"ref": "comps"}}
+{"op": "renameItem", "item": {"id": 12}, "name": "Main Comp"}
+```
+
+`rename` and `renameItem` refuse (`UNSUPPORTED`) when an expression quotes the
+old name, and list the places: After Effects does not rewrite them. Keep the
+name, or pass `expressions: "keep"` and then set the new expression text.
+
+## Import and assets (video, audio, sequences, SVG, layered PSD/AI, source swaps)
+
+In a project-targeted plan, import local files (Windows `C:\...` or macOS `/...`) with `importFile` and place them into a comp in the same plan with `placeItem`:
+
+```json
+{"op": "importFile", "ref": "clip", "file": "C:\\assets\\hero.mp4"}
+{"op": "importFile", "ref": "vo", "file": "C:\\assets\\voice.wav"}
+{"op": "importFile", "ref": "seq", "file": "C:\\assets\\shot_0001.png", "sequence": true, "frameRate": 24}
+{"op": "importFile", "ref": "ui", "file": "C:\\assets\\screens.psd", "as": "compCroppedLayers"}
+{"op": "placeItem", "ref": "lClip", "comp": {"id": 12}, "item": {"ref": "clip"}, "position": [960, 540], "startFrame": 0}
+{"op": "placeItem", "ref": "lVo", "comp": {"id": 12}, "item": {"ref": "vo"}, "startFrame": 10}
+```
+
+- Whitelisted extensions: video (`mp4/mov/m4v/avi/webm/mxf`), audio (`wav/mp3/aac/m4a/aif/aiff`), image (`png/jpg/jpeg/tif/tiff/exr/psd/tga/bmp/gif`), vector (`ai/eps/pdf/svg`). `as: "comp" | "compCroppedLayers"` works on `psd`/`ai` only; `sequence: true` and `frameRate` (1–120) work on image extensions only. Imported items go into the owned `"Motion MCP Assets"` folder unless `folder` is given.
+- `placeItem` also works in a comp-targeted plan with existing item `{id}` (and optional `above`); omit `position` for audio-only items. Placing a comp into a comp the same plan already placed into it refuses `INVALID_VALUE` before mutating.
+- Swap an existing footage/precomp layer's source in a comp plan with `replaceSource {layer, item: {id}}` (refuses text/shape/null/solid/adjustment/camera/light and comp cycles; locked layers refuse, 3D layers are allowed).
+- Relink a file-based footage item in a project plan with `replaceFootage {item, file, sequence?}` (refuses solids, placeholders, comps and folders; the result reports the comps using the item as `usedIn`; the replacement may not change the footage kind — video to audio or still to video refuses `INVALID_VALUE`). Ask `ae_capabilities {ops: ["importFile", "placeItem", "replaceSource", "replaceFootage"]}` for exact signatures.
+
+## Place existing comps (Figma to AE screens)
+
+Screens from Figma to AE arrive as comps: find them with `ae_list_comps`, look
+inside with `ae_inspect_comp`/`ae_inspect_layers` on that comp, place them in
+the main comp with `placeComp`, then animate the placed layer
+(position/scale/opacity keys, effects) like any layer; edit inside the screen
+comp with a plan targeting that comp.
+
+```json
+{ "op": "placeComp", "ref": "screen", "comp": 42, "startFrame": 15, "above": { "id": 10 } }
+```
+
+## Copy animation and effects across comps
+
+Use a project plan (`target: {project: true, expectRevision}` from
+`ae_status`) and address layers as `{compId, id}`:
+
+```json
+{"op": "copyAnimation", "from": {"compId": 12, "id": 431},
+ "to": {"comps": [13, 14], "match": "restaurant-*"}, "timing": true}
+{"op": "copyEffects", "from": {"compId": 12, "id": 431},
+ "to": [{"compId": 13, "id": 502}], "replace": true}
+```
+
+Keys, eases, tangents and roving are copied exactly; expressions only with
+`"expressions": true` when the user enabled them (see the `expressions` guide). Inside one comp
+the same ops work in a comp plan with `{id}` layers. `copyAnimation` of anchor,
+position, scale or the whole transform needs both layers 2D or both 3D.
+
+## Copy whole layers into another comp
+
+`copyLayers` (project plans) copies layers with their keys, effects, masks,
+styles, expressions and timing. Copies land on top of the comp in the listed
+order:
+
+```json
+{
+  "op": "copyLayers",
+  "layers": [
+    { "compId": 12, "id": 431 },
+    { "compId": 12, "id": 428 }
+  ],
+  "comp": { "id": 13 }
+}
+```
+
+`comp` can also be the `{ref}` of a comp created earlier in the plan. Parents,
+track mattes and layer parameters of effects follow only when that layer is in
+the same `layers` list, so list them together. The result's `data.copiedLayers`
+maps each `sourceId` to its new `layerId` and names every dropped link and
+failing expression. Inside one comp use `duplicate`.

@@ -1,4 +1,62 @@
-# Expression recipes: spring, hop, squash, follow-through
+# Expressions and presets
+
+Read this before `setExpression` or `applyPreset`, and for springs, hops, squash and follow-through.
+
+## Rules and presets
+
+Prefer keys, `copyAnimation`, owner actions or an `applyPreset`: they are
+reviewable and animate predictably. `setExpression` exists only when the user
+enabled expressions (the tool description lists it; otherwise the plan is
+refused with the settings command). Use it for rigs that follow a value, such as
+an orbit or pivot, driven by Expression Controls that typed operations create
+(`ADBE Slider Control`, `ADBE Angle Control`, `ADBE Point Control`):
+
+```json
+{"op": "addEffect", "layer": {"ref": "dot"}, "effect": "ADBE Slider Control",
+ "effectRef": "r", "name": "Radius", "params": {"Slider": 120}}
+{"op": "setExpression", "layer": {"ref": "dot"}, "property": "position",
+ "expression": "c = thisComp.layer(\"Pivot\").transform.position;\nr = effect(\"Radius\")(\"Slider\");\nc + [Math.cos(time * 2) * r, Math.sin(time * 2) * r]"}
+{"op": "setExpression", "layer": {"ref": "dot"}, "effect": {"ref": "r"},
+ "property": "Slider", "expression": null}
+```
+
+With `vector` (the path from `ae_inspect_layers`) it drives one value of a shape
+layer: `path`, `size`, `position`, `roundness`, star values, fill and stroke
+`color`, `opacity` and `width`, trim `start`, `end` and `offset`, and the numeric
+modifier values. On a shape group it drives the group transform (`anchorPoint`,
+`position`, `scale`, `skew`, `skewAxis`, `rotation`, `opacity`), and on a solid
+stroke its dash slots (`dash1`, `gap1` … `dash3`, `gap3`, `dashOffset`) — a slot
+takes an expression only while it exists, so add the dashes with `setStroke`
+first (with `"offset": 0` for `dashOffset`); each slot keeps its own expression. Marching dashes:
+
+```json
+{"op": "setStroke", "layer": {"id": 431}, "vector": [1, 2],
+ "stroke": {"dashes": {"pattern": [{"dash": 12, "gap": 8}], "offset": 0}}}
+{"op": "setExpression", "layer": {"id": 431}, "vector": [1, 2], "property": "dashOffset",
+ "expression": "time * -60"}
+```
+
+A wrong name is refused with the names that part has. A path expression must
+return a path:
+
+```json
+{"op": "setExpression", "layer": {"id": 431}, "vector": [1, 3], "property": "end",
+ "expression": "thisComp.layer(\"Progress\").effect(\"Amount\")(\"Slider\")"}
+{"op": "setExpression", "layer": {"id": 431}, "vector": [1, 1], "property": "path",
+ "expression": "createPath([[0, 0], [time * 100, 0]], [], [], false)"}
+```
+
+Plain JavaScript only: no `system`, `eval`, `File`, `app`, `$`, template or regex
+literals; at most 4000 characters. If AE reports an error the expression is
+removed again and the plan fails with AE's message. `applyPreset {layer, file}`
+loads an `.ffx` (absolute Windows or macOS path) from AE's own Presets folder or the
+user's User Presets; presets with effects outside `ae_list_effects` are refused.
+For a Colorama palette use `addEffect` with `outputCycle` (`effects` guide), never
+the generated file.
+Apply presets last on a layer and inspect it again before editing the effects
+they added (`data.presets[].added` lists their indices).
+
+## Recipes: when to use them
 
 Only when `setExpression` is offered (the user enabled expressions). For a plain
 entrance or move, keys with an ease or the scene curve `overshoot` are simpler

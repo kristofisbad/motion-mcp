@@ -127,9 +127,10 @@ test("lists exactly the Stage 3-4 tools with the contracts' EditPlan schema and 
   // aliases, #RRGGBB light color) raised the old ~16,970 (+~1% headroom);
   // about 17,437 with copyLayers, setExpression vector and the paths section;
   // about 17,789 with the ae_render_frame sheet input, about 17,946 with proofFrame;
-  // about 19,410 with ae_motion_graph and ae_analyze_motion.
+  // about 19,410 with ae_motion_graph and ae_analyze_motion;
+  // about 19,940 with the defaults the inspection replies leave out.
   assert.ok(
-    JSON.stringify(tools).length < 19500,
+    JSON.stringify(tools).length < 20000,
     `tool definitions stay compact (${JSON.stringify(tools).length} chars)`
   );
   assert.ok(!apply.description!.includes("MaskSpec ="));
@@ -148,7 +149,7 @@ test("tool definitions stay compact when expressions are enabled", async () => {
     assert.ok(apply.description!.includes("setExpression"));
     // Stage 17 D23 + D28: detail op names are listed, signatures on demand.
     assert.ok(
-      JSON.stringify(tools).length < 19600,
+      JSON.stringify(tools).length < 20050,
       `tool definitions with expressions ON stay compact (${JSON.stringify(tools).length} chars)`
     );
   } finally {
@@ -168,7 +169,7 @@ test("status, inspection and fonts are read-only and carry the fences a plan nee
   assert.equal(inspection.data.revision, ae.revision(12));
   assert.equal(inspection.data.layers[0].name, "Headline");
   assert.equal(inspection.data.layers[0].id, user.id);
-  assert.deepEqual(inspection.data.layers[0].keyed, {});
+  assert.equal(inspection.data.layers[0].keyed, undefined);
   assert.equal(inspection.data.layers[0].properties, undefined);
   const detail = await call("ae_inspect_layers", { layerIds: [user.id] });
   assert.equal(detail.data.revision, ae.revision(12));
@@ -543,6 +544,14 @@ test("undo_last only explains the manual Ctrl+Z and never calls AE", async () =>
   assert.match(after.data.instructions, /Ctrl\+Z once .*Motion MCP: MCP test plan/);
   assert.equal(ae.requests.length, requests);
 });
+const TOPIC_GUIDES = [
+  "text",
+  "shapes-and-masks",
+  "keys-and-timing",
+  "layers-and-comps",
+  "cameras-and-3d",
+  "project-and-assets"
+];
 test("the usage and self-check guides are served as resources and prompts", async () => {
   const { client } = await connect(new FakeAe());
   const resources = (await client.listResources()).resources;
@@ -555,7 +564,8 @@ test("the usage and self-check guides are served as resources and prompts", asyn
       RECREATION_GUIDE_URI,
       OWNER_TOOLS_GUIDE_URI,
       EFFECTS_GUIDE_URI,
-      EXPRESSIONS_GUIDE_URI
+      EXPRESSIONS_GUIDE_URI,
+      ...TOPIC_GUIDES.map((name) => "motion-mcp://guides/" + name)
     ]
   );
   const read = await client.readResource({ uri: GUIDE_URI });
@@ -572,9 +582,19 @@ test("the usage and self-check guides are served as resources and prompts", asyn
       "recreation-workflow",
       "owner-tools",
       "effects",
-      "expressions"
+      "expressions",
+      ...TOPIC_GUIDES
     ]
   );
+  // The main guide's index names every other guide, and only real ones.
+  const names = prompts.map((prompt) => prompt.name);
+  const index = [...guide.matchAll(/^\|.*\| `([a-z0-9-]+)` +\|$/gm)].map((match) => match[1]!);
+  assert.deepEqual([...index].sort(), names.filter((name) => name !== "using-motion-mcp").sort());
+  for (const name of TOPIC_GUIDES) {
+    assert.ok(SERVER_INSTRUCTIONS.includes(name), name);
+    const topic = await client.readResource({ uri: "motion-mcp://guides/" + name });
+    assert.match((topic.contents[0] as { text: string }).text, /^# .+\n\nRead this when/);
+  }
   const prompt = await client.getPrompt({ name: "using-motion-mcp" });
   assert.equal((prompt.messages[0]!.content as { text: string }).text, guide);
   const selfCheck = (
@@ -799,10 +819,13 @@ test("instructions, setTimeStretch notes/guide and self-check guide match shippe
   const notes = (stretch.data.ops[0] as { notes: string }).notes;
   assert.doesNotMatch(notes, /key times do not move/i);
   assert.match(notes, /carries existing keys/);
-  const using = ((await client.readResource({ uri: GUIDE_URI })).contents[0] as { text: string })
-    .text;
-  assert.doesNotMatch(using, /keep their comp times/i);
-  assert.match(using, /carries existing keys/);
+  const timing = (
+    (await client.readResource({ uri: "motion-mcp://guides/keys-and-timing" })).contents[0] as {
+      text: string;
+    }
+  ).text;
+  assert.doesNotMatch(timing, /keep their comp times/i);
+  assert.match(timing, /carr(y|ies)\s+existing\s+keys/);
   const selfCheck = (
     (await client.readResource({ uri: SELF_CHECK_URI })).contents[0] as { text: string }
   ).text;
