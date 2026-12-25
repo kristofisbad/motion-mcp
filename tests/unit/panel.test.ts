@@ -253,13 +253,13 @@ test("panel forwards the actual fixed host call and reports last task", async ()
     assert.equal(f.task.textContent, "Last task: status.");
     const html = readFileSync("apps/ae-panel/src/ui/index.html", "utf8");
     assert.match(html, /aria-live="polite"/);
-    // The only controls: comp pill, New chat, Cancel plan and
+    // The only controls: comp pill, "⋯", New chat, Cancel plan and
     // the composer (textarea, +, settings, Stop, Send, and the Ask bar's
     // Skip and Apply); no free-form inputs.
     assert.doesNotMatch(html, /<input|<select|<iframe/i);
     assert.doesNotMatch(html, /style=/i);
     assert.equal(html.match(/<textarea/g)?.length, 1);
-    assert.equal(html.match(/<button/g)?.length, 9);
+    assert.equal(html.match(/<button/g)?.length, 10);
     assert.match(html, /img-src data:/);
     // The in-panel API-key agent fetches the provider from the page: HTTPS
     // anywhere, plain http only to a local model server (normalizeBaseUrl).

@@ -29,6 +29,16 @@
       <p id="task" class="visually-hidden" aria-live="polite">No tasks yet.</p>
       <button id="cancel" class="pill danger" type="button" hidden>Cancel plan</button>
       <button
+        id="more-button"
+        class="pill icon-only"
+        type="button"
+        aria-label="Settings"
+        title="Settings"
+        aria-haspopup="true"
+        aria-expanded="false"
+      ></button>
+      <div id="more-menu" class="popover" role="menu" hidden></div>
+      <button
         id="new-chat"
         class="pill icon-only"
         type="button"
@@ -68,7 +78,7 @@
           id="settings-button"
           class="pill"
           type="button"
-          title="Model, thinking level and backend"
+          title="Model and thinking"
           aria-haspopup="true"
           aria-expanded="false"
         >

@@ -107,13 +107,6 @@ const RUNNING_LABELS: Record<string, [string, string]> = {
   ae_read_skill: ["Reading a skill", "Reading a skill"],
   ask_comp_settings: ["Preparing comp choices", "Preparing comp choices"]
 };
-const TOOLS: [IconName, string, string][] = [
-  ["animate", "Animate in", "Animate in "],
-  ["effect", "Add an effect", "Add an effect to "],
-  ["scene", "Build a scene", "Build a scene: "],
-  ["image", "Recreate an image", "Recreate the attached reference image in "],
-  ["render", "Render a frame", "Render frame "]
-];
 // [id, name] of every accepted Claude model; the menu offers CLAUDE_MODELS.
 const MODELS: [string, string][] = [...CLAUDE_MODELS, ...EARLIER_CLAUDE_MODELS];
 // From this conversation size on, every message costs noticeably more.
@@ -126,8 +119,10 @@ const EFFORTS: [ThinkingLevel, string][] = ALL_THINKING_LEVELS.map((id) => [
 ]);
 const FIXED_KEY_MASK = "••••••••••••••••••••";
 const MAX_INSTRUCTIONS_CHARS = 4000;
+// More models than this get a search field.
+const SEARCH_FROM = 8;
 const BACKENDS: [string, string][] = [
-  ["subscription", "Subscription"],
+  ["subscription", "Claude plan"],
   ["api", "API key"]
 ];
 const INSPECT_TOOLS = new Set([
@@ -305,6 +300,8 @@ export function startChat(
     "comp-button",
     "comp-label",
     "comp-menu",
+    "more-button",
+    "more-menu",
     "new-chat",
     "start",
     "headline",
@@ -335,6 +332,7 @@ export function startChat(
   const { host } = options;
 
   withIcon(el["comp-button"], "comp").insertAdjacentHTML("beforeend", icon("caret"));
+  withIcon(el["more-button"], "menu");
   withIcon(el["new-chat"], "newChat");
   withIcon(el["plus-button"], "plus");
   withIcon(el["settings-button"], "model");
@@ -391,7 +389,6 @@ export function startChat(
     openPage = null;
     if (!open) return;
     open.panel.hidden = true;
-    open.panel.classList.remove("compact");
     open.button.setAttribute("aria-expanded", "false");
     open.button.classList.remove("strong");
     open = null;
@@ -413,6 +410,40 @@ export function startChat(
     button.insertAdjacentHTML("beforeend", icon("caret"));
     button.classList.add("drill");
     button.disabled = disabled;
+    return button;
+  }
+  // A label with a quiet second line under it.
+  function words(label: string, about: string, warn = false): Item {
+    const node = make("span", "words");
+    node.appendChild(make("span", "label", label));
+    node.appendChild(make("span", warn ? "about warn" : "about", about));
+    return node;
+  }
+  // One choice of a list; the chosen one carries a tick.
+  function radio(node: Item, on: boolean, disabled = false): HTMLButtonElement {
+    const button = node as HTMLButtonElement;
+    button.setAttribute("role", "menuitemradio");
+    button.setAttribute("aria-checked", String(on));
+    if (on) {
+      button.classList.add("on");
+      button.insertAdjacentHTML("beforeend", icon("check"));
+    }
+    button.disabled = disabled;
+    return button;
+  }
+  // An on/off choice, switched in place while the menu stays open.
+  function switchRow(label: string, on: boolean, run: () => void, blocked = ""): Item {
+    const button = make("button", "item switch-row") as HTMLButtonElement;
+    button.type = "button";
+    button.setAttribute("role", "menuitemcheckbox");
+    button.setAttribute("aria-checked", String(on));
+    button.appendChild(blocked ? words(label, blocked) : make("span", "label", label));
+    button.appendChild(make("span", "switch"));
+    button.disabled = blocked !== "";
+    button.addEventListener("click", (event) => {
+      event.stopPropagation();
+      if (!button.disabled) run();
+    });
     return button;
   }
   function backRow(title: string, onBack: () => void, rightText = ""): Item {
@@ -450,14 +481,50 @@ export function startChat(
     button.setAttribute("aria-expanded", "true");
     if (strong) button.classList.add("strong");
     open = { button, panel };
+    placeMenu(panel);
   }
   function openSubmenu(panel: Item, fill: (panel: Item) => void): void {
     menuToken++;
     openPage = null;
     panel.replaceChildren();
-    panel.classList.add("compact");
     fill(panel);
+    panel.scrollTop = 0;
+    placeMenu(panel);
   }
+  // The same page again after a change: the scroll position and the keyboard
+  // focus stay where they were.
+  function refill(panel: Item, fill: (panel: Item) => void): void {
+    const controls = (): HTMLInputElement[] =>
+      Array.from(panel.querySelectorAll<HTMLInputElement>("button, input, textarea"));
+    const focused = controls().findIndex((node) => node === document.activeElement);
+    const listTop = panel.querySelector(".models")?.scrollTop ?? 0;
+    const top = panel.scrollTop;
+    openSubmenu(panel, fill);
+    const list = panel.querySelector(".models");
+    if (list) list.scrollTop = listTop;
+    panel.scrollTop = top;
+    if (focused < 0) return;
+    const now = controls();
+    const usable = (node?: HTMLInputElement): boolean =>
+      node !== undefined && !node.disabled && !node.hidden;
+    (now.slice(focused).find(usable) ?? now.find(usable))?.focus();
+  }
+  // Composer menus end below the top edge of the panel and scroll. In a low
+  // panel they may cover the text field, never the buttons under it.
+  function placeMenu(panel: Item): void {
+    if (panel === el.popup) {
+      const card = el.composer.getBoundingClientRect();
+      const buttons = el["plus-button"].getBoundingClientRect();
+      const over = card.top < 140 && !slashOpen;
+      panel.style.bottom = over ? card.bottom - buttons.top + 6 + "px" : "";
+      panel.style.maxHeight =
+        Math.max(40, Math.min(320, (over ? buttons.top : card.top) - 12)) + "px";
+    }
+    panel.querySelector(".models .on")?.scrollIntoView({ block: "nearest" });
+  }
+  window.addEventListener?.("resize", () => {
+    if (open) placeMenu(open.panel);
+  });
   function choose(panel: Item, node: Item, action: () => void): void {
     node.addEventListener("click", (event) => {
       event.stopPropagation();
@@ -510,71 +577,51 @@ export function startChat(
     closeMenu();
     newConversation();
   });
+  function modelRow(list: Item, id: string, label: string, locked: boolean, hint = ""): Item {
+    const node = radio(item(null, label, hint), agent?.model === id, locked);
+    node.addEventListener("click", (event) => {
+      event.stopPropagation();
+      setModel(id);
+      refill(el.popup, openModelMenu);
+    });
+    list.appendChild(node);
+    return node;
+  }
   // The four Claude models, for the subscription and for an Anthropic key.
-  function appendClaudeModels(panel: Item, locked: boolean): void {
+  function appendClaudeModels(list: Item, locked: boolean): void {
+    // An API key pays per use anyway: only the subscription needs credits.
+    const plan = (agent?.backend ?? "subscription") !== "api";
     for (const [id, label] of CLAUDE_MODELS) {
-      const selected = agent?.model === id;
-      const node = item("model", label);
-      node.setAttribute("role", "menuitemradio");
-      node.setAttribute("aria-checked", String(selected));
-      if (selected) node.classList.add("on");
-      if (id === CREDITS_CLAUDE_MODEL) node.classList.add("dim");
-      (node as HTMLButtonElement).disabled = locked;
-      choose(panel, node, () => setModel(id));
+      const credits = plan && id === CREDITS_CLAUDE_MODEL;
+      const node = modelRow(list, id, label, locked, credits ? "Uses credits" : "");
+      if (credits) node.classList.add("dim");
     }
+  }
+  function appendInfo(list: Item, text: string): void {
+    const info = item(null, text) as HTMLButtonElement;
+    info.disabled = true;
+    list.appendChild(info);
   }
   // One item per model the provider listed, the key-file model first; the
   // chosen one is on. Loading, error and empty states are one disabled item.
-  function appendApiModels(panel: Item, locked: boolean): void {
+  function appendApiModels(list: Item, locked: boolean): void {
     if (modelList === null) {
-      if (!modelsLoading) {
-        if (!readKeyStatusSafe().hasKey) {
-          const info = item(null, "No key configured") as HTMLButtonElement;
-          info.disabled = true;
-          panel.appendChild(info);
-          return;
-        }
-        ensureModels();
-        if (!modelsLoading) {
-          const info = item(null, "No model configured") as HTMLButtonElement;
-          info.disabled = true;
-          panel.appendChild(info);
-          return;
-        }
-      }
-      const loading = item(null, "Loading models…") as HTMLButtonElement;
-      loading.disabled = true;
-      panel.appendChild(loading);
+      ensureModels();
+      appendInfo(list, modelsLoading ? "Loading models…" : "No model configured");
       return;
     }
     if (modelList.provider === "anthropic") {
-      appendClaudeModels(panel, locked);
+      appendClaudeModels(list, locked);
       return;
     }
-    const list = modelList;
+    const { defaultModel, models, error } = modelList;
     const ordered =
-      list.defaultModel !== null && list.models.includes(list.defaultModel)
-        ? [list.defaultModel, ...list.models.filter((id) => id !== list.defaultModel)]
-        : list.models;
-    for (const id of ordered) {
-      const selected = agent?.model === id;
-      const node = item("model", id);
-      node.setAttribute("role", "menuitemradio");
-      node.setAttribute("aria-checked", String(selected));
-      if (selected) node.classList.add("on");
-      (node as HTMLButtonElement).disabled = locked;
-      choose(panel, node, () => setModel(id));
-    }
-    const note = list.error
-      ? "Could not list models: " + maskKeyError(list.error, "")
-      : ordered.length === 0
-        ? "No model configured"
-        : null;
-    if (note !== null) {
-      const info = item(null, note) as HTMLButtonElement;
-      info.disabled = true;
-      panel.appendChild(info);
-    }
+      defaultModel !== null && models.includes(defaultModel)
+        ? [defaultModel, ...models.filter((id) => id !== defaultModel)]
+        : models;
+    for (const id of ordered) modelRow(list, id, id, locked);
+    if (error) appendInfo(list, "Could not list models: " + maskKeyError(error, ""));
+    else if (ordered.length === 0) appendInfo(list, "No model configured");
   }
   function readKeyStatusSafe(): RunnerModule.KeyStatus {
     if (runner?.readKeyStatus) return runner.readKeyStatus();
@@ -600,6 +647,7 @@ export function startChat(
   }
   function saveAskSafe(on: boolean): void {
     runner?.saveAskBeforeApplying?.(on);
+    showAsk();
   }
   // A settings write throws when settings.json is damaged. Re-render the page
   // either way, so the switch shows its real (unchanged) state, and name the
@@ -611,7 +659,7 @@ export function startChat(
     } catch (error) {
       failure = error instanceof Error ? error.message : String(error);
     }
-    openSubmenu(panel, fill);
+    refill(panel, fill);
     if (failure !== null) panel.appendChild(make("p", "menu-note warn", failure));
   }
   // WSL Claude Code runs its MCP server outside the panel and cannot ask.
@@ -687,10 +735,8 @@ export function startChat(
     onPick: (id: RunnerModule.ProviderId) => void
   ): void {
     panel.replaceChildren();
-    panel.classList.add("compact");
     for (const [id, preset] of providerListEntries()) {
-      const node = item(null, preset.label);
-      if (id === current) node.classList.add("on");
+      const node = radio(item(null, preset.label), id === current);
       node.addEventListener("click", (event) => {
         event.stopPropagation();
         onPick(id);
@@ -920,145 +966,232 @@ export function startChat(
     };
     render();
   }
-  function openSettingsRoot(panel: Item): void {
-    panel.replaceChildren();
-    panel.classList.add("compact");
-    const backend = agent?.backend ?? "subscription";
-    const keyStatus = readKeyStatusSafe();
-    const backendVal =
-      backend === "api"
-        ? keyStatus.hasKey && keyStatus.label
-          ? "API key · " + keyStatus.label
-          : "API key"
-        : "Subscription";
-    const levels = currentThinkingLevels();
-    const activeEffort = EFFORTS.find(([id]) => id === agent?.effort);
-    const thinkingVal =
-      levels.length === 0
-        ? "Not supported by this model"
-        : activeEffort && levels.includes(activeEffort[0])
-          ? activeEffort[1]
-          : "Default";
-    const instrVal = readInstructionsSafe() ? "On" : "Off";
-
-    const backendRow = drillRow("Backend", backendVal);
-    backendRow.addEventListener("click", (event) => {
-      event.stopPropagation();
-      openSubmenu(panel, openBackendPage);
-    });
-    const modelRow = drillRow("Model", modelDisplayName());
-    modelRow.addEventListener("click", (event) => {
-      event.stopPropagation();
-      openSubmenu(panel, openModelPage);
-    });
-    const thinkingRow = drillRow("Thinking", thinkingVal, levels.length === 0);
-    thinkingRow.addEventListener("click", (event) => {
-      event.stopPropagation();
-      if (levels.length > 0) openSubmenu(panel, openThinkingPage);
-    });
-    const instrRow = drillRow("Instructions", instrVal);
-    instrRow.addEventListener("click", (event) => {
-      event.stopPropagation();
-      openSubmenu(panel, openInstructionsPage);
-    });
-    const skillsRow = drillRow("Skills", skillsHint());
-    skillsRow.addEventListener("click", (event) => {
-      event.stopPropagation();
-      openSubmenu(panel, openSkillsPage);
-    });
-    const exprRow = drillRow("Expressions", readExpressionsSafe() ? "On" : "Off");
-    exprRow.addEventListener("click", (event) => {
-      event.stopPropagation();
-      openSubmenu(panel, openExpressionsPage);
-    });
-    // "Ask before applying" (option 2B): a switch row, toggled in place like
-    // the Skills page switches; the menu stays open.
-    const wsl = wslSubscription();
-    const askRow = make("button", "item ask") as HTMLButtonElement;
-    askRow.type = "button";
-    askRow.setAttribute("role", "menuitemcheckbox");
-    askRow.setAttribute("aria-checked", String(!wsl && readAskSafe()));
-    askRow.appendChild(make("span", "label", "Ask before applying"));
-    if (wsl) {
-      askRow.disabled = true;
-      askRow.appendChild(make("span", "hint", "Not with WSL"));
-    }
-    askRow.appendChild(make("span", "switch"));
-    askRow.addEventListener("click", (event) => {
-      event.stopPropagation();
-      if (wsl) return;
-      saveSwitch(panel, openSettingsRoot, () => saveAskSafe(!readAskSafe()));
-    });
-    panel.appendChild(backendRow);
-    panel.appendChild(modelRow);
-    panel.appendChild(thinkingRow);
-    panel.appendChild(instrRow);
-    panel.appendChild(skillsRow);
-    panel.appendChild(exprRow);
-    panel.appendChild(askRow);
-  }
-  function openBackendPage(panel: Item): void {
-    panel.replaceChildren();
-    panel.classList.add("compact");
-    const pageToken = menuToken;
+  // ---- The model pill's menu: the models, then how long they think.
+  let modelQuery = "";
+  function openModelMenu(panel: Item): void {
+    openPage = "model";
     const locked = !agent || agent.busy;
-    const backend = agent?.backend ?? "subscription";
-    const subscriptionAvailable =
-      agentConfig !== null && runner !== null && runner.hasSubscriptionBackend(agentConfig);
-
-    const subHint =
-      backend === "subscription" && subscriptionAvailable
-        ? agentConfig?.nativeClaude
-          ? "Native"
-          : "WSL"
-        : "";
-    const back = backRow("Backend", () => openSubmenu(panel, openSettingsRoot), subHint);
-    const segs = segments(
-      BACKENDS.map(([id, label]) => ({
-        label,
-        on: backend === id,
-        disabled: locked || (id === "subscription" && !subscriptionAvailable),
-        action: () => {
-          setBackend(id);
-          if (id === "api" && !showingKeyCard)
-            openMenu(el["settings-button"], el.popup, openBackendPage, false, true);
-        }
-      })),
-      "Backend",
-      "seg"
-    );
-    panel.appendChild(back);
-    panel.appendChild(segs);
-    if (backend === "api") {
-      const keyStatus = readKeyStatusSafe();
-      const formWrap = make("div");
-      panel.appendChild(formWrap);
-      buildKeyForm(formWrap, {
-        initialProvider: keyStatus.provider ?? "mistral",
-        initialUrl: keyStatus.provider === "custom" ? (keyStatus.baseUrl ?? "") : "",
-        hasSavedKey: keyStatus.hasKey,
-        canRemove: keyStatus.hasKey,
-        onOpenProviders: (current, onPick) =>
-          openProvidersPage(panel, current, (chosen) => {
-            panel.replaceChildren(back, segs, formWrap);
-            onPick(chosen);
-          }),
-        onSaved: () => {
-          if (open?.panel === panel && menuToken === pageToken) openSubmenu(panel, openModelPage);
-        },
-        onRemoved: () => {
-          if (open?.panel === panel && menuToken === pageToken) closeMenu();
-        }
+    const api = (agent?.backend ?? "subscription") === "api";
+    if (api && !readKeyStatusSafe().hasKey) {
+      const add = drillRow("Add an API key", "");
+      add.addEventListener("click", (event) => {
+        event.stopPropagation();
+        openMore(openKeyPage);
       });
+      panel.appendChild(add);
+      return;
     }
+    const list = make("div", "models");
+    if (api) appendApiModels(list, locked);
+    else appendClaudeModels(list, locked);
+    if (list.children.length > SEARCH_FROM) panel.appendChild(modelSearch(list));
+    panel.appendChild(list);
+    // Without a model (the list is loading or failed) nothing is known yet.
+    if (api && (agent?.model ?? reported) === null) return;
+    panel.appendChild(rule());
+    appendThinking(panel, locked);
+  }
+  function modelSearch(list: Item): Item {
+    const rows = Array.from(list.children) as HTMLButtonElement[];
+    const none = make("p", "menu-note", "No model found.");
+    list.appendChild(none);
+    const field = make("input", "field find") as HTMLInputElement;
+    field.type = "text";
+    field.placeholder = "Find a model";
+    field.setAttribute("aria-label", "Find a model");
+    field.value = modelQuery;
+    const filter = (): void => {
+      modelQuery = field.value;
+      const query = modelQuery.trim().toLowerCase();
+      for (const row of rows) row.hidden = !(row.textContent ?? "").toLowerCase().includes(query);
+      none.hidden = rows.some((row) => !row.hidden);
+    };
+    field.addEventListener("input", filter);
+    // Enter would send the composer's text: it picks the first match instead.
+    field.addEventListener("keydown", (event) => {
+      if (event.key !== "Enter") return;
+      event.preventDefault();
+      if (modelQuery.trim()) rows.find((row) => !row.hidden && !row.disabled)?.click();
+    });
+    filter();
+    return field;
+  }
+  function appendThinking(panel: Item, locked: boolean): void {
+    const levels = currentThinkingLevels();
+    const chosen = levels.find((lv) => lv === agent?.effort);
+    const block = make("div", "think");
+    const head = make("div", "think-head");
+    head.appendChild(make("span", "label", "Thinking"));
+    const value = chosen ? THINKING_LABELS[chosen] : "Default";
+    head.appendChild(
+      make("span", "hint", levels.length === 0 ? "Not supported by this model" : value)
+    );
+    block.appendChild(head);
+    panel.appendChild(block);
+    if (levels.length === 0) return;
+    const pick = (node: Item, level: ThinkingLevel | null): void => {
+      (node as HTMLButtonElement).type = "button";
+      (node as HTMLButtonElement).disabled = locked;
+      node.addEventListener("click", (event) => {
+        event.stopPropagation();
+        setEffort(level);
+        refill(el.popup, openModelMenu);
+      });
+    };
+    const reset = make("button", "link", "Reset");
+    reset.title = "Back to the model's default";
+    reset.hidden = chosen === undefined;
+    pick(reset, null);
+    head.appendChild(reset);
+    // On/Off models get two named buttons; levels fill a bar up to the chosen one.
+    const named = levels.includes("on");
+    const group = make("div", named ? "seg" : "bars");
+    group.setAttribute("role", "group");
+    group.setAttribute("aria-label", "Thinking level");
+    const at = chosen ? levels.indexOf(chosen) : -1;
+    levels.forEach((level, index) => {
+      const label = THINKING_LABELS[level];
+      const on = named ? index === at : index <= at;
+      const node = make("button", on ? "on" : "", named ? label : "");
+      node.title = label;
+      node.setAttribute("aria-label", label);
+      node.setAttribute("role", "menuitemradio");
+      node.setAttribute("aria-checked", String(index === at));
+      pick(node, level);
+      group.appendChild(node);
+    });
+    block.appendChild(group);
+  }
+
+  // ---- The "⋯" menu: what is set once.
+  function openMore(fill: (panel: Item) => void): void {
+    openMenu(el["more-button"], el["more-menu"], fill, false, true);
+  }
+  // A quiet dot on "⋯" while the panel asks before it applies.
+  function showAsk(): void {
+    const on = !wslSubscription() && readAskSafe();
+    if (on) el["more-button"].classList.add("asks");
+    else el["more-button"].classList.remove("asks");
+    const label = on ? "Settings (asks before applying)" : "Settings";
+    el["more-button"].title = label;
+    el["more-button"].setAttribute("aria-label", label);
+  }
+  // The legacy ExtendScript engine refuses expressions whatever the switch says
+  // (D15/D40); a change of the switch reaches the agent with the next message.
+  let legacyExpressions = false;
+  let expressionsChanged = false;
+  function openMoreMenu(panel: Item): void {
+    openPage = "more";
+    panel.appendChild(
+      switchRow(
+        "Ask before applying",
+        !wslSubscription() && readAskSafe(),
+        () => saveSwitch(panel, openMoreMenu, () => saveAskSafe(!readAskSafe())),
+        wslSubscription() ? "Needs Claude Code on Windows" : ""
+      )
+    );
+    const expressions = readExpressionsSafe();
+    const expressionsRow = switchRow("Allow expressions", expressions, () =>
+      saveSwitch(panel, openMoreMenu, () => {
+        runner?.saveExpressions?.(!expressions);
+        expressionsChanged = true;
+      })
+    ) as HTMLButtonElement;
+    expressionsRow.disabled = !runner?.saveExpressions;
+    panel.appendChild(expressionsRow);
+    if (expressionsChanged)
+      panel.appendChild(make("p", "menu-note", "Applies from your next message."));
+    if (legacyExpressions)
+      panel.appendChild(
+        make(
+          "p",
+          "menu-note warn",
+          "This project uses the legacy expression engine, so expressions are refused here."
+        )
+      );
+    panel.appendChild(rule());
+    const drill = (label: string, value: string, page: (panel: Item) => void): void => {
+      const row = drillRow(label, value);
+      row.addEventListener("click", (event) => {
+        event.stopPropagation();
+        openSubmenu(panel, page);
+      });
+      panel.appendChild(row);
+    };
+    drill("Instructions", readInstructionsSafe() ? "On" : "Off", openInstructionsPage);
+    drill("Skills", skillsHint(), openSkillsPage);
+    panel.appendChild(rule());
+    drill("Account", accountName(), openAccountPage);
+  }
+  function openSettings(): void {
+    expressionsChanged = false;
+    openMore(openMoreMenu);
+    void host.panelContext(null).then((context) => {
+      if (!context) return;
+      const legacy = context.expressionEngine === "extendscript";
+      if (legacy === legacyExpressions) return;
+      legacyExpressions = legacy;
+      if (openPage === "more") refill(el["more-menu"], openMoreMenu);
+    });
+  }
+  function accountName(): string {
+    if ((agent?.backend ?? "subscription") !== "api") return "Claude plan";
+    const status = readKeyStatusSafe();
+    return status.hasKey && status.label ? status.label + " key" : "API key";
+  }
+  function openAccountPage(panel: Item): void {
+    const locked = !agent || agent.busy;
+    const api = (agent?.backend ?? "subscription") === "api";
+    const available =
+      agentConfig !== null && runner !== null && runner.hasSubscriptionBackend(agentConfig);
+    panel.appendChild(backRow("Account", () => openSubmenu(panel, openMoreMenu)));
+    const row = (label: string, about: string, on: boolean, disabled: boolean): Item => {
+      const node = make("button", "item") as HTMLButtonElement;
+      node.type = "button";
+      node.appendChild(words(label, about));
+      panel.appendChild(radio(node, on, disabled));
+      return node;
+    };
+    const claude = agentConfig?.nativeClaude ? "on this computer" : "in WSL";
+    row(
+      "Claude plan",
+      available ? "Through Claude Code " + claude : "Claude Code was not found",
+      !api,
+      locked || !available
+    ).addEventListener("click", (event) => {
+      event.stopPropagation();
+      if (locked || !available) return;
+      setBackend("subscription");
+      refill(panel, openAccountPage);
+    });
+    const status = readKeyStatusSafe();
+    // The key page stays reachable while a reply runs; its controls are locked.
+    row(
+      "API key",
+      (status.hasKey && status.label) || "Any provider, paid per use",
+      api,
+      locked && !api
+    ).addEventListener("click", (event) => {
+      event.stopPropagation();
+      if (locked && !api) return;
+      setBackend("api");
+      // Without a key the start screen shows the form: one form is enough.
+      if (showingKeyCard) closeMenu();
+      else openSubmenu(panel, openKeyPage);
+    });
+    panel.appendChild(make("p", "menu-note", "Switching starts a new chat."));
   }
   function openKeyPage(panel: Item): void {
-    panel.replaceChildren();
-    panel.classList.add("compact");
     const pageToken = menuToken;
-    const back = backRow("API key", () => openSubmenu(panel, openSettingsRoot));
+    const here = (): boolean => open?.panel === panel && menuToken === pageToken;
+    const back = backRow("API key", () => openSubmenu(panel, openAccountPage));
     const formWrap = make("div");
     panel.appendChild(back);
+    // Reached with /key on the Claude plan: a saved key would do nothing there.
+    const switches = (agent?.backend ?? "subscription") !== "api";
+    const note = make("p", "menu-note", "Saving switches to this key and starts a new chat.");
+    note.hidden = !switches;
+    panel.appendChild(note);
     panel.appendChild(formWrap);
     const keyStatus = readKeyStatusSafe();
     buildKeyForm(formWrap, {
@@ -1068,56 +1201,26 @@ export function startChat(
       canRemove: keyStatus.hasKey,
       onOpenProviders: (current, onPick) =>
         openProvidersPage(panel, current, (chosen) => {
-          panel.replaceChildren(back, formWrap);
+          panel.replaceChildren(back, note, formWrap);
           onPick(chosen);
         }),
       onSaved: () => {
-        if (open?.panel === panel && menuToken === pageToken) openSubmenu(panel, openModelPage);
+        const stayed = here();
+        if (switches) setBackend("api", true);
+        // A reply that started meanwhile blocks the switch; its reason is shown.
+        if (stayed && agent?.backend === "api")
+          openMenu(el["settings-button"], el.popup, openModelMenu, false, true);
       },
       onRemoved: () => {
-        if (open?.panel === panel && menuToken === pageToken) closeMenu();
+        if (here()) closeMenu();
       }
     });
   }
-  function openModelPage(panel: Item): void {
-    panel.replaceChildren();
-    panel.classList.add("compact");
-    openPage = "model";
-    const locked = !agent || agent.busy;
-    const backend = agent?.backend ?? "subscription";
-    panel.appendChild(backRow("Model", () => openSubmenu(panel, openSettingsRoot)));
-    if (backend === "api") appendApiModels(panel, locked);
-    else appendClaudeModels(panel, locked);
-  }
-  function openThinkingPage(panel: Item): void {
-    panel.replaceChildren();
-    panel.classList.add("compact");
-    const locked = !agent || agent.busy;
-    const levels = currentThinkingLevels();
-    panel.appendChild(backRow("Thinking", () => openSubmenu(panel, openSettingsRoot)));
-    if (levels.length === 0) {
-      const info = item(null, "Not supported by this model") as HTMLButtonElement;
-      info.disabled = true;
-      panel.appendChild(info);
-      return;
-    }
-    for (const lv of levels) {
-      const selected = agent?.effort === lv;
-      const node = item(null, THINKING_LABELS[lv]) as HTMLButtonElement;
-      node.setAttribute("role", "menuitemradio");
-      node.setAttribute("aria-checked", String(selected));
-      if (selected) node.classList.add("on");
-      node.disabled = locked;
-      choose(panel, node, () => setEffort(agent?.effort === lv ? null : lv));
-    }
-  }
   function openInstructionsPage(panel: Item): void {
-    panel.replaceChildren();
-    panel.classList.add("compact");
     const current = readInstructionsSafe();
     const top = backRow(
       "Instructions",
-      () => openSubmenu(panel, openSettingsRoot),
+      () => openSubmenu(panel, openMoreMenu),
       current.length + " / " + MAX_INSTRUCTIONS_CHARS
     );
     const counter = top.children[top.children.length - 1]!;
@@ -1139,7 +1242,7 @@ export function startChat(
       area.value = "";
       counter.textContent = "0 / " + MAX_INSTRUCTIONS_CHARS;
       saveInstructionsSafe("");
-      openSubmenu(panel, openSettingsRoot);
+      openSubmenu(panel, openMoreMenu);
     });
     const saveBtn = make("button", "pill save", "Save") as HTMLButtonElement;
     saveBtn.type = "button";
@@ -1155,10 +1258,8 @@ export function startChat(
   }
   // User skills (Stage 21, owner-approved option A, 2026-12-21).
   function openSkillsPage(panel: Item): void {
-    panel.replaceChildren();
-    panel.classList.add("compact");
     openPage = "skills";
-    panel.appendChild(backRow("Skills", () => openSubmenu(panel, openSettingsRoot)));
+    panel.appendChild(backRow("Skills", () => openSubmenu(panel, openMoreMenu)));
     const skills = readSkillsSafe();
     if (skills.length === 0) panel.appendChild(make("p", "skills-empty", "No skills yet"));
     for (const skill of skills) {
@@ -1166,13 +1267,10 @@ export function startChat(
       node.type = "button";
       node.setAttribute("role", "menuitemcheckbox");
       node.setAttribute("aria-checked", String(skill.on));
-      const words = make("span", "words");
-      words.appendChild(make("span", "label", skill.name));
-      words.appendChild(
-        make("span", skill.problem ? "about warn" : "about", skill.problem ?? skill.description)
-      );
       node.title = skill.problem ?? skill.description;
-      node.appendChild(words);
+      node.appendChild(
+        words(skill.name, skill.problem ?? skill.description, skill.problem !== null)
+      );
       node.appendChild(make("span", "switch"));
       if (skill.problem) node.setAttribute("aria-disabled", "true");
       node.addEventListener("click", (event) => {
@@ -1197,98 +1295,30 @@ export function startChat(
   }
   // Back from the folder: show what changed there.
   window.addEventListener?.("focus", () => {
-    if (openPage === "skills") openSubmenu(el.popup, openSkillsPage);
+    if (openPage === "skills") refill(el["more-menu"], openSkillsPage);
   });
-  // D15/D40: AI-written expressions, off by default; the legacy ExtendScript
-  // engine refuses them whatever this says, so the page names that case.
-  function openExpressionsPage(panel: Item): void {
-    panel.replaceChildren();
-    panel.classList.add("compact");
-    const pageToken = menuToken;
-    const current = readExpressionsSafe();
-    panel.appendChild(backRow("Expressions", () => openSubmenu(panel, openSettingsRoot)));
-    for (const [label, on] of [
-      ["Off", false],
-      ["On", true]
-    ] as const) {
-      const node = item(null, label) as HTMLButtonElement;
-      node.setAttribute("role", "menuitemradio");
-      node.setAttribute("aria-checked", String(current === on));
-      if (current === on) node.classList.add("on");
-      node.disabled = !runner?.saveExpressions;
-      node.addEventListener("click", (event) => {
-        event.stopPropagation();
-        saveSwitch(panel, openExpressionsPage, () => {
-          if (on !== current) runner?.saveExpressions?.(on);
-        });
-      });
-      panel.appendChild(node);
-    }
-    panel.appendChild(make("p", "menu-note", "Applies from your next message."));
-    void host.panelContext(null).then((context) => {
-      if (pageToken !== menuToken || context?.expressionEngine !== "extendscript") return;
-      panel.appendChild(
-        make(
-          "p",
-          "menu-note warn",
-          "This project uses the legacy expression engine, so expressions are refused here."
-        )
-      );
-    });
+  function openModels(): void {
+    modelQuery = "";
+    openMenu(el["settings-button"], el.popup, openModelMenu, false);
   }
-  el["settings-button"].addEventListener("click", () =>
-    openMenu(el["settings-button"], el.popup, openSettingsRoot, false)
-  );
+  el["settings-button"].addEventListener("click", openModels);
+  el["more-button"].addEventListener("click", () => {
+    if (open?.button === el["more-button"]) closeMenu();
+    else openSettings();
+  });
+  function openPlusMenu(panel: Item): void {
+    choose(panel, item("image", "Reference image"), attachReference);
+    choose(panel, item("render", "Current frame"), () => void attachContext("frame"));
+    choose(panel, item("layers", "Selected layers"), () => void attachContext("layers"));
+  }
   el["plus-button"].addEventListener("click", () =>
-    openMenu(
-      el["plus-button"],
-      el.popup,
-      (panel) => {
-        choose(panel, item("image", "Reference image"), attachReference);
-        choose(panel, item("render", "Current frame"), () => void attachContext("frame"));
-        choose(panel, item("layers", "Selected layers"), () => void attachContext("layers"));
-        panel.appendChild(rule());
-        for (const [name, label, phrase] of TOOLS)
-          choose(panel, item(name, label), () => {
-            input.value = phrase + input.value.trimStart();
-            input.focus();
-            input.setSelectionRange?.(phrase.length, phrase.length);
-          });
-      },
-      false
-    )
+    openMenu(el["plus-button"], el.popup, openPlusMenu, false)
   );
   function rule(): Item {
     const node = make("div", "hr");
     node.setAttribute("role", "separator");
     return node;
   }
-  // A row of real buttons that act as one choice; aria-pressed marks the active one.
-  function segments(
-    list: { label: string; name?: string; on: boolean; disabled: boolean; action: () => void }[],
-    name: string,
-    className: string
-  ): Item {
-    const row = make("div", className);
-    row.setAttribute("role", "group");
-    row.setAttribute("aria-label", name);
-    for (const entry of list) {
-      const button = make("button", entry.on ? "on" : "", entry.label) as HTMLButtonElement;
-      button.type = "button";
-      button.disabled = entry.disabled;
-      button.setAttribute("aria-pressed", String(entry.on));
-      if (entry.name) button.setAttribute("aria-label", entry.name);
-      button.addEventListener("click", (event) => {
-        event.stopPropagation();
-        if (button.disabled) return;
-        closeMenu();
-        entry.action();
-      });
-      row.appendChild(button);
-    }
-    return row;
-  }
-
   // ---- Attachments: chips in the composer, context lines in the request text.
   let attachments: Attachment[] = [];
   function showAttachments(): void {
@@ -2119,13 +2149,13 @@ export function startChat(
   // per session and again after a switch to the API key backend.
   let modelList: RunnerModule.ModelList | null = null;
   let modelsLoading = false;
-  function refreshOpenModelPage(): void {
+  function refreshOpenModelMenu(): void {
     if (
       open?.panel === el.popup &&
       openPage === "model" &&
       (agent?.backend ?? "subscription") === "api"
     ) {
-      openSubmenu(el.popup, openModelPage);
+      refill(el.popup, openModelMenu);
     }
   }
   function ensureModels(): void {
@@ -2140,7 +2170,7 @@ export function startChat(
         modelList = list;
         applyStoredApiModel();
         showModel();
-        refreshOpenModelPage();
+        refreshOpenModelMenu();
       })
       .catch(() => {
         modelsLoading = false;
@@ -2153,7 +2183,7 @@ export function startChat(
           error: "Could not list the models."
         };
         showModel();
-        refreshOpenModelPage();
+        refreshOpenModelMenu();
       });
   }
   // The provider of the list, else of the key file (no list yet, or it failed).
@@ -2196,8 +2226,16 @@ export function startChat(
     const name = modelDisplayName();
     const levels = currentThinkingLevels();
     const level = EFFORTS.find(([id]) => id === agent?.effort && levels.includes(id));
-    el["settings-label"].textContent = level ? name + " · " + level[1] : name;
+    // The level is its own part: a narrow panel shows only the model's name.
+    el["settings-label"].textContent = name;
+    if (level) el["settings-label"].appendChild(make("span", "level", " · " + level[1]));
     el["settings-key"].hidden = backend !== "api";
+    el["settings-button"].title =
+      "Model: " +
+      name +
+      (level ? ", thinking: " + level[1] : "") +
+      (backend === "api" ? ", API key" : "");
+    showAsk();
   }
   function needsFirstKey(): boolean {
     if (chatOff) return false;
@@ -2346,20 +2384,21 @@ export function startChat(
     showModel();
   }
   // A new backend cannot read the other's conversation: the thread starts over.
-  function setBackend(backend: string): void {
+  // A list that was just fetched to check a new key is not fetched again.
+  function setBackend(backend: string, freshList = false): void {
     if (backend === (agent?.backend ?? "subscription")) return;
     try {
       agent?.setBackend(backend as "subscription" | "api");
       remember(BACKEND_KEY, backend);
     } catch (error) {
-      flash(error instanceof Error ? error.message : "Could not change the backend.");
+      flash(error instanceof Error ? error.message : "Could not switch the account.");
       return;
     }
     reported = null;
     if (el.thread.children.length > 0) resetThread();
     // A fresh list on every switch to API key: the key file may have changed
     // (npm run panel:api-key) or the last attempt failed.
-    if (backend === "api" && !modelsLoading) modelList = null;
+    if (backend === "api" && !modelsLoading && !freshList) modelList = null;
     if (backend === "api") applyStoredApiModel();
     else reconcileEffort();
     showModel();
@@ -2374,7 +2413,8 @@ export function startChat(
     const active = (document.activeElement as Node | null | undefined) ?? null;
     const inPopup =
       open !== null ||
-      (active !== null && (el.popup.contains(active) || el["comp-menu"].contains(active)));
+      (active !== null &&
+        [el.popup, el["comp-menu"], el["more-menu"]].some((menu) => menu.contains(active)));
     if (!busy && !input.disabled && !inPopup) input.focus();
   }
   function resetThread(): void {
@@ -2445,17 +2485,16 @@ export function startChat(
     sendText(input.value, true);
   }
   // ---- Slash commands.
+  // Quiet ones have a place in the menus: a bare "/" leaves them out, typing
+  // their name still finds them.
   interface SlashCmd {
     cmd: string;
     hint: () => string;
     run: () => void;
+    quiet?: boolean;
   }
   const SLASH_COMMANDS: SlashCmd[] = [
-    {
-      cmd: "/model",
-      hint: () => modelDisplayName(),
-      run: () => openMenu(el["settings-button"], el.popup, openModelPage, false)
-    },
+    { cmd: "/model", hint: modelDisplayName, run: openModels },
     {
       cmd: "/thinking",
       hint: () => {
@@ -2464,39 +2503,12 @@ export function startChat(
         const active = EFFORTS.find(([id]) => id === agent?.effort && levels.includes(id));
         return active ? active[1] : "Default";
       },
-      run: () => openMenu(el["settings-button"], el.popup, openThinkingPage, false)
-    },
-    {
-      cmd: "/key",
-      hint: () => {
-        const ks = readKeyStatusSafe();
-        return ks.hasKey && ks.label ? ks.label : "No key";
-      },
-      run: () => openMenu(el["settings-button"], el.popup, openKeyPage, false)
-    },
-    {
-      cmd: "/backend",
-      hint: () => ((agent?.backend ?? "subscription") === "api" ? "API key" : "Subscription"),
-      run: () => openMenu(el["settings-button"], el.popup, openBackendPage, false)
-    },
-    {
-      cmd: "/instructions",
-      hint: () => (readInstructionsSafe() ? "On" : "Off"),
-      run: () => openMenu(el["settings-button"], el.popup, openInstructionsPage, false)
-    },
-    {
-      cmd: "/skills",
-      hint: () => skillsHint(),
-      run: () => openMenu(el["settings-button"], el.popup, openSkillsPage, false)
-    },
-    {
-      cmd: "/expressions",
-      hint: () => (readExpressionsSafe() ? "On" : "Off"),
-      run: () => openMenu(el["settings-button"], el.popup, openExpressionsPage, false)
+      run: openModels
     },
     {
       cmd: "/ask",
-      hint: () => (wslSubscription() ? "Not with WSL" : readAskSafe() ? "On" : "Off"),
+      hint: () =>
+        wslSubscription() ? "Needs Claude Code on Windows" : readAskSafe() ? "On" : "Off",
       run: () => {
         if (wslSubscription()) return;
         try {
@@ -2506,25 +2518,38 @@ export function startChat(
         }
       }
     },
+    { cmd: "/frame", hint: () => "", run: () => void attachContext("frame") },
+    { cmd: "/layers", hint: () => "", run: () => void attachContext("layers") },
     {
       cmd: "/comp",
       hint: () => target()?.name ?? "Active comp",
       run: () => el["comp-button"].click()
     },
+    { cmd: "/new", hint: () => "", run: newConversation },
+    { cmd: "/settings", hint: () => "", run: openSettings },
+    { cmd: "/account", hint: accountName, run: () => openMore(openAccountPage), quiet: true },
+    { cmd: "/backend", hint: accountName, run: () => openMore(openAccountPage), quiet: true },
     {
-      cmd: "/frame",
-      hint: () => "",
-      run: () => void attachContext("frame")
+      cmd: "/key",
+      hint: () => {
+        const ks = readKeyStatusSafe();
+        return ks.hasKey && ks.label ? ks.label : "No key";
+      },
+      run: () => openMore(openKeyPage),
+      quiet: true
     },
     {
-      cmd: "/layers",
-      hint: () => "",
-      run: () => void attachContext("layers")
+      cmd: "/instructions",
+      hint: () => (readInstructionsSafe() ? "On" : "Off"),
+      run: () => openMore(openInstructionsPage),
+      quiet: true
     },
+    { cmd: "/skills", hint: skillsHint, run: () => openMore(openSkillsPage), quiet: true },
     {
-      cmd: "/new",
-      hint: () => "",
-      run: () => newConversation()
+      cmd: "/expressions",
+      hint: () => (readExpressionsSafe() ? "On" : "Off"),
+      run: openSettings,
+      quiet: true
     }
   ];
   function highlightSlash(index: number): void {
@@ -2557,7 +2582,6 @@ export function startChat(
         el["settings-button"],
         el.popup,
         (panel) => {
-          panel.classList.add("compact");
           slashActions = matching.map((lv) => {
             const node = item(null, THINKING_LABELS[lv]);
             const run = () => setEffort(lv);
@@ -2583,7 +2607,9 @@ export function startChat(
       if (slashOpen) closeMenu();
       return;
     }
-    const matching = SLASH_COMMANDS.filter((c) => c.cmd.startsWith(lower));
+    const matching = SLASH_COMMANDS.filter(
+      (c) => c.cmd.startsWith(lower) && (lower !== "/" || !c.quiet)
+    );
     if (matching.length === 0) {
       if (slashOpen) closeMenu();
       return;
@@ -2592,7 +2618,6 @@ export function startChat(
       el["settings-button"],
       el.popup,
       (panel) => {
-        panel.classList.add("compact");
         slashActions = matching.map((c) => {
           const btn = make("button", "item cmd") as HTMLButtonElement;
           btn.type = "button";
@@ -2677,7 +2702,7 @@ export function startChat(
     el["chat-note"].textContent =
       "Chat is off: " + (error instanceof Error ? error.message : "the agent could not start.");
     el["chat-note"].hidden = false;
-    for (const id of ["send", "plus-button", "settings-button"] as const)
+    for (const id of ["send", "plus-button", "settings-button", "more-button"] as const)
       (el[id] as HTMLButtonElement).disabled = true;
     input.disabled = true;
   }

@@ -42,12 +42,13 @@ No AI image or video generation: everything is native After Effects content.
      password.
 2. Restart After Effects and open **Window → Extensions → Motion MCP**.
 3. Choose how the panel's chat reaches an AI model:
-   - **API key:** paste a key in the panel (settings → Backend, or type
+   - **API key:** paste a key in the panel (**⋯ → Account**, or type
      `/key`). Anthropic, OpenAI, Mistral, Google Gemini, DeepSeek, xAI, Groq,
      OpenRouter, Ollama, LM Studio and other OpenAI-compatible servers work.
      Requests are billed to that key.
    - **Claude subscription:** if Claude Code is installed on the same
-     computer, the panel finds it and offers **Subscription**.
+     computer, the panel finds it and offers **Claude plan** under
+     **⋯ → Account**.
 
 The key and your settings are stored in your user data folder
 (`%APPDATA%\ae-motion-agent` on Windows,
@@ -61,12 +62,14 @@ macOS. Uninstalling leaves the user data folder in place.
 
 ## Using the panel
 
-The panel is a plain chat: the comp picker and New chat at the top, your
-request at the bottom with **+** (attach a reference image, the current frame
-or the selected layers, or insert a starter phrase) and one settings pill for
-the account, model and thinking level. The settings menu also has an
-**Instructions** page for your own rules (up to 4000 characters) added to new
-chats. Type `/` at the start of the prompt for a filtered command list.
+The panel is a plain chat: the comp picker, the **⋯** menu and New chat at the
+top, your request at the bottom with **+** (attach a reference image, the
+current frame or the selected layers) and one button for the model and how long
+it thinks. The **⋯** menu holds what you set once: **Ask before applying**
+(needs Claude Code on Windows or an API key; a small dot on **⋯** shows it is
+on), **Allow expressions**, **Instructions** for your own rules (up to 4000
+characters) added to new chats, **Skills** and **Account**. Type `/` at the
+start of the prompt for a command list.
 
 Ask in plain language, for example "create a 1080p 30 fps comp called
 Intro", "add HELLO in the center and slide it up over 15 frames", "give the
@@ -81,8 +84,8 @@ ran stays in the plan's single undo step.
 
 ### AI-written expressions (off by default)
 
-Expressions are off unless you turn them on in the panel: settings menu →
-**Expressions**, or type `/expressions`. While off, the AI cannot write
+Expressions are off unless you turn them on in the panel: **⋯ → Allow
+expressions**. While off, the AI cannot write
 expressions.
 
 ### Skills: your own know-how
@@ -91,7 +94,7 @@ A skill is a Markdown file with your rules for one kind of work, such as how
 your lower thirds look. The AI sees each skill's name and description and reads
 the file only when your request matches.
 
-Open the settings menu, choose **Skills**, then **Open folder**. The first time,
+Open the **⋯** menu, choose **Skills**, then **Open folder**. The first time,
 the folder holds an example (turned off) to copy:
 
 ```markdown

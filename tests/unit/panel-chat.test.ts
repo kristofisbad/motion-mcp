@@ -81,7 +81,26 @@ class Node {
   focus() {
     this.focused++;
   }
-  setSelectionRange() {}
+  scrollIntoView() {}
+  style: Record<string, string> = {};
+  getBoundingClientRect() {
+    return { top: 400, bottom: 520 };
+  }
+  // Only what chat.ts asks for: ".class", ".class .class" and "tag, tag".
+  querySelectorAll(selector: string): Node[] {
+    const all = this.children.flatMap((child): Node[] => [child, ...child.querySelectorAll("*")]);
+    if (selector === "*") return all;
+    if (!selector.startsWith(".")) {
+      const tags = selector.split(", ");
+      return all.filter((node) => tags.includes(node.tag));
+    }
+    const [first, ...rest] = selector.split(" ");
+    const hits = all.filter((node) => node.classList.contains(first!.slice(1)));
+    return rest.length === 0 ? hits : hits.flatMap((node) => node.querySelectorAll(rest.join(" ")));
+  }
+  querySelector(selector: string): Node | null {
+    return this.querySelectorAll(selector)[0] ?? null;
+  }
   click() {
     this.listeners.get("click")!({ stopPropagation() {}, target: this });
   }
@@ -90,6 +109,8 @@ const IDS = [
   "comp-button",
   "comp-label",
   "comp-menu",
+  "more-button",
+  "more-menu",
   "new-chat",
   "start",
   "headline",
@@ -116,6 +137,7 @@ function setup() {
   elements.stop!.hidden = true;
   elements.thread!.hidden = true;
   elements.popup!.hidden = true;
+  elements["more-menu"]!.hidden = true;
   elements.approval!.hidden = true;
   elements["settings-key"]!.hidden = true;
   const body = new Node("body");
@@ -291,6 +313,35 @@ function fakeHost(context: PanelContext | null = null) {
   };
   return { host, calls };
 }
+// The row of an open menu whose text starts with `label`.
+function rowOf(menu: Node, label: string): Node {
+  const found = menu
+    .querySelectorAll("button")
+    .find((node) => node.classList.contains("item") && node.textContent.startsWith(label));
+  assert.ok(found, "no row " + label + " in " + menu.textContent);
+  return found;
+}
+type Elements = Record<string, Node>;
+// Opens "⋯" and follows the named rows into its pages.
+function openMore(elements: Elements, ...rows: string[]): Node {
+  const menu = elements["more-menu"]!;
+  if (menu.hidden) elements["more-button"]!.click();
+  for (const row of rows) rowOf(menu, row).click();
+  return menu;
+}
+const openKeyForm = (elements: Elements) => openMore(elements, "Account", "API key").children[2]!;
+const back = (menu: Node) => menu.children[0]!.children[0]!.click();
+// Opens the model pill's menu; its model rows.
+function openModels(elements: Elements): Node[] {
+  if (elements.popup!.hidden) elements["settings-button"]!.click();
+  return menuItems(elements.popup!);
+}
+const levelsOf = (elements: Elements) => {
+  const group = elements
+    .popup!.querySelectorAll("div")
+    .find((node) => node.getAttribute("aria-label") === "Thinking level");
+  return group?.children ?? [];
+};
 const texts = (node: Node) =>
   node.children.map((child) => child.className + ": " + child.textContent);
 const tick = () => new Promise((resolve) => setImmediate(resolve));
@@ -490,7 +541,7 @@ function storageOf(initial: [string, string][] = []) {
   };
 }
 
-test("+ holds the attach actions and the starters; a starter inserts its phrase", async () => {
+test("+ holds only the three attach actions", async () => {
   const { module } = fakeRunner();
   const { elements } = setup();
   const { startChat } = await import("../../apps/ae-panel/src/ui/chat");
@@ -500,21 +551,11 @@ test("+ holds the attach actions and the starters; a starter inserts its phrase"
   const popup = elements.popup!;
   assert.deepEqual(
     popup.children.map((item) => item.className + ": " + item.textContent),
-    [
-      "item: Reference image",
-      "item: Current frame",
-      "item: Selected layers",
-      "hr: ",
-      "item: Animate in",
-      "item: Add an effect",
-      "item: Build a scene",
-      "item: Recreate an image",
-      "item: Render a frame"
-    ]
+    ["item: Reference image", "item: Current frame", "item: Selected layers"]
   );
-  popup.children[4]!.click();
-  assert.equal(elements.prompt!.value, "Animate in the logo");
+  popup.children[2]!.click();
   assert.equal(popup.hidden, true);
+  assert.equal(elements.prompt!.value, "the logo", "attaching leaves the typed text alone");
 });
 
 test("the settings pill shows Model · Level and its menu switches model and level", async () => {
@@ -531,61 +572,87 @@ test("the settings pill shows Model · Level and its menu switches model and lev
   const popup = elements.popup!;
   assert.equal(popup.hidden, false);
   assert.equal(elements["settings-button"]!.getAttribute("aria-expanded"), "true");
-  // Six drill-in rows: Backend, Model, Thinking, Instructions, Skills,
-  // Expressions, then the Ask before applying switch row (option 2B).
-  assert.deepEqual(
-    popup.children.map((item) => item.className),
-    ["item drill", "item drill", "item drill", "item drill", "item drill", "item drill", "item ask"]
-  );
-  assert.deepEqual(
-    popup.children.map((item) => item.children[0]!.textContent),
-    ["Backend", "Model", "Thinking", "Instructions", "Skills", "Expressions", "Ask before applying"]
-  );
-  // Open Model page -> back row + four Claude models.
-  popup.children[1]!.click();
-  assert.deepEqual(
-    popup.children.slice(1).map((item) => item.textContent),
-    ["Haiku 5.5", "Sonnet 5.6", "Opus 5.6", "Fable 5.2"]
-  );
-  assert.equal(popup.children[2]!.className, "item on");
-  assert.equal(popup.children[4]!.className, "item dim");
-  popup.children[3]!.click();
+  // The models open at once, with thinking below them.
+  const names = () => openModels(elements).map((item) => item.textContent);
+  assert.deepEqual(names(), ["Haiku 5.5", "Sonnet 5.6", "Opus 5.6", "Fable 5.2Uses credits"]);
+  assert.equal(openModels(elements)[1]!.className, "item on");
+  assert.equal(openModels(elements)[3]!.className, "item dim");
+  openModels(elements)[2]!.click();
   assert.deepEqual(state.models, ["claude-opus-5-6"]);
   assert.equal(map.get("ae-motion-agent.model"), "claude-opus-5-6");
-  assert.equal(popup.hidden, true);
   assert.equal(label.textContent, "Opus");
-  // Open Thinking page -> back row + five Anthropic levels; High, then High again for default.
-  elements["settings-button"]!.click();
-  popup.children[2]!.click();
+  // Choosing keeps the menu open, so thinking can follow.
+  assert.equal(popup.hidden, false);
+  assert.equal(openModels(elements)[2]!.className, "item on");
   assert.deepEqual(
-    popup.children.slice(1).map((button) => button.textContent),
+    levelsOf(elements).map((button) => button.getAttribute("aria-label")),
     ["Low", "Medium", "High", "Extra high", "Max"]
   );
-  popup.children[3]!.click();
+  const head = () => popup.querySelector(".think-head")!;
+  const reset = () => head().children[2]!;
+  assert.match(head().textContent, /Default/);
+  assert.equal(reset().hidden, true);
+  levelsOf(elements)[2]!.click();
   assert.deepEqual(state.efforts, ["high"]);
   assert.equal(map.get("ae-motion-agent.effort"), "high");
   assert.equal(label.textContent, "Opus · High");
-  elements["settings-button"]!.click();
-  popup.children[2]!.click();
-  assert.equal(popup.children[3]!.className, "item on");
-  popup.children[3]!.click();
+  assert.match(head().textContent, /High/);
+  // The bar fills up to the level; only the level itself is checked.
+  assert.deepEqual(
+    levelsOf(elements).map((button) => button.className + button.getAttribute("aria-checked")),
+    ["onfalse", "onfalse", "ontrue", "false", "false"]
+  );
+  // Reset goes back to the model's default.
+  assert.equal(reset().hidden, false);
+  reset().click();
   assert.deepEqual(state.efforts, ["high", null]);
+  assert.equal(map.get("ae-motion-agent.effort"), "");
   assert.equal(label.textContent, "Opus");
+  assert.equal(reset().hidden, true);
   // Extra high keeps its full name on the pill.
-  elements["settings-button"]!.click();
-  popup.children[2]!.click();
-  popup.children[4]!.click();
+  levelsOf(elements)[3]!.click();
   assert.equal(label.textContent, "Opus · Extra high");
-  // While a reply is running every control inside drill-in pages is disabled.
+  assert.equal(
+    elements["settings-button"]!.title,
+    "Model: Opus, thinking: Extra high",
+    "a narrow panel hides the level, the tooltip keeps it"
+  );
+  // While a reply is running models, levels, Reset and the account are disabled.
   elements.prompt!.value = "go";
   elements.composer!.listeners.get("submit")!({ preventDefault() {} });
-  elements["settings-button"]!.click();
-  popup.children[1]!.click();
-  assert.equal(popup.children[1]!.disabled, true);
-  elements["settings-button"]!.click();
-  elements["settings-button"]!.click();
-  popup.children[0]!.click();
-  assert.ok(popup.children[1]!.children.every((button) => button.disabled));
+  assert.ok(openModels(elements).every((item) => item.disabled));
+  assert.ok(levelsOf(elements).every((button) => button.disabled));
+  assert.equal(reset().disabled, true);
+  const account = openMore(elements, "Account");
+  assert.equal(popup.hidden, true, "one menu at a time");
+  assert.equal(rowOf(account, "Claude plan").disabled, true);
+  assert.equal(rowOf(account, "API key").disabled, true);
+});
+
+test("the ⋯ menu holds two switches, instructions, skills and the account", async () => {
+  const { module } = fakeRunner(false);
+  const { elements } = setup();
+  const { startChat } = await import("../../apps/ae-panel/src/ui/chat");
+  startChat(() => module, "C:/ext", { host: fakeHost().host });
+  elements["more-button"]!.click();
+  const menu = elements["more-menu"]!;
+  assert.equal(menu.hidden, false);
+  assert.equal(elements["more-button"]!.getAttribute("aria-expanded"), "true");
+  assert.deepEqual(
+    menu.children.map((node) => node.className + ": " + node.textContent),
+    [
+      "item switch-row: Ask before applying",
+      "item switch-row: Allow expressions",
+      "hr: ",
+      "item drill: InstructionsOff",
+      "item drill: SkillsOff",
+      "hr: ",
+      "item drill: AccountAPI key"
+    ]
+  );
+  elements["more-button"]!.click();
+  assert.equal(menu.hidden, true);
+  assert.equal(elements["more-button"]!.getAttribute("aria-expanded"), "false");
 });
 
 test("Escape and outside clicks close the settings menu", async () => {
@@ -601,6 +668,14 @@ test("Escape and outside clicks close the settings menu", async () => {
   elements["settings-button"]!.click();
   documentListeners.get("click")!({ target: new Node("body") });
   assert.equal(elements.popup!.hidden, true);
+  // The same for "⋯", also from one of its pages.
+  openMore(elements, "Skills");
+  documentListeners.get("keydown")!({ key: "Escape" });
+  assert.equal(elements["more-menu"]!.hidden, true);
+  assert.equal(elements["more-button"]!.focused, 1);
+  openMore(elements);
+  documentListeners.get("click")!({ target: new Node("body") });
+  assert.equal(elements["more-menu"]!.hidden, true);
 });
 
 test("without agent.json the panel runs on the API key backend with subscription disabled; with agent.json both work", async () => {
@@ -617,15 +692,14 @@ test("without agent.json the panel runs on the API key backend with subscription
   assert.equal(page.elements.send!.disabled, false);
   assert.equal(page.elements["settings-key"]!.hidden, false);
   assert.equal(standalone.state.configs[0]!.backend, "api");
-  page.elements["settings-button"]!.click();
-  page.elements.popup!.children[0]!.click();
-  const segments = () => page.elements.popup!.children[1]!;
+  const account = () => page.elements["more-menu"]!;
+  openMore(page.elements, "Account");
   assert.deepEqual(
-    segments().children.map((button) => button.textContent + ":" + button.disabled),
-    ["Subscription:true", "API key:false"]
+    menuItems(account()).map((button) => button.textContent + ":" + button.disabled),
+    ["Claude planClaude Code was not found:true", "API keyMistral:false"]
   );
-  assert.equal(segments().children[1]!.getAttribute("aria-pressed"), "true");
-  segments().children[0]!.click();
+  assert.equal(rowOf(account(), "API key").getAttribute("aria-checked"), "true");
+  rowOf(account(), "Claude plan").click();
   assert.deepEqual(standalone.state.backends, []);
 
   const { module, state } = fakeRunner(true);
@@ -638,10 +712,10 @@ test("without agent.json the panel runs on the API key backend with subscription
   state.busy = false;
   state.emit({ type: "turn-end", ok: true, error: null });
   assert.equal(elements.thread!.children.length, 2);
-  elements["settings-button"]!.click();
-  elements.popup!.children[0]!.click();
-  assert.equal(segments().children[1]!.disabled, false);
-  segments().children[1]!.click();
+  openMore(elements, "Account");
+  assert.match(account().textContent, /Switching starts a new chat/);
+  assert.equal(rowOf(account(), "API key").disabled, false);
+  rowOf(account(), "API key").click();
   assert.deepEqual(state.backends, ["api"]);
   assert.equal(map.get("ae-motion-agent.backend"), "api");
   assert.equal(elements.thread!.children.length, 0);
@@ -650,9 +724,13 @@ test("without agent.json the panel runs on the API key backend with subscription
   assert.equal(state.disposed, 0);
   assert.equal(elements["settings-key"]!.hidden, false);
   assert.ok(elements["settings-key"]!.html[0]!.includes("<svg"));
-  assert.equal(segments().children[1]!.getAttribute("aria-pressed"), "true");
+  // The switch goes on to the key form; Back shows the account.
+  assert.match(account().children[0]!.textContent, /API key/);
+  back(account());
+  assert.equal(rowOf(account(), "API key").getAttribute("aria-checked"), "true");
   // Switching back with an empty thread still switches and persists.
-  segments().children[0]!.click();
+  rowOf(account(), "Claude plan").click();
+  assert.equal(rowOf(account(), "Claude plan").getAttribute("aria-checked"), "true");
   assert.deepEqual(state.backends, ["api", "subscription"]);
   assert.equal(map.get("ae-motion-agent.backend"), "subscription");
   assert.equal(elements["settings-key"]!.hidden, true);
@@ -672,6 +750,7 @@ test("the remembered backend is restored when available and falls back to api wi
 test("the settings pill is a named control and the old tool, model and thinking pills are gone", () => {
   const html = readFileSync("apps/ae-panel/src/ui/index.html", "utf8");
   assert.match(html, /id="settings-button"[^>]*aria-haspopup="true"/);
+  assert.match(html, /id="more-button"[^>]*aria-label="Settings"[^>]*aria-haspopup="true"/);
   assert.doesNotMatch(
     html,
     /tools-button|model-button|think-button|chat-size|long-note|id="details"/
@@ -1131,8 +1210,10 @@ const MISTRAL_LIST: ModelList = {
   defaultModel: "ministral-8b-latest",
   images: true
 };
+// A menu's rows; the model menu keeps its models in a list of their own.
 function menuItems(popup: Node) {
-  return popup.children.filter((child) => child.className.startsWith("item"));
+  const list = popup.querySelector(".models") ?? popup;
+  return list.children.filter((child) => child.className.startsWith("item"));
 }
 
 test("an Anthropic key keeps the four Claude models and the Thinking row enabled", async () => {
@@ -1145,24 +1226,18 @@ test("an Anthropic key keeps the four Claude models and the Thinking row enabled
   assert.equal(state.listModelsCalls, 1, "the list is fetched once per session");
   // The key-file default applies to the agent.
   assert.deepEqual(state.models, ["claude-opus-5-6"]);
-  elements["settings-button"]!.click();
-  const popup = elements.popup!;
-  assert.equal(popup.children[2]!.disabled, false);
-  popup.children[1]!.click();
+  // A key pays per use, so no model needs usage credits.
   assert.deepEqual(
-    menuItems(popup).map((item) => item.textContent),
-    ["Haiku 5.5", "Sonnet 5.6", "Opus 5.6", "Fable 5.2"]
+    openModels(elements).map((item) => item.className + ": " + item.textContent),
+    ["item: Haiku 5.5", "item: Sonnet 5.6", "item on: Opus 5.6", "item: Fable 5.2"]
   );
+  assert.equal(levelsOf(elements).length, 5);
+  assert.ok(levelsOf(elements).every((button) => !button.disabled));
   assert.equal(elements["settings-label"]!.textContent, "Opus");
 });
 
 test("a remembered earlier Claude model still starts, for the subscription and an Anthropic key", async () => {
   const { startChat } = await import("../../apps/ae-panel/src/ui/chat");
-  const openModels = (elements: Record<string, Node>) => {
-    elements["settings-button"]!.click();
-    elements.popup!.children[1]!.click();
-    return menuItems(elements.popup!);
-  };
   const names = ["Haiku 5.5", "Sonnet 5.6", "Opus 5.6", "Fable 5.2"];
 
   const sub = fakeRunner();
@@ -1174,7 +1249,7 @@ test("a remembered earlier Claude model still starts, for the subscription and a
   // The menu offers only the current models, so none of them is marked.
   const subItems = openModels(subPage.elements);
   assert.deepEqual(
-    subItems.map((item) => item.textContent),
+    subItems.map((item) => item.children[0]!.textContent),
     names
   );
   assert.ok(subItems.every((item) => item.getAttribute("aria-checked") === "false"));
@@ -1233,13 +1308,13 @@ test("a Mistral list shows its models with the default first, restores the store
   await tick();
   // The stored choice is in the list, so it is restored.
   assert.deepEqual(state.models, ["mistral-large-latest"]);
-  elements["settings-button"]!.click();
-  const popup = elements.popup!;
-  // Thinking row says "Not supported by this model" and is disabled.
-  assert.equal(popup.children[2]!.disabled, true);
-  assert.match(popup.children[2]!.textContent, /Not supported by this model/);
-  popup.children[1]!.click();
-  const items = menuItems(popup);
+  const items = openModels(elements);
+  // Thinking says why there is nothing to choose.
+  assert.equal(
+    elements.popup!.querySelector(".think")!.textContent,
+    "ThinkingNot supported by this model"
+  );
+  assert.deepEqual(levelsOf(elements), []);
   assert.deepEqual(
     items.map((item) => item.textContent),
     ["ministral-8b-latest", "mistral-large-latest"]
@@ -1279,9 +1354,7 @@ test("a list error adds one disabled item after the models it returned", async (
   const { storage } = storageOf([["ae-motion-agent.backend", "api"]]);
   startChat(() => module, "C:/ext", { host: fakeHost().host, storage });
   await tick();
-  elements["settings-button"]!.click();
-  elements.popup!.children[1]!.click();
-  const items = menuItems(elements.popup!);
+  const items = openModels(elements);
   assert.deepEqual(
     items.map((item) => item.textContent + ":" + item.disabled),
     [
@@ -1305,9 +1378,7 @@ test("an empty model list shows one disabled item naming No model configured", a
   const { storage } = storageOf([["ae-motion-agent.backend", "api"]]);
   startChat(() => module, "C:/ext", { host: fakeHost().host, storage });
   await tick();
-  elements["settings-button"]!.click();
-  elements.popup!.children[1]!.click();
-  const items = menuItems(elements.popup!);
+  const items = openModels(elements);
   assert.deepEqual(
     items.map((item) => item.textContent + ":" + item.disabled),
     ["No model configured:true"]
@@ -1322,9 +1393,7 @@ test("while the list loads the menu shows one disabled Loading models item", asy
   startChat(() => module, "C:/ext", { host: fakeHost().host, storage });
   await tick();
   assert.equal(state.listModelsCalls, 1);
-  elements["settings-button"]!.click();
-  elements.popup!.children[1]!.click();
-  const items = menuItems(elements.popup!);
+  const items = openModels(elements);
   assert.deepEqual(
     items.map((item) => item.textContent + ":" + item.disabled),
     ["Loading models…:true"]
@@ -1367,26 +1436,18 @@ test("switching to the API key backend fetches the model list on each switch to 
   const { startChat } = await import("../../apps/ae-panel/src/ui/chat");
   startChat(() => module, "C:/ext", { host: fakeHost().host });
   assert.equal(state.listModelsCalls, 0, "no fetch on the subscription backend");
-  elements["settings-button"]!.click();
-  elements.popup!.children[0]!.click();
-  elements.popup!.children[1]!.children[1]!.click();
+  openMore(elements, "Account", "API key");
   await tick();
   assert.equal(state.listModelsCalls, 1);
-  elements.popup!.children[0]!.children[0]!.click();
-  elements.popup!.children[1]!.click();
+  const items = openModels(elements);
   assert.equal(state.listModelsCalls, 1, "the cached list is reused");
   assert.deepEqual(
-    menuItems(elements.popup!).map((item) => item.textContent),
+    items.map((item) => item.textContent),
     ["ministral-8b-latest", "mistral-large-latest"]
   );
   // Back to the subscription and to API key again: the key file may have
   // changed meanwhile, so the list is fetched afresh.
-  elements.popup!.children[0]!.children[0]!.click();
-  elements.popup!.children[0]!.click();
-  elements.popup!.children[1]!.children[0]!.click();
-  elements["settings-button"]!.click();
-  elements.popup!.children[0]!.click();
-  elements.popup!.children[1]!.children[1]!.click();
+  openMore(elements, "Account", "Claude plan", "API key");
   await tick();
   assert.equal(state.listModelsCalls, 2);
 });
@@ -1406,13 +1467,9 @@ test("corrupt or unreadable agent.json falls back to API-key-only mode", async (
   assert.equal(elements["chat-note"]!.textContent, "", "chat stays enabled on corrupt agent.json");
   assert.equal(elements.send!.disabled, false);
   assert.equal(state.configs[0]!.backend, "api");
-  elements["settings-button"]!.click();
-  elements.popup!.children[0]!.click();
-  const segs = elements.popup!.children[1]!;
-  assert.deepEqual(
-    segs.children.map((button) => button.textContent + ":" + button.disabled),
-    ["Subscription:true", "API key:false"]
-  );
+  const account = openMore(elements, "Account");
+  assert.equal(rowOf(account, "Claude plan").disabled, true);
+  assert.equal(rowOf(account, "API key").disabled, false);
 });
 
 test("slash commands filter, navigate with keyboard, open pages/levels, and send unknown text", async () => {
@@ -1438,20 +1495,23 @@ test("slash commands filter, navigate with keyboard, open pages/levels, and send
     return prevented;
   };
 
-  // "/" shows all 12 commands (with /ask, option 2B), first highlighted.
+  // "/" shows the 8 everyday commands, first highlighted.
   fireInput("/");
   assert.equal(popup.hidden, false);
-  assert.equal(popup.children.length, 12);
+  assert.deepEqual(
+    popup.children.map((node) => node.children[0]!.textContent),
+    ["/model", "/thinking", "/ask", "/frame", "/layers", "/comp", "/new", "/settings"]
+  );
   assert.equal(popup.children[0]!.className, "item cmd on");
 
-  // "/th" filters to /thinking; Enter opens Thinking page.
+  // "/th" filters to /thinking; Enter opens the model menu.
   fireInput("/th");
   assert.equal(popup.children.length, 1);
   assert.match(popup.children[0]!.textContent, /\/thinking/);
   assert.equal(fireKey("Enter"), true);
   assert.equal(input.value, "");
   assert.equal(popup.hidden, false);
-  assert.equal(popup.children[0]!.textContent, "Thinking");
+  assert.equal(levelsOf(elements).length, 5);
 
   // Escape closes popup.
   fireInput("/");
@@ -1575,10 +1635,8 @@ test("key form saves atomically, handles errors without leaking key, removes via
     elements.start!.children.some((c) => c.tag === "h1" && /What should move/.test(c.textContent))
   );
 
-  // Open Backend page -> key field shows fixed mask (not real key) and Remove uses inline confirm.
-  elements["settings-button"]!.click();
-  elements.popup!.children[0]!.click();
-  const menuForm = elements.popup!.children[2]!;
+  // Open the key page -> key field shows fixed mask (not real key) and Remove uses inline confirm.
+  const menuForm = openKeyForm(elements);
   const menuKeyInput = menuForm.children[1]!;
   assert.equal(menuKeyInput.value.includes(FAKE_SECRET), false);
   assert.equal(menuKeyInput.value, "••••••••••••••••••••");
@@ -1605,28 +1663,28 @@ test("instructions row shows On/Off and page saves or clears instructions", asyn
   const { startChat } = await import("../../apps/ae-panel/src/ui/chat");
   startChat(() => instrRunner, "C:/ext", { host: fakeHost().host });
 
-  elements["settings-button"]!.click();
-  assert.match(elements.popup!.children[3]!.textContent, /Off/);
-  elements.popup!.children[3]!.click();
-  const area = elements.popup!.children[1]!;
+  const menu = openMore(elements);
+  assert.match(rowOf(menu, "Instructions").textContent, /Off/);
+  openMore(elements, "Instructions");
+  const area = menu.children[1]!;
   area.value = "30 fps always.";
   area.listeners.get("input")?.({});
-  assert.match(elements.popup!.children[0]!.textContent, /14 \/ 4000/);
+  assert.match(menu.children[0]!.textContent, /14 \/ 4000/);
   // Save
-  elements.popup!.children[2]!.children[2]!.click();
+  menu.children[2]!.children[2]!.click();
   assert.equal(savedInstr, "30 fps always.");
-  assert.equal(elements.popup!.hidden, true);
+  assert.equal(menu.hidden, true);
 
   // Reopen -> shows On; Clear -> resets to Off
-  elements["settings-button"]!.click();
-  assert.match(elements.popup!.children[3]!.textContent, /On/);
-  elements.popup!.children[3]!.click();
-  elements.popup!.children[2]!.children[0]!.click();
+  openMore(elements);
+  assert.match(rowOf(menu, "Instructions").textContent, /On/);
+  openMore(elements, "Instructions");
+  menu.children[2]!.children[0]!.click();
   assert.equal(savedInstr, "");
-  assert.match(elements.popup!.children[3]!.textContent, /Off/);
+  assert.match(rowOf(menu, "Instructions").textContent, /Off/);
 });
 
-test("expressions row shows Off/On, the page saves the choice and names the legacy engine", async () => {
+test("Allow expressions switches in place, says when it applies and names the legacy engine", async () => {
   let saved = false;
   const { module } = fakeRunner(true, ANTHROPIC_LIST);
   const exprRunner = {
@@ -1643,30 +1701,30 @@ test("expressions row shows Off/On, the page saves the choice and names the lega
     host: fakeHost({ comp: null, expressionEngine: "extendscript" }).host
   });
 
-  elements["settings-button"]!.click();
-  const popup = elements.popup!;
-  assert.match(popup.children[5]!.textContent, /Expressions/);
-  assert.match(popup.children[5]!.textContent, /Off/);
-  popup.children[5]!.click();
-  // Back row, Off (checked), On, then the timing note.
-  assert.deepEqual(
-    popup.children.slice(1, 3).map((item) => item.textContent),
-    ["Off", "On"]
-  );
-  assert.equal(popup.children[1]!.getAttribute("aria-checked"), "true");
-  assert.equal(popup.children[3]!.textContent, "Applies from your next message.");
+  const menu = openMore(elements);
+  const row = () => rowOf(menu, "Allow expressions");
+  assert.equal(row().getAttribute("role"), "menuitemcheckbox");
+  assert.equal(row().getAttribute("aria-checked"), "false");
+  const notes = () => menu.querySelectorAll(".menu-note").map((node) => node.textContent);
+  assert.deepEqual(notes(), []);
   // The legacy-engine warning arrives with the panel context.
   await new Promise((resolve) => setTimeout(resolve, 0));
-  assert.equal(popup.children[4]!.className, "menu-note warn");
-  assert.match(popup.children[4]!.textContent, /legacy expression engine/);
-  // Choosing On saves it and keeps the page open with On checked.
-  popup.children[2]!.click();
+  assert.equal(notes().length, 1);
+  assert.match(notes()[0]!, /legacy expression engine/);
+  assert.equal(menu.querySelector(".menu-note")!.className, "menu-note warn");
+  // Switching saves, keeps the menu open and says when it counts.
+  row().click();
   assert.equal(saved, true);
-  assert.equal(popup.hidden, false);
-  assert.equal(popup.children[2]!.getAttribute("aria-checked"), "true");
-  // Back on the settings root the row reads On.
-  popup.children[0]!.children[0]!.click();
-  assert.match(popup.children[5]!.textContent, /On/);
+  assert.equal(menu.hidden, false);
+  assert.equal(row().getAttribute("aria-checked"), "true");
+  assert.equal(notes()[0], "Applies from your next message.");
+  row().click();
+  assert.equal(saved, false);
+  // Opened again, the timing note is gone and the warning stays.
+  elements["more-button"]!.click();
+  openMore(elements);
+  assert.equal(notes().length, 1);
+  assert.match(notes()[0]!, /legacy expression engine/);
 });
 
 test("skills row counts what is on and the page switches skills, shows problems and opens the folder", async () => {
@@ -1689,10 +1747,9 @@ test("skills row counts what is on and the page switches skills, shows problems 
   const { elements, unload } = setup();
   const { startChat } = await import("../../apps/ae-panel/src/ui/chat");
   startChat(() => skillRunner, "C:/ext", { host: fakeHost().host });
-  const popup = elements.popup!;
-  elements["settings-button"]!.click();
-  assert.match(popup.children[4]!.textContent, /Skills.*Off/);
-  popup.children[4]!.click();
+  const popup = openMore(elements);
+  assert.match(rowOf(popup, "Skills").textContent, /Off/);
+  openMore(elements, "Skills");
   assert.equal(popup.children[1]!.textContent, "No skills yet");
   popup.children[3]!.children[0]!.click();
   assert.equal(opened, 1);
@@ -1709,7 +1766,7 @@ test("skills row counts what is on and the page switches skills, shows problems 
   row(3).click();
   assert.equal(row(3).getAttribute("aria-checked"), "false", "an unusable file stays off");
   row(0).children[0]!.click();
-  assert.match(popup.children[4]!.textContent, /2 on/);
+  assert.match(rowOf(popup, "Skills").textContent, /2 on/);
   assert.ok(state);
 });
 
@@ -1753,9 +1810,7 @@ test("failed key check rolls back to previous key file bytes when one existed", 
   startChat(() => customRunner, "C:/ext", { host: fakeHost().host });
   await tick();
 
-  elements["settings-button"]!.click();
-  elements.popup!.children[0]!.click();
-  const formWrap = elements.popup!.children[2]!;
+  const formWrap = openKeyForm(elements);
   const keyInput = formWrap.children[1]!;
   keyInput.value = "sk-FAKE-BAD-NEW-KEY";
   keyInput.listeners.get("input")?.({});
@@ -1763,7 +1818,7 @@ test("failed key check rolls back to previous key file bytes when one existed", 
   await tick();
 
   assert.equal(storedBytes?.toString("utf8"), "PREVIOUS-KEY-BYTES");
-  assert.equal(elements.popup!.hidden, false);
+  assert.equal(elements["more-menu"]!.hidden, false);
   const errNode = formWrap.children.find((c) => c.className === "form-error");
   assert.ok(errNode && /401/.test(errNode.textContent));
 });
@@ -1794,9 +1849,7 @@ test("the key form keeps a saved key only while the custom server stays the same
     const { elements } = setup();
     startChat(() => customRunner, "C:/ext", { host: fakeHost().host });
     await tick();
-    elements["settings-button"]!.click();
-    elements.popup!.children[0]!.click();
-    const form = elements.popup!.children[2]!;
+    const form = openKeyForm(elements);
     const [, url, key, actions] = form.children;
     const type = (field: Node, value: string) => {
       field.value = value;
@@ -1883,9 +1936,13 @@ test("switching model or provider resets stored thinking level when unsupported"
   assert.equal(store.get("ae-motion-agent.effort"), "on");
 
   // Switch to mistral-large-latest (no thinking levels) -> resets stored effort to null.
-  elements["settings-button"]!.click();
-  elements.popup!.children[1]!.click();
-  elements.popup!.children[2]!.click();
+  // It offers two named buttons instead of a bar.
+  const models = openModels(elements);
+  assert.deepEqual(
+    levelsOf(elements).map((button) => button.textContent + button.getAttribute("aria-checked")),
+    ["Ontrue", "Offfalse"]
+  );
+  models[1]!.click();
   assert.equal(state.efforts.at(-1), null);
   assert.equal(store.get("ae-motion-agent.effort"), "");
   assert.equal(elements["settings-label"]!.textContent, "mistral-large-latest");
@@ -1920,10 +1977,8 @@ test("removing API key on a visible thread disables sending and blocks submit", 
   state.busy = false;
   state.emit({ type: "turn-end", ok: true, error: null });
 
-  // Remove the key via Backend -> Remove -> confirm.
-  elements["settings-button"]!.click();
-  elements.popup!.children[0]!.click();
-  const formWrap = elements.popup!.children[2]!;
+  // Remove the key on the key page -> Remove -> confirm.
+  const formWrap = openKeyForm(elements);
   formWrap.children[2]!.children[0]!.click();
   formWrap.children[2]!.children[3]!.click();
 
@@ -1937,7 +1992,7 @@ test("removing API key on a visible thread disables sending and blocks submit", 
   assert.equal(state.sent.length, 1);
 });
 
-test("native Claude Code enables Subscription without agent.json and shows Native vs WSL hint", async () => {
+test("native Claude Code enables Subscription without agent.json and names where it runs", async () => {
   const { module } = fakeRunner(false, MISTRAL_LIST);
   let capturedReady: (() => boolean) | undefined;
   const nativeRunner = {
@@ -1968,19 +2023,18 @@ test("native Claude Code enables Subscription without agent.json and shows Nativ
   await tick();
 
   assert.equal(capturedReady?.(), true);
-  elements["settings-button"]!.click();
-  elements.popup!.children[0]!.click();
-  // Header row (backRow) shows "Native" hint when native Claude Code is active.
-  assert.ok(elements.popup!.children[0]!.textContent.includes("Native"));
+  const where = (page: Elements) => rowOf(openMore(page, "Account"), "Claude plan").textContent;
+  assert.match(where(elements), /Through Claude Code on this computer/);
+  // Native Claude Code can ask before applying.
+  back(elements["more-menu"]!);
+  assert.equal(rowOf(elements["more-menu"]!, "Ask before applying").disabled, false);
 
-  // WSL-only config shows "WSL" hint on the Backend page.
+  // WSL-only config says so.
   const wsl = fakeRunner(true, MISTRAL_LIST);
   const wslSetup = setup();
   startChat(() => wsl.module, "C:/ext", { host: fakeHost().host });
   await tick();
-  wslSetup.elements["settings-button"]!.click();
-  wslSetup.elements.popup!.children[0]!.click();
-  assert.ok(wslSetup.elements.popup!.children[0]!.textContent.includes("WSL"));
+  assert.match(where(wslSetup.elements), /Through Claude Code in WSL/);
 });
 
 function findAll(root: Node, predicate: (node: Node) => boolean): Node[] {
@@ -2486,29 +2540,29 @@ test("in-flight key save does not overwrite the popup after navigating away, and
   resolveModels!(MISTRAL_LIST);
   await tick();
 
-  // Open Backend page and start saving a key.
-  elements["settings-button"]!.click();
-  elements.popup!.children[0]!.click();
-  const formWrap = elements.popup!.children[2]!;
+  // Open the key page and start saving a key.
+  const formWrap = openKeyForm(elements);
   const keyInput = formWrap.children[1]!;
   keyInput.value = FAKE_SECRET;
   keyInput.listeners.get("input")?.({});
   formWrap.children[2]!.children[2]!.click();
 
-  // Before listModels resolves, navigate Back -> Instructions.
-  elements.popup!.children[0]!.children[0]!.click();
-  elements.popup!.children[3]!.click();
-  assert.match(elements.popup!.children[0]!.textContent, /Instructions/);
+  // Before listModels resolves, navigate Back, Back -> Instructions.
+  const menu = elements["more-menu"]!;
+  back(menu);
+  back(menu);
+  openMore(elements, "Instructions");
+  assert.match(menu.children[0]!.textContent, /Instructions/);
 
-  // listModels resolves: popup must stay on Instructions, not jump to Model.
+  // listModels resolves: the menu must stay on Instructions, not jump to the models.
   resolveModels!(MISTRAL_LIST);
   await tick();
-  assert.match(elements.popup!.children[0]!.textContent, /Instructions/);
+  assert.match(menu.children[0]!.textContent, /Instructions/);
+  assert.equal(elements.popup!.hidden, true);
 
   // Now test list.error masking when the provider echoes the typed key.
-  elements.popup!.children[0]!.children[0]!.click();
-  elements.popup!.children[0]!.click();
-  const formWrap2 = elements.popup!.children[2]!;
+  back(menu);
+  const formWrap2 = openKeyForm(elements);
   const keyInput2 = formWrap2.children[1]!;
   keyInput2.value = FAKE_SECRET;
   keyInput2.listeners.get("input")?.({});
@@ -2564,9 +2618,7 @@ test("key form controls are disabled and guarded while busy", async () => {
   elements.prompt!.value = "go";
   elements.composer!.listeners.get("submit")!({ preventDefault() {} });
 
-  elements["settings-button"]!.click();
-  elements.popup!.children[0]!.click();
-  const formWrap = elements.popup!.children[2]!;
+  const formWrap = openKeyForm(elements);
   const provBtn = formWrap.children[0]!;
   const keyInput = formWrap.children[1]!;
   const removeBtn = formWrap.children[2]!.children[0]!;
@@ -2608,9 +2660,7 @@ test("removing key mid-thread and clicking New chat shows the start-screen key c
   state.emit({ type: "turn-end", ok: true, error: null });
 
   // Remove the key while thread is visible.
-  elements["settings-button"]!.click();
-  elements.popup!.children[0]!.click();
-  const formWrap = elements.popup!.children[2]!;
+  const formWrap = openKeyForm(elements);
   formWrap.children[2]!.children[0]!.click();
   formWrap.children[2]!.children[3]!.click();
 
@@ -2637,16 +2687,13 @@ test("switching to API key with no saved key shows only the start-screen key car
   const { startChat } = await import("../../apps/ae-panel/src/ui/chat");
   startChat(() => customRunner, "C:/ext", { host: fakeHost().host });
 
-  elements["settings-button"]!.click();
-  elements.popup!.children[0]!.click();
-  // Click "API key" segment.
-  elements.popup!.children[1]!.children[1]!.click();
+  openMore(elements, "Account", "API key");
 
   assert.equal(elements.start!.children[0]!.className, "start-card");
   assert.equal(
-    elements.popup!.hidden,
+    elements["more-menu"]!.hidden,
     true,
-    "popup stays closed when start-card key form is shown"
+    "the menu stays closed when start-card key form is shown"
   );
 });
 
@@ -2672,10 +2719,8 @@ test("model page refreshes in place when listModels arrives and never sits blank
   startChat(() => customRunner, "C:/ext", { host: fakeHost().host });
 
   // Open Model page while loading -> shows "Loading models…".
-  elements["settings-button"]!.click();
-  elements.popup!.children[1]!.click();
   assert.deepEqual(
-    menuItems(elements.popup!).map((i) => i.textContent),
+    openModels(elements).map((i) => i.textContent),
     ["Loading models…"]
   );
 
@@ -2692,19 +2737,18 @@ test("model page refreshes in place when listModels arrives and never sits blank
   assert.equal(items[0]!.getAttribute("aria-checked"), "true");
   assert.equal(items[1]!.getAttribute("aria-checked"), "false");
 
-  // Remove the key -> modelList is null and !modelsLoading; opening Model page shows a note, not blank.
-  elements.popup!.children[0]!.children[0]!.click();
-  elements.popup!.children[0]!.click();
-  const formWrap = elements.popup!.children[2]!;
+  // Without a key the model menu leads to the key form, never sits blank.
+  const formWrap = openKeyForm(elements);
   formWrap.children[2]!.children[0]!.click();
   formWrap.children[2]!.children[3]!.click();
-
-  elements["settings-button"]!.click();
-  elements.popup!.children[1]!.click();
+  assert.equal(elements["more-menu"]!.hidden, true);
   assert.deepEqual(
-    menuItems(elements.popup!).map((i) => i.textContent + ":" + i.disabled),
-    ["No key configured:true"]
+    openModels(elements).map((i) => i.textContent + ":" + i.disabled),
+    ["Add an API key:false"]
   );
+  openModels(elements)[0]!.click();
+  assert.equal(elements.popup!.hidden, true);
+  assert.match(elements["more-menu"]!.children[0]!.textContent, /API key/);
 });
 
 test("stop deduplicates lines, turn-end error is capped, async attachments drop after New chat, and thinking uses menuitemradio", async () => {
@@ -2716,16 +2760,12 @@ test("stop deduplicates lines, turn-end error is capped, async attachments drop 
   const { startChat } = await import("../../apps/ae-panel/src/ui/chat");
   startChat(() => module, "C:/ext", { host });
 
-  // 12d: Thinking items have role=menuitemradio and aria-checked.
-  elements["settings-button"]!.click();
-  elements.popup!.children[2]!.click();
-  const thinkItems = menuItems(elements.popup!);
-  assert.equal(thinkItems[0]!.getAttribute("role"), "menuitemradio");
-  assert.equal(thinkItems[0]!.getAttribute("aria-checked"), "false");
-  thinkItems[2]!.click(); // High
-  elements["settings-button"]!.click();
-  elements.popup!.children[2]!.click();
-  assert.equal(menuItems(elements.popup!)[2]!.getAttribute("aria-checked"), "true");
+  // 12d: Thinking levels have role=menuitemradio and aria-checked.
+  openModels(elements);
+  assert.equal(levelsOf(elements)[0]!.getAttribute("role"), "menuitemradio");
+  assert.equal(levelsOf(elements)[2]!.getAttribute("aria-checked"), "false");
+  levelsOf(elements)[2]!.click(); // High
+  assert.equal(levelsOf(elements)[2]!.getAttribute("aria-checked"), "true");
   elements["settings-button"]!.click();
 
   // 12a: Clicking Stop twice + turn-end ok:false produces only one stopped line.
@@ -2785,22 +2825,31 @@ test("the Ask before applying row switches in place, the menu stays open, and /a
   const { elements } = setup();
   const { startChat } = await import("../../apps/ae-panel/src/ui/chat");
   startChat(() => module, "C:/ext", { host: fakeHost().host });
-  elements["settings-button"]!.click();
   const popup = elements.popup!;
-  const row = popup.children[6]!;
-  assert.equal(row.className, "item ask");
+  const menu = openMore(elements);
+  const row = menu.children[0]!;
   assert.equal(row.getAttribute("role"), "menuitemcheckbox");
   assert.equal(row.getAttribute("aria-checked"), "false");
   assert.equal(row.children[0]!.textContent, "Ask before applying");
   assert.equal(row.disabled, false);
   // Toggled in place: the menu stays open and the switch follows.
+  const marked = () => [
+    elements["more-button"]!.classList.contains("asks"),
+    elements["more-button"]!.getAttribute("aria-label"),
+    elements["more-button"]!.title
+  ];
+  const quiet = [false, "Settings", "Settings"];
+  const asking = [true, "Settings (asks before applying)", "Settings (asks before applying)"];
+  assert.deepEqual(marked(), quiet);
   row.click();
   assert.deepEqual(state.ask.saved, [true]);
-  assert.equal(popup.hidden, false);
-  assert.equal(popup.children[6]!.getAttribute("aria-checked"), "true");
-  popup.children[6]!.click();
+  assert.equal(menu.hidden, false);
+  assert.equal(menu.children[0]!.getAttribute("aria-checked"), "true");
+  assert.deepEqual(marked(), asking);
+  menu.children[0]!.click();
   assert.deepEqual(state.ask.saved, [true, false]);
-  assert.equal(popup.children[6]!.getAttribute("aria-checked"), "false");
+  assert.equal(menu.children[0]!.getAttribute("aria-checked"), "false");
+  assert.deepEqual(marked(), quiet);
   // /ask toggles it too.
   const input = elements.prompt!;
   input.value = "/ask";
@@ -2810,6 +2859,11 @@ test("the Ask before applying row switches in place, the menu stays open, and /a
   popup.children[0]!.click();
   assert.deepEqual(state.ask.saved, [true, false, true]);
   assert.equal(state.ask.on, true);
+  assert.deepEqual(marked(), asking);
+  // A saved choice marks the button from the start.
+  const next = setup();
+  startChat(() => module, "C:/ext", { host: fakeHost().host });
+  assert.ok(next.elements["more-button"]!.classList.contains("asks"));
 });
 
 test("a damaged settings file shows the write error and the switch keeps its real state", async () => {
@@ -2822,17 +2876,17 @@ test("a damaged settings file shows the write error and the switch keeps its rea
   const { elements } = setup();
   const { startChat } = await import("../../apps/ae-panel/src/ui/chat");
   startChat(() => module, "C:/ext", { host: fakeHost().host });
-  elements["settings-button"]!.click();
   const popup = elements.popup!;
-  const row = popup.children[6]!;
-  assert.equal(row.className, "item ask");
+  const menu = openMore(elements);
+  const row = menu.children[0]!;
   assert.equal(row.getAttribute("aria-checked"), "false");
   row.click();
   // The save threw: the menu re-rendered with the real state and the message.
   assert.deepEqual(state.ask.saved, [], "nothing was saved");
-  assert.equal(popup.hidden, false);
-  assert.equal(popup.children[6]!.getAttribute("aria-checked"), "false", "the switch did not flip");
-  const note = popup.children[7]!;
+  assert.equal(menu.hidden, false);
+  assert.equal(menu.children[0]!.getAttribute("aria-checked"), "false", "the switch did not flip");
+  assert.equal(elements["more-button"]!.classList.contains("asks"), false);
+  const note = menu.children.at(-1)!;
   assert.equal(note.className, "menu-note warn");
   assert.equal(note.textContent, message);
   // /ask shows the same message as a flash note instead of failing silently.
@@ -2845,19 +2899,20 @@ test("a damaged settings file shows the write error and the switch keeps its rea
   assert.equal(elements["chat-note"]!.textContent, message);
 });
 
-test("with WSL Claude Code the Ask row is disabled and says Not with WSL", async () => {
+test("with WSL Claude Code the Ask row is disabled, says what it needs and leaves no mark", async () => {
   // The default fake agent.json carries the WSL fields: the subscription
   // backend runs outside the panel and cannot ask.
   const { module, state } = fakeRunner();
   const { elements } = setup();
   const { startChat } = await import("../../apps/ae-panel/src/ui/chat");
+  // Turned on earlier, for example while an API key was in use.
+  state.ask.on = true;
   startChat(() => module, "C:/ext", { host: fakeHost().host });
-  elements["settings-button"]!.click();
-  const row = elements.popup!.children[6]!;
-  assert.equal(row.className, "item ask");
+  assert.equal(elements["more-button"]!.classList.contains("asks"), false);
+  const row = openMore(elements).children[0]!;
   assert.equal(row.disabled, true);
   assert.equal(row.getAttribute("aria-checked"), "false");
-  assert.match(row.textContent, /Not with WSL/);
+  assert.match(row.textContent, /Needs Claude Code on Windows/);
   row.click();
   assert.deepEqual(state.ask.saved, [], "a WSL row cannot be switched");
 });
@@ -3083,8 +3138,7 @@ test("switching the key to another provider drops the old provider's model", asy
       model: "mistral-large-latest",
       provider: "mistral"
     });
-    elements["settings-button"]!.click();
-    elements.popup!.children[0]!.click();
+    openKeyForm(elements);
     key.provider = provider;
     list = {
       provider,
@@ -3094,10 +3148,129 @@ test("switching the key to another provider drops the old provider's model", asy
       images: false
     };
     const isSave = (node: Node) => node.tag === "button" && node.textContent === "Save";
-    findAll(elements.popup!, isSave)[0]!.click();
+    findAll(elements["more-menu"]!, isSave)[0]!.click();
     await tick();
     assert.equal(state.models.at(-1), expected);
     assert.equal(elements["settings-label"]!.textContent, label);
+  }
+});
+
+test("the old slash commands still open their page when typed", async () => {
+  const { module, state } = fakeRunner(false);
+  const { elements } = setup();
+  const { startChat } = await import("../../apps/ae-panel/src/ui/chat");
+  startChat(() => module, "C:/ext", { host: fakeHost().host });
+  await tick();
+  const input = elements.prompt!;
+  const run = (command: string) => {
+    input.value = command;
+    input.listeners.get("input")!({});
+    const row = elements.popup!.children[0]!;
+    assert.equal(row.children[0]!.textContent, command);
+    row.click();
+    assert.equal(elements.popup!.hidden, command !== "/model" && command !== "/thinking");
+    return elements["more-menu"]!;
+  };
+  for (const [command, title] of [
+    ["/account", "Account"],
+    ["/backend", "Account"],
+    ["/key", "API key"],
+    ["/instructions", "Instructions"],
+    ["/skills", "Skills"]
+  ] as const) {
+    const menu = run(command);
+    assert.equal(menu.hidden, false);
+    assert.equal(menu.children[0]!.children[1]!.textContent, title);
+  }
+  // Expressions are a switch now: the command shows it, it never flips it.
+  for (const command of ["/expressions", "/settings"])
+    assert.match(run(command).children[1]!.textContent, /Allow expressions/);
+  run("/model");
+  assert.equal(openModels(elements).length, 1);
+  assert.deepEqual(state.backends, []);
+});
+
+test("a long model list gets a search field that keeps its text while choosing", async () => {
+  const { startChat } = await import("../../apps/ae-panel/src/ui/chat");
+  const models = Array.from({ length: 9 }, (_, i) => "lab/model-" + i);
+  for (const [count, search] of [
+    [8, false],
+    [9, true]
+  ] as const) {
+    const { module, state } = fakeRunner(false, {
+      ...MISTRAL_LIST,
+      models: models.slice(0, count),
+      defaultModel: models[0]!
+    });
+    const { elements } = setup();
+    startChat(() => module, "C:/ext", { host: fakeHost().host });
+    await tick();
+    const shown = () => openModels(elements).filter((row) => !row.hidden);
+    assert.equal(shown().length, count);
+    const field = () => elements.popup!.querySelector(".find");
+    assert.equal(field() !== null, search);
+    if (!search) continue;
+    const type = (text: string) => {
+      field()!.value = text;
+      field()!.listeners.get("input")!({});
+    };
+    const none = () => elements.popup!.querySelector(".menu-note")!;
+    assert.equal(none().hidden, true);
+    type("nothing");
+    assert.equal(shown().length, 0);
+    assert.equal(none().hidden, false);
+    type(" MODEL-4");
+    assert.deepEqual(
+      shown().map((row) => row.textContent),
+      ["lab/model-4"]
+    );
+    // Enter picks the match and never sends the composer's text.
+    elements.prompt!.value = "half a request";
+    let prevented = false;
+    field()!.listeners.get("keydown")!({ key: "Enter", preventDefault: () => (prevented = true) });
+    assert.equal(prevented, true);
+    assert.deepEqual(state.sent, []);
+    assert.equal(state.models.at(-1), "lab/model-4");
+    assert.equal(field()!.value, " MODEL-4");
+    assert.equal(shown().length, 1);
+    // A fresh menu starts with the whole list.
+    elements["settings-button"]!.click();
+    assert.equal(shown().length, 9);
+  }
+});
+
+test("a key saved through /key on the Claude plan says so and switches to it", async () => {
+  const { startChat } = await import("../../apps/ae-panel/src/ui/chat");
+  for (const error of ["Mistral refused the key.", undefined]) {
+    const { module, state } = fakeRunner(true, { ...MISTRAL_LIST, ...(error ? { error } : {}) });
+    const key = { hasKey: true, provider: "mistral", label: "Mistral", baseUrl: null, model: null };
+    const { elements } = setup();
+    const { map, storage } = storageOf();
+    const runner = { ...module, readKeyStatus: () => key, saveKeyFile: () => key };
+    startChat(() => runner, "C:/ext", { host: fakeHost().host, storage });
+    const input = elements.prompt!;
+    input.value = "/key";
+    input.listeners.get("input")!({});
+    elements.popup!.children[0]!.click();
+    const menu = elements["more-menu"]!;
+    assert.equal(menu.children[1]!.hidden, false);
+    assert.match(menu.children[1]!.textContent, /Saving switches to this key/);
+    assert.deepEqual(state.backends, [], "opening the page changes nothing");
+    findAll(menu, (node) => node.tag === "button" && node.textContent === "Save")[0]!.click();
+    await tick();
+    if (error) {
+      assert.deepEqual(state.backends, [], "a refused key never switches");
+      assert.equal(menu.hidden, false);
+      continue;
+    }
+    assert.deepEqual(state.backends, ["api"]);
+    assert.equal(map.get("ae-motion-agent.backend"), "api");
+    assert.equal(state.listModelsCalls, 1, "the list that checked the key is used");
+    assert.equal(menu.hidden, true);
+    assert.deepEqual(
+      openModels(elements).map((row) => row.textContent),
+      ["ministral-8b-latest", "mistral-large-latest"]
+    );
   }
 });
 
