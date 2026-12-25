@@ -3373,6 +3373,7 @@ function validateBatch(batch) {
     }
   }
   validateKeyRetimeConflicts(batch.operations);
+  validateCopyState(batch.operations);
 }
 function listed(list, value) {
   var i;
@@ -3418,7 +3419,12 @@ function validateKeyRetimeConflicts(operations) {
       !(op["trim"].offset instanceof Array)
     )
       continue;
-    if (op.op === "setShapeModifier" && !hasKeyedModifierParam(op.params)) continue;
+    if (
+      (op.op === "setShapeModifier" || op.op === "addShapeModifier") &&
+      !hasKeyedModifierParam(op.params)
+    )
+      continue;
+    if (op.op === "addTextAnimator" && !hasKeyedSelector(op.selector)) continue;
     if (op.op === "setShapeGeometry" && !hasKeyedShapeGeometry(op.geometry)) continue;
     if (
       (op.op === "setGradient" || op.op === "addGradientFill" || op.op === "addGradientStroke") &&
@@ -3451,6 +3457,144 @@ function validateKeyRetimeConflicts(operations) {
           i
         );
       seen[key] = true;
+    }
+  }
+}
+// Mirrors copyStateConflict: a copy is preflighted against the native layers,
+// which do not show the earlier operations of the same batch.
+function copyPathUnder(copy, root) {
+  var i;
+  for (i = 0; i < copy.properties.length; i += 1)
+    if (copy.properties[i] === root || copy.properties[i].indexOf(root + "/") === 0) return true;
+  return false;
+}
+function copyStateIdentity(target, kept) {
+  if (own(target, "id")) return "$id:" + target.id;
+  if (own(kept, "$ref:" + target.ref)) return kept["$ref:" + target.ref];
+  return "$ref:" + target.ref;
+}
+// Whether an operation edits the layer; a clone also carries what its origin was
+// given before the duplicate. null (a name pattern) means any layer.
+function copyStateEdits(op, at, layer, kept, clones) {
+  var targets = [],
+    before = at + 1,
+    i;
+  if (layer === null) return true;
+  if (own(op, "layer")) targets = [op.layer];
+  else if (op.op === "copyEffects") targets = op.to;
+  if (!(targets instanceof Array)) return true;
+  while (true) {
+    if (at < before)
+      for (i = 0; i < targets.length; i += 1)
+        if (copyStateIdentity(targets[i], kept) === layer) return true;
+    if (!own(clones, layer)) return false;
+    before = Math.min(before, clones[layer].index);
+    layer = clones[layer].origin;
+  }
+}
+function copyStateChanges(copy, op, isTarget) {
+  var structure = contract.batch.copyStructure,
+    vectors = copyPathUnder(copy, contract.batch.shapes.root),
+    effects = copyPathUnder(copy, contract.batch.effects.parade),
+    driven,
+    i;
+  if (op.op === "setSeparateDimensions") {
+    for (i = 0; i < copy.properties.length; i += 1)
+      if (
+        copy.properties[i] === "ADBE Transform Group" ||
+        copy.properties[i].indexOf("ADBE Transform Group/ADBE Position") === 0
+      )
+        return true;
+    return false;
+  }
+  // An expression locks the target property; on the source it is read as is.
+  if (op.op === "setShapeExpression") return isTarget && op.expression !== null && vectors;
+  if (op.op === "setExpression") {
+    if (!isTarget || op.expression === null) return false;
+    if (!(op.property instanceof Array)) return effects;
+    driven = op.property.join("/");
+    if (copyPathUnder(copy, driven)) return true;
+    for (i = 0; i < copy.properties.length; i += 1)
+      if (driven.indexOf(copy.properties[i] + "/") === 0) return true;
+    return false;
+  }
+  if (op.op === "applyPreset" && isTarget) return true;
+  if (op.op === "setStroke" && !own(op.stroke, "dashes")) return false;
+  if (op.op === "setGradient" && !own(op.gradient, "type")) return false;
+  return (
+    (vectors && listed(structure.vectorOperations, op.op)) ||
+    (effects && listed(structure.effectOperations, op.op))
+  );
+}
+// Names a name pattern would see differently than the preflight does.
+function copyPatternChanged(op, pattern) {
+  if (op.op === "rename" || op.op === "convertToShapes" || op.op === "ownerAction") return true;
+  if (op.op === "copyLayers") return own(op.comp, "ref") || listed(pattern.comps, op.comp.id);
+  if (!own(op, "ref") || !own(op, "name") || op.op === "addTextAnimator") return false;
+  if (op.op === "createComp" || op.op === "createFolder") return false;
+  if (
+    op.op === "placeItem" &&
+    op.comp !== null &&
+    own(op.comp, "id") &&
+    !listed(pattern.comps, op.comp.id)
+  )
+    return false;
+  return typeof op.name !== "string" || wildcardMatches(pattern.match, op.name);
+}
+function validateCopyState(operations) {
+  var kept = {},
+    created = {},
+    clones = {},
+    i,
+    j,
+    k,
+    op,
+    ends;
+  for (i = 0; i < operations.length; i += 1) {
+    op = operations[i];
+    if (op.op === "precompose" && op.moveAttributes === false)
+      kept["$ref:" + op.ref] = copyStateIdentity(op.layers[0], kept);
+    else if (op.op === "duplicate")
+      clones["$ref:" + op.ref] = { origin: copyStateIdentity(op.layer, kept), index: i };
+    else if (own(op, "ref") && op.op !== "addMask" && op.op !== "addTextAnimator")
+      created["$ref:" + op.ref] = true;
+    if (op.op !== "copyAnimation" && op.op !== "copyEffects") continue;
+    ends = [copyStateIdentity(op.from, kept)];
+    if (op.to instanceof Array)
+      for (j = 0; j < op.to.length; j += 1) ends[ends.length] = copyStateIdentity(op.to[j], kept);
+    else {
+      ends[1] = null;
+      for (j = 0; j < i; j += 1)
+        if (copyPatternChanged(operations[j], op.to))
+          batchFail(
+            "VALIDATION_FAILED",
+            "An earlier operation of this plan renames or creates layers this name pattern can match; list the target layers, or copy in a later plan.",
+            i
+          );
+    }
+    if (op.op !== "copyAnimation") continue;
+    for (k = 0; k < ends.length; k += 1) {
+      if (
+        ends[k] !== null &&
+        own(created, ends[k]) &&
+        (copyPathUnder(op, contract.batch.shapes.root) ||
+          copyPathUnder(op, contract.batch.effects.parade))
+      )
+        batchFail(
+          "VALIDATION_FAILED",
+          "copyAnimation cannot check the shape contents or effects of a layer created in the same plan; copy in a later plan.",
+          i
+        );
+      for (j = 0; j < i; j += 1)
+        if (
+          copyStateChanges(op, operations[j], k > 0) &&
+          copyStateEdits(operations[j], j, ends[k], kept, clones)
+        )
+          batchFail(
+            "VALIDATION_FAILED",
+            "An earlier operation of this plan changes the structure, separation or expressions of a copied property; copy in a later plan.",
+            i
+          );
     }
   }
 }
@@ -3946,13 +4090,17 @@ function frameTime(comp, frame) {
     fail("INVALID_VALUE", "Key frame must fall inside the target composition.");
   return time;
 }
-// Comp-batch preflight only: a precompose moveAttributes: false ref names the
-// kept layer itself, so its identity resolves to the kept layer's identity.
+// A precompose moveAttributes: false ref names the kept layer itself, so its
+// identity resolves to the kept layer's identity, in preflight and execution.
 var batchRefAliases = {};
 function targetIdentity(target) {
   if (own(target, "id")) return "$id:" + target.id;
   if (own(batchRefAliases, "$ref:" + target.ref)) return batchRefAliases["$ref:" + target.ref];
   return "$ref:" + target.ref;
+}
+// Inspected indices address only layers named by a native ID.
+function inspectedIdentity(identity) {
+  return identity.indexOf("$id:") === 0;
 }
 function ownedLayer(layer) {
   return ownedComment(layer.comment || "");
@@ -4473,6 +4621,14 @@ function modifierEnumNames(values) {
     key;
   for (key in values) if (own(values, key)) names[names.length] = key;
   return names.join(", ");
+}
+function hasKeyedSelector(selector) {
+  return (
+    selector !== null &&
+    (selector.start instanceof Array ||
+      selector.end instanceof Array ||
+      selector.offset instanceof Array)
+  );
 }
 function hasKeyedModifierParam(params) {
   var key;
@@ -5080,7 +5236,7 @@ function resolveCopySource(from, defaultComp, targetsMap, originsMap, deletedMap
   captureCompSelection(srcComp, compSelections);
   if (own(from, "ref")) {
     var fromOrigin = false;
-    ident = "$ref:" + from.ref;
+    ident = targetIdentity(from);
     if (own(deletedMap, ident))
       fail("LAYER_NOT_FOUND", "Source layer was deleted or precomposed earlier in this batch.");
     if (!own(targetsMap, ident)) fail("LAYER_NOT_FOUND", "Unknown source layer reference.");
@@ -5128,7 +5284,7 @@ function resolveCopyTargets(
       if (!dstComp) fail("COMP_NOT_FOUND", "Target composition is unavailable.");
       captureCompSelection(dstComp, compSelections);
       if (own(item, "ref")) {
-        ident = "$ref:" + item.ref;
+        ident = targetIdentity(item);
         if (own(deletedMap, ident))
           fail("LAYER_NOT_FOUND", "Target layer was deleted or precomposed earlier in this batch.");
         if (!own(targetsMap, ident)) fail("LAYER_NOT_FOUND", "Unknown target layer reference.");
@@ -6519,7 +6675,7 @@ function runCopyEffects(
       if (!own(effectTokens, dstIdent)) {
         effectTokens[dstIdent] = [];
         for (j = 1; j <= effectParade(dst.layer).numProperties; j += 1)
-          effectTokens[dstIdent][j - 1] = dst.refIdentity ? "-" : "i:" + j;
+          effectTokens[dstIdent][j - 1] = inspectedIdentity(dstIdent) ? "i:" + j : "-";
       }
       tokens = effectTokens[dstIdent];
     }
@@ -7463,13 +7619,22 @@ function preflightBatch(batch) {
           if (own(op.target, "comp"))
             markerModels[identity] = nativeMarkerModel(markerProperty(comp, null), 0);
           else if (layer) {
-            // Marker key times on stretched layers are not modelled: refuse them.
-            if (layer.stretch !== 100)
-              fail("UNSUPPORTED", "Markers on time-stretched layers are unsupported.");
             property = 0;
             if (own(timingModels, identity)) property = timingModels[identity].shift;
             markerModels[identity] = nativeMarkerModel(markerProperty(comp, layer), property);
           }
+        }
+        // Marker key times on stretched layers are not modelled: refuse them,
+        // also on a clone and after a stretch earlier in this batch.
+        if (own(op.target, "layer")) {
+          if (!layer) layer = refLayer(identity);
+          if (
+            (layer && layer.stretch !== 100) ||
+            (own(timingModels, identity) &&
+              timingModels[identity].stretched === true &&
+              timingModels[identity].stretch !== 100)
+          )
+            fail("UNSUPPORTED", "Markers on time-stretched layers are unsupported.");
         }
         preflightMarkerOperation(op, comp, markerModels[identity]);
         continue;
@@ -7770,7 +7935,7 @@ function preflightBatch(batch) {
               "VALIDATION_FAILED",
               "Cannot edit effects on a layer written by copyEffects in the same plan; split into a later plan."
             );
-          effectModels[identity] = ensureEffectModel(effectModels, identity, op, layer);
+          effectModels[identity] = ensureEffectModel(effectModels, identity, layer);
           if (typeof effectModels[identity] === "string")
             fail(
               "UNSUPPORTED",
@@ -7798,7 +7963,7 @@ function preflightBatch(batch) {
         effectOpsState.count += 1;
         if (effectOpsState.count > contract.batch.limits.effectOperations)
           fail("LIMIT_EXCEEDED", "Too many effect operations in one batch.");
-        effectModels[identity] = ensureEffectModel(effectModels, identity, op, layer);
+        effectModels[identity] = ensureEffectModel(effectModels, identity, layer);
         if (
           installed === null &&
           (op.op === "addEffect" || (op.op === "applyPreset" && op.keep !== null))
@@ -8736,7 +8901,8 @@ function precomposeBatchLayers(op, batch, context, result, refs, compRefs, moved
     container = null,
     layer,
     i,
-    j;
+    j,
+    keptIdentity;
   for (i = 0; i < op.layers.length; i += 1) {
     layer = context.targets[targetIdentity(op.layers[i])];
     for (j = layers.length; j > 0 && layers[j - 1].index > layer.index; j -= 1)
@@ -8767,6 +8933,11 @@ function precomposeBatchLayers(op, batch, context, result, refs, compRefs, moved
       delete context.targets["$id:" + oldIds[0]];
     }
     refs[op.ref] = container.id;
+    // One identity for the ref and the kept target, as in preflight: both must
+    // read the same effect, mask and animator order and the live wrapper.
+    keptIdentity = targetIdentity(op.layers[0]);
+    batchRefAliases["$ref:" + op.ref] = keptIdentity;
+    context.targets[keptIdentity] = container;
     context.targets["$id:" + container.id] = container;
     context.targets["$ref:" + op.ref] = container;
     uniqueId(result.changedLayerIds, container.id);
@@ -10450,8 +10621,7 @@ function preflightConvertToShapes(
         name +
         '" (localized build?); convertToShapes refuses instead of guessing an id.'
     );
-  // Keyed by operation index: a precompose ref aliases its identity only
-  // during preflight, so execution's identity for the same target differs.
+  // Keyed by operation index: the command belongs to this one operation.
   commandMap["$op:" + index] = { kind: kind, name: name, id: id };
 }
 function applyConvertToShapes(comp, layer, op, index, batch, context, result, refs, converted) {
@@ -10590,12 +10760,12 @@ function installedEffects() {
   for (i = 0; i < app.effects.length; i += 1) names["$" + app.effects[i].matchName] = true;
   return names;
 }
-function ensureEffectModel(effectModels, identity, op, layer) {
+function ensureEffectModel(effectModels, identity, layer) {
   var j;
   if (own(effectModels, identity)) return effectModels[identity];
   if (!layer) fail("UNSUPPORTED", "This layer type cannot hold effects.");
   effectModels[identity] = nativeEffectSlots(layer);
-  if (own(op.layer, "ref"))
+  if (!inspectedIdentity(identity))
     for (j = 0; j < effectModels[identity].length; j += 1) {
       effectModels[identity][j].token = "-";
       effectModels[identity][j].nativeIndex = 0;
@@ -10608,7 +10778,7 @@ function effectTokensFor(effectTokens, op, layer) {
   if (!own(effectTokens, identity)) {
     effectTokens[identity] = [];
     for (j = 1; j <= effectParade(layer).numProperties; j += 1)
-      effectTokens[identity][j - 1] = own(op.layer, "id") ? "i:" + j : "-";
+      effectTokens[identity][j - 1] = inspectedIdentity(identity) ? "i:" + j : "-";
   }
   return effectTokens[identity];
 }
@@ -10989,7 +11159,7 @@ function ensureMaskModel(maskModels, identity, op, layer, origins) {
     fail("UNSUPPORTED", "This layer type cannot hold masks.");
   }
   maskModels[identity] = nativeMaskSlots(layer);
-  if (own(op.layer, "ref") && typeof maskModels[identity] !== "string")
+  if (!inspectedIdentity(identity) && typeof maskModels[identity] !== "string")
     maskModels[identity] = copyMaskSlotsForClone(maskModels[identity]);
   return maskModels[identity];
 }
@@ -11146,7 +11316,7 @@ function maskTokensFor(maskTokens, op, layer) {
   if (!own(maskTokens, identity)) {
     maskTokens[identity] = [];
     for (j = 1; j <= maskParade(layer).numProperties; j += 1)
-      maskTokens[identity][j - 1] = own(op.layer, "id") ? "i:" + j : "-";
+      maskTokens[identity][j - 1] = inspectedIdentity(identity) ? "i:" + j : "-";
   }
   return maskTokens[identity];
 }
@@ -11333,7 +11503,7 @@ function ensureAnimatorModel(animatorModels, identity, op, layer, origins) {
   if (!(layer instanceof TextLayer))
     fail("UNSUPPORTED", "Text animator edits require a text layer.");
   animatorModels[identity] = nativeAnimatorSlots(layer);
-  if (own(op.layer, "ref") && typeof animatorModels[identity] !== "string")
+  if (!inspectedIdentity(identity) && typeof animatorModels[identity] !== "string")
     animatorModels[identity] = copyAnimatorSlotsForClone(animatorModels[identity]);
   return animatorModels[identity];
 }
@@ -11415,7 +11585,7 @@ function animatorTokensFor(animatorTokens, op, layer) {
   if (!own(animatorTokens, identity)) {
     animatorTokens[identity] = [];
     for (j = 1; j <= animatorParade(layer).numProperties; j += 1)
-      animatorTokens[identity][j - 1] = own(op.layer, "id") ? "i:" + j : "-";
+      animatorTokens[identity][j - 1] = inspectedIdentity(identity) ? "i:" + j : "-";
   }
   return animatorTokens[identity];
 }
@@ -11454,11 +11624,13 @@ function applySelectorPatch(sel, patch, comp) {
     time,
     kIdx;
   if (!advanced) fail("PROPERTY_NOT_FOUND", "The selector advanced group is unavailable.");
-  // The plan's start/end/offset are percentages: pin Units to percentage (1)
-  // first. With Units = index (2) the Percent family is hidden and refuses
+  // The plan's start/end/offset are percentages: a patch with one of them pins
+  // Units to percentage (1) first; any other patch leaves Units alone. With
+  // Units = index (2) the Percent family is hidden and refuses
   // setValue/setValueAtTime; AE 26.5.4 probed. Based On is NOT the units
   // property; it is "ADBE Text Range Type2" (1-4).
-  advanced.property(A.units).setValue(A.unitsByName.percentage);
+  if (own(patch, "start") || own(patch, "end") || own(patch, "offset"))
+    advanced.property(A.units).setValue(A.unitsByName.percentage);
   if (own(patch, "basedOn")) advanced.property(A.type).setValue(A.basedOnByName[patch.basedOn]);
   if (own(patch, "shape")) advanced.property(A.shape).setValue(A.shapesByName[patch.shape]);
   for (i = 0; i < fields.length; i += 1) {
@@ -13553,7 +13725,7 @@ function runRecolor(
     for (i = 0; i < op.layers.length; i += 1) {
       target = op.layers[i];
       if (own(target, "ref")) {
-        ident = "$ref:" + target.ref;
+        ident = targetIdentity(target);
         if (deletedMap && own(deletedMap, ident))
           fail("LAYER_NOT_FOUND", "Target layer was deleted earlier in the batch.");
         layer = targetsMap ? targetsMap[ident] : null;
@@ -15231,6 +15403,7 @@ function applyBatch(batch, result) {
       } catch (selectionError) {
         if (!caught) caught = selectionError;
       } finally {
+        batchRefAliases = {};
         try {
           undoEnd();
         } catch (undoError) {

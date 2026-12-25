@@ -600,3 +600,39 @@ test("setTextKeys keeps the layer name when AE renames implicitly named text", (
   assert.equal(result.status, "ok", JSON.stringify(result.error));
   assert.equal(f.evaluate(`${layer}.name`), "Title");
 });
+
+test("a selector patch without start, end or offset leaves the Units alone", () => {
+  const f = fixture();
+  const created = f.apply([
+    structuredClone(create),
+    {
+      op: "addTextAnimator",
+      layer: { ref: "title" },
+      ref: "anim",
+      name: null,
+      properties: { opacity: 0 },
+      selector: null
+    }
+  ]);
+  assert.equal(created.status, "ok", JSON.stringify(created.error));
+  const layerId = created.createdLayerIds[0]!;
+  const units = `app.project.layerByID(${layerId}).animators.nodes[0].selectors[0].units.value`;
+  const patch = (fields: Record<string, unknown>) =>
+    f.apply([
+      {
+        op: "setTextAnimatorSelector",
+        layer: { id: layerId },
+        animator: { index: 1 },
+        selector: 1,
+        patch: fields
+      } as BatchOperation
+    ]);
+  f.evaluate(`${units} = 2`);
+  const shaped = patch({ shape: "rampUp", basedOn: "words" });
+  assert.equal(shaped.status, "ok", JSON.stringify(shaped.error));
+  assert.equal(f.evaluate(units), 2);
+  // A percent value still needs the percentage family.
+  const valued = patch({ end: 40 });
+  assert.equal(valued.status, "ok", JSON.stringify(valued.error));
+  assert.equal(f.evaluate(units), 1);
+});

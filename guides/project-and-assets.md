@@ -60,7 +60,9 @@ Use a project plan (`target: {project: true, expectRevision}` from
 
 Keys, eases, tangents and roving are copied exactly; expressions only with
 `"expressions": true` when the user enabled them (see the `expressions` guide). Inside one comp
-the same ops work in a comp plan with `{id}` layers. `copyAnimation` of anchor,
+the same ops work in a comp plan with `{id}` layers. Copy in a later plan when this one already
+renames or creates layers a name pattern can match, or changes the structure, separation or
+expressions of what is copied. `copyAnimation` of anchor,
 position, scale or the whole transform needs both layers 2D or both 3D.
 
 ## Copy whole layers into another comp

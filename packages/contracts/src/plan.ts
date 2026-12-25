@@ -1652,7 +1652,9 @@ export function planOperations(
                 ease: key.ease
               }))
             }),
-        ...(style.opacity !== undefined || "group" in op ? { opacity: style.opacity ?? 100 } : {}),
+        ...(style.opacity !== undefined || "group" in op
+          ? { opacity: style.opacity === undefined ? 100 : style.opacity }
+          : {}),
         ...(op.op === "setStroke" && op.stroke.width !== undefined
           ? { width: op.stroke.width }
           : {}),

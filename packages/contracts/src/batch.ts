@@ -1916,12 +1916,14 @@ export const BATCH_CONTRACT = {
     "addTrimPaths",
     // A keyed shape modifier param replaces keys, like keyed paint or trim.
     "setShapeModifier",
+    "addShapeModifier",
     "setMaskKeys",
     "removeMask",
     // Stage 17 item 5 (D28): Source Text keys and animator selector keys are
     // retimed by offsetKeys/scaleKeyTiming like every other layer key.
     "setTextKeys",
     "setTextAnimatorSelector",
+    "addTextAnimator",
     "copyAnimation",
     "copyEffects",
     "fitFont",
@@ -1940,6 +1942,24 @@ export const BATCH_CONTRACT = {
     "addGradientFill",
     "addGradientStroke"
   ],
+  // copyAnimation preflights the native layers as they are before the batch, so
+  // these earlier operations on one of its layers, which change what exists
+  // under a copied path, send the copy to a later plan. setStroke counts only
+  // with dashes and setGradient only with a type: both show or hide properties.
+  copyStructure: {
+    vectorOperations: [
+      "addFill",
+      "addStroke",
+      "setStroke",
+      "addGradientFill",
+      "addGradientStroke",
+      "setGradient",
+      "addTrimPaths",
+      "addShapeModifier",
+      "removeShapeModifier"
+    ],
+    effectOperations: ["addEffect", "removeEffect", "setEffectOrder", "applyPreset", "copyEffects"]
+  },
   timeFactor: { min: 0.01, max: 100 },
   // Marker operations: markers per operation, comment length, AE label colours
   // (0 none, 1-16), the ownership parameter every created marker carries
@@ -5398,7 +5418,10 @@ export function batchProblem(
       }
     }
   }
-  return keyRetimeConflict(batch.operations as BatchOperation[]);
+  return (
+    keyRetimeConflict(batch.operations as BatchOperation[]) ??
+    copyStateConflict(batch.operations as BatchOperation[])
+  );
 }
 function effectProblem(
   op: Record<string, unknown>,
@@ -5834,11 +5857,16 @@ function keyRetimeConflict(operations: BatchOperation[]): AgentError | undefined
     )
       continue;
     if (
-      op.op === "setShapeModifier" &&
+      (op.op === "setShapeModifier" || op.op === "addShapeModifier") &&
       // A static [x, y] pair is an array too; keyed params are arrays of keys.
       !Object.values(op.params).some(
         (value) => Array.isArray(value) && typeof value[0] === "object" && value[0] !== null
       )
+    )
+      continue;
+    if (
+      op.op === "addTextAnimator" &&
+      ![op.selector?.start, op.selector?.end, op.selector?.offset].some(Array.isArray)
     )
       continue;
     if (op.op === "setShapeGeometry" && !isShapeGeometryKeyed(op.geometry)) continue;
@@ -5874,6 +5902,120 @@ function keyRetimeConflict(operations: BatchOperation[]): AgentError | undefined
     }
   }
   return undefined;
+}
+// A copy is preflighted against the native layers, which do not show the earlier
+// operations of the same batch. Refuse where those operations change what the
+// copy finds, instead of failing halfway or copying something else.
+function copyStateConflict(operations: BatchOperation[]): AgentError | undefined {
+  type CopyAnimation = Extract<BatchOperation, { op: "copyAnimation" }>;
+  const kept = new Map<string, string>(),
+    created = new Set<string>(),
+    clones = new Map<string, { origin: string; index: number }>();
+  const identity = (target: LayerTarget | CopyLayerTarget): string => {
+    if ("id" in target) return "id:" + target.id;
+    return kept.get("ref:" + target.ref) ?? "ref:" + target.ref;
+  };
+  // Whether an operation edits the layer; a clone also carries what its origin
+  // was given before the duplicate. null (a name pattern) means any layer.
+  const edits = (op: BatchOperation, at: number, layer: string | null): boolean => {
+    const targets = "layer" in op ? [op.layer] : op.op === "copyEffects" ? op.to : [];
+    if (layer === null || !Array.isArray(targets)) return true;
+    const names = targets.map(identity);
+    let name = layer,
+      before = operations.length;
+    for (;;) {
+      if (at < before && names.includes(name)) return true;
+      const clone = clones.get(name);
+      if (!clone) return false;
+      before = Math.min(before, clone.index);
+      name = clone.origin;
+    }
+  };
+  const under = (copy: CopyAnimation, root: string) =>
+    copy.properties.some((path) => path === root || path.startsWith(root + "/"));
+  const changes = (copy: CopyAnimation, op: BatchOperation, isTarget: boolean): boolean => {
+    const structure = BATCH_CONTRACT.copyStructure,
+      vectors = under(copy, BATCH_CONTRACT.shapes.root),
+      effects = under(copy, BATCH_CONTRACT.effects.parade);
+    if (op.op === "setSeparateDimensions")
+      return copy.properties.some(
+        (path) =>
+          path === "ADBE Transform Group" || path.startsWith("ADBE Transform Group/ADBE Position")
+      );
+    // An expression locks the target property; on the source it is read as is.
+    if (op.op === "setShapeExpression") return isTarget && op.expression !== null && vectors;
+    if (op.op === "setExpression") {
+      if (!isTarget || op.expression === null) return false;
+      if (!Array.isArray(op.property)) return effects;
+      const driven = op.property.join("/");
+      return under(copy, driven) || copy.properties.some((path) => driven.startsWith(path + "/"));
+    }
+    if (op.op === "applyPreset" && isTarget) return true;
+    if (op.op === "setStroke" && op.stroke.dashes === undefined) return false;
+    if (op.op === "setGradient" && op.gradient.type === undefined) return false;
+    return (
+      (vectors && (structure.vectorOperations as readonly string[]).includes(op.op)) ||
+      (effects && (structure.effectOperations as readonly string[]).includes(op.op))
+    );
+  };
+  for (const [index, op] of operations.entries()) {
+    if (op.op === "precompose" && op.moveAttributes === false)
+      kept.set("ref:" + op.ref, identity(op.layers[0]!));
+    else if (op.op === "duplicate")
+      clones.set("ref:" + op.ref, { origin: identity(op.layer), index });
+    else if ("ref" in op && op.op !== "addMask" && op.op !== "addTextAnimator")
+      created.add("ref:" + op.ref);
+    if (op.op !== "copyAnimation" && op.op !== "copyEffects") continue;
+    const earlier = operations.slice(0, index);
+    if (!Array.isArray(op.to)) {
+      const pattern = op.to;
+      if (earlier.some((entry) => changesPatternMatches(entry, pattern)))
+        return problem(
+          "VALIDATION_FAILED",
+          "An earlier operation of this plan renames or creates layers this name pattern can match; list the target layers, or copy in a later plan.",
+          index
+        );
+    }
+    if (op.op !== "copyAnimation") continue;
+    const layers = [
+      { name: identity(op.from) as string | null, isTarget: false },
+      ...(Array.isArray(op.to)
+        ? op.to.map((target) => ({ name: identity(target) as string | null, isTarget: true }))
+        : [{ name: null, isTarget: true }])
+    ];
+    for (const { name, isTarget } of layers) {
+      if (
+        name !== null &&
+        created.has(name) &&
+        (under(op, BATCH_CONTRACT.shapes.root) || under(op, BATCH_CONTRACT.effects.parade))
+      )
+        return problem(
+          "VALIDATION_FAILED",
+          "copyAnimation cannot check the shape contents or effects of a layer created in the same plan; copy in a later plan.",
+          index
+        );
+      if (earlier.some((entry, at) => changes(op, entry, isTarget) && edits(entry, at, name)))
+        return problem(
+          "VALIDATION_FAILED",
+          "An earlier operation of this plan changes the structure, separation or expressions of a copied property; copy in a later plan.",
+          index
+        );
+    }
+  }
+  return undefined;
+}
+// Names a name pattern would see differently than the preflight does.
+function changesPatternMatches(
+  op: BatchOperation,
+  pattern: { comps: number[]; match: string }
+): boolean {
+  if (op.op === "rename" || op.op === "convertToShapes" || op.op === "ownerAction") return true;
+  if (op.op === "copyLayers") return "ref" in op.comp || pattern.comps.includes(op.comp.id);
+  if (!("ref" in op) || !("name" in op) || op.op === "addTextAnimator") return false;
+  if (op.op === "createComp" || op.op === "createFolder") return false;
+  if (op.op === "placeItem" && op.comp && "id" in op.comp && !pattern.comps.includes(op.comp.id))
+    return false;
+  return typeof op.name !== "string" || wildcardMatches(pattern.match, op.name);
 }
 // Stage 17 item 6 (D32): shape geometry helpers shared across contracts, core and checks.
 const SHAPE_GEOMETRY_EASES = ["linear", "hold", "ease", "easeIn", "easeOut"];

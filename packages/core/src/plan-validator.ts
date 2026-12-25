@@ -18,6 +18,8 @@ import {
   agentError,
   contextProblem,
   isRangeSelector,
+  TEXT_SELECTORS_LIMIT,
+  wildcardMatches,
   findOwnerAction,
   keyedDashes,
   planProblem,
@@ -68,7 +70,7 @@ import { expressionsEnabled } from "./settings";
 export const EXPRESSIONS_OFF_HINT =
   'Expressions are off. Only the owner can turn them on: add "expressions": true to settings.json in the Motion MCP user data folder, then restart the panel or MCP server.';
 
-export function layerIdentity(target: LayerTarget): string {
+function targetIdentity(target: LayerTarget): string {
   return "id" in target ? "id:" + target.id : "ref:" + target.ref;
 }
 
@@ -280,7 +282,15 @@ function maskToken(target: MaskTarget): string {
 interface AnimatorSlot {
   token: string;
   name: string;
-  selectors: { range: boolean; keyed: boolean; expressionEnabled: boolean }[];
+  selectors: AnimatorSelector[];
+}
+type SelectorField = "start" | "end" | "offset";
+// Start, End and Offset each hold their own keys and expression.
+interface AnimatorSelector extends Record<SelectorField, PaintFlag> {
+  range: boolean;
+}
+function selectorFlag(state: PaintFlag = { keyed: false, expressionEnabled: false }): PaintFlag {
+  return { keyed: state.keyed, expressionEnabled: state.expressionEnabled };
 }
 export function animatorSlots(state: TextAnimatorsState | null): Model["animators"] {
   if (state === null) return null;
@@ -290,11 +300,9 @@ export function animatorSlots(state: TextAnimatorsState | null): Model["animator
     name: item.name,
     selectors: item.selectors.map((selector) => ({
       range: isRangeSelector(selector),
-      keyed: selector.start.keyed || selector.end.keyed || selector.offset.keyed,
-      expressionEnabled:
-        selector.start.expressionEnabled ||
-        selector.end.expressionEnabled ||
-        selector.offset.expressionEnabled
+      start: selectorFlag(selector.start),
+      end: selectorFlag(selector.end),
+      offset: selectorFlag(selector.offset)
     }))
   }));
 }
@@ -811,6 +819,29 @@ export function validatePlan(
       }
     ])
   );
+  // A precompose moveAttributes: false ref names its kept layer: both targets
+  // share one identity, so per-layer state never splits between them.
+  const keptAliases = new Map<string, string>();
+  const overLimit = new Map(
+    context.layers.flatMap((layer) =>
+      layer.overLimit ? [[layer.id, layer.overLimit] as const] : []
+    )
+  );
+  // Every layer an operation names passes here, so a layer whose keys were not
+  // read refuses before any rule can take it for an unkeyed one.
+  const refuseUnread = (id: number): void => {
+    const limit = overLimit.get(id);
+    if (limit?.keys)
+      reject(
+        "LIMIT_EXCEEDED",
+        `Layer ${id} ("${limit.name}") has ${limit.keys.count} keys on ${limit.keys.path}, more than the ${LIMITS.inspectKeys} an inspection reads, so a plan cannot use it. Plans that leave this layer out still work.`
+      );
+  };
+  const layerIdentity = (target: LayerTarget): string => {
+    if ("id" in target) refuseUnread(target.id);
+    const identity = targetIdentity(target);
+    return keptAliases.get(identity) ?? identity;
+  };
   // Stage 17 item 4 (D27): layers separated earlier in this plan, and the
   // synthetic X/Y child states synthesized for already-separated layers
   // (the normalized inspection reports the leader's dimensionsSeparated flag
@@ -890,6 +921,8 @@ export function validatePlan(
   // duration from the remap keys, so setTimeStretch cannot rescale them exactly.
   const remapOn = new Set<string>();
   const stretched = new Set<string>();
+  // Layers this plan leaves at a stretch other than 100, their clones included.
+  const offSpeed = new Set<string>();
   const customEasing = new Map<
     PropertyState,
     { timeSeconds: number; key: Extract<PlanKey, { ease: "custom" }> }[]
@@ -1077,7 +1110,7 @@ export function validatePlan(
           // same native ID, same transform/keys/masks, new source comp.
           const kept = targets[0]!;
           kept.state.type = "precomp";
-          models.set("ref:" + op.ref, kept);
+          keptAliases.set("ref:" + op.ref, layerIdentity(op.layers[0]!));
           continue;
         }
         for (const target of targets) target.alive = false;
@@ -1134,6 +1167,8 @@ export function validatePlan(
               "A layer remapped in this plan cannot be stretched; reset Time Remapping first."
             );
           stretched.add(identity);
+          if (op.percent === 100) offSpeed.delete(identity);
+          else offSpeed.add(identity);
           continue;
         }
         // AE remaps only a source with duration (a comp layer or timed footage);
@@ -1748,6 +1783,8 @@ export function validatePlan(
               "The inspected layer is missing or was deleted earlier in the plan."
             );
           if (holder.state.locked) reject("LAYER_LOCKED", "The inspected target is locked.");
+          if (offSpeed.has(layerIdentity(op.target.layer)))
+            reject("UNSUPPORTED", "Markers on time-stretched layers are unsupported.");
         }
         if (op.op === "addMarkers") {
           const frames = Math.round(context.comp.durationSeconds / context.comp.frameDuration);
@@ -1823,6 +1860,10 @@ export function validatePlan(
             }
           }
         }
+        // Names are known only for the layers past a limit; the host matches the rest.
+        if (!Array.isArray(op.to))
+          for (const [id, limit] of overLimit)
+            if (wildcardMatches(op.to.match, limit.name)) refuseUnread(id);
         if (Array.isArray(op.to)) {
           const targets = op.to.map((t) => resolve(toLocal(t)));
           if (op.op === "copyAnimation") {
@@ -2058,6 +2099,7 @@ export function validatePlan(
       if (op.op === "duplicate") {
         if (++layerCount > LIMITS.inspectLayers)
           reject("LIMIT_EXCEEDED", "Created layers would exceed the comp inspection limit.");
+        if (op.ref !== undefined && offSpeed.has(identity)) offSpeed.add("ref:" + op.ref);
         const clone = structuredClone(model.state);
         clone.id = 0;
         clone.owned = true;
@@ -2881,8 +2923,15 @@ export function validatePlan(
           reject("UNSUPPORTED", "Text animator edits require a text layer.");
         if (model.animators === null)
           reject("UNSUPPORTED", "This layer cannot hold text animators.");
-        if (model.animators === "incomplete")
-          reject("LIMIT_EXCEEDED", "The layer has more animators than the inspected bound.");
+        if (model.animators === "incomplete") {
+          const limit = model.state.overLimit;
+          reject(
+            "LIMIT_EXCEEDED",
+            limit?.selectors
+              ? `Layer ${model.state.id} ("${limit.name}") has a text animator with ${limit.selectors} selectors, more than the ${TEXT_SELECTORS_LIMIT} an inspection reads, so its animators cannot be edited.`
+              : "The layer has more animators than the inspected bound."
+          );
+        }
         const slots = model.animators;
         if (op.op === "addTextAnimator") {
           if (slots.length >= BATCH_CONTRACT.limits.inspectTextAnimators)
@@ -2893,7 +2942,14 @@ export function validatePlan(
           slots.push({
             token: op.ref === undefined ? "added" : "r:" + op.ref,
             name: op.name ?? "",
-            selectors: [{ range: true, keyed: false, expressionEnabled: false }]
+            selectors: [
+              {
+                range: true,
+                start: selectorFlag(),
+                end: selectorFlag(),
+                offset: selectorFlag()
+              }
+            ]
           });
           continue;
         }
@@ -2917,15 +2973,15 @@ export function validatePlan(
             "UNSUPPORTED",
             "Only Range selectors are writable; this selector is an Expression or Wiggly selector."
           );
-        if (selector.expressionEnabled)
-          reject("UNSUPPORTED", "Expression-driven selector properties are not writable.");
         for (const field of ["start", "end", "offset"] as const) {
           const value = op.patch[field];
           if (value === undefined) continue;
+          if (selector[field].expressionEnabled)
+            reject("UNSUPPORTED", "Expression-driven selector properties are not writable.");
           if (Array.isArray(value)) {
             for (const key of value) time(key.frame);
-            selector.keyed = true;
-          } else if (selector.keyed)
+            selector[field].keyed = true;
+          } else if (selector[field].keyed)
             reject("INVALID_VALUE", "Remove keys before setting a static selector value.");
         }
         continue;

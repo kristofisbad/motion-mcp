@@ -901,11 +901,13 @@ function compactLayer(layer: Record<string, JsonValue>): Record<string, JsonValu
   for (const property of (properties ?? []) as {
     path: string[];
     keys: unknown[];
+    keysOmitted?: number;
     expressionEnabled: boolean;
   }[]) {
     const alias = aliasByPath.get(property.path.join("/"));
     if (alias === undefined) continue;
-    if (property.keys.length > 0) keyed[alias] = property.keys.length;
+    const keys = property.keysOmitted ?? property.keys.length;
+    if (keys > 0) keyed[alias] = keys;
     if (property.expressionEnabled) expressions.push(alias);
   }
   return {

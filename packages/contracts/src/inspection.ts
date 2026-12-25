@@ -216,7 +216,13 @@ export interface LayerState {
   ownedMarkers?: number;
   // Native AVLayer.canSetCollapseTransformation; absent on cameras/lights and older hosts.
   canSetCollapseTransformation?: boolean;
+  // Present when the layer holds more than an inspection lists. With `keys` (a
+  // property path) its keys are unknown and every plan naming the layer refuses;
+  // with `selectors` only its text animators are. The name is for the refusal.
+  overLimit?: { name: string; keys?: { path: string; count: number }; selectors?: number };
 }
+// Selectors listed per text animator.
+export const TEXT_SELECTORS_LIMIT = 8;
 export interface PlanContext {
   schemaVersion: 1;
   hostSessionId: string;
@@ -444,7 +450,7 @@ export function textAnimatorsProblem(type: unknown, value: unknown): boolean {
       )
         return true;
     }
-    if (item.selectors.length > 8) return true;
+    if (item.selectors.length > TEXT_SELECTORS_LIMIT) return true;
     for (let s = 0; s < item.selectors.length; s += 1) {
       const selector = item.selectors[s];
       if (
@@ -884,6 +890,8 @@ export function contextProblem(value: unknown): AgentError | undefined {
       !markerCounts(layer, "markers") ||
       (layer.canSetCollapseTransformation !== undefined &&
         typeof layer.canSetCollapseTransformation !== "boolean") ||
+      (layer.overLimit !== undefined &&
+        (!object(layer.overLimit) || typeof layer.overLimit.name !== "string")) ||
       !object(layer.timing) ||
       ![layer.timing.startSeconds, layer.timing.inSeconds, layer.timing.outSeconds].every(
         (time) => typeof time === "number" && Number.isFinite(time)

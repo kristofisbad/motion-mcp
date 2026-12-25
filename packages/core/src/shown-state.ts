@@ -62,6 +62,7 @@ function animated(value: Record<string, unknown>): boolean {
   return (
     value.keyed === true ||
     value.expressionEnabled === true ||
+    typeof value.keysOmitted === "number" ||
     (Array.isArray(value.keys) && value.keys.length > 0) ||
     (typeof value.keys === "number" && value.keys > 0)
   );

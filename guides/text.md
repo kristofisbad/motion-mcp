@@ -31,7 +31,7 @@ Creating centered text is in `using-motion-mcp`; turning text into shapes is in
   `shape` is `square`, `rampUp`, `rampDown`, `triangle`, `round` or `smooth`;
   `start`/`end`/`offset` are percents (-10000..10000) or ascending
   `{frame, value, ease?}` keys (they are always written on the selector's
-  percent range, so the host keeps the range units on percentage). Animate the text itself with `setTextKeys`
+  percent range, so writing one sets the range units to percentage). Animate the text itself with `setTextKeys`
   (`keys: [{"frame": 0, "text": "HELLO"}, {"frame": 30, "text": "HELLO WORLD"}]`
   writes hold keys on Source Text).
 - Word reveal (or per-character colour): same animator with `basedOn: "words"`

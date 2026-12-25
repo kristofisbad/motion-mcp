@@ -594,3 +594,47 @@ test("setTextKeys schema pattern matches setText (rejects NUL, allows backslash/
   assert.equal(pattern.test("user 0 \\ path"), true);
   assert.equal(pattern.test("bad\u0000text"), false);
 });
+
+test("a keyed or driven selector field never blocks the other two", () => {
+  const animated = planContext();
+  const text = animated.layers[0]!;
+  const flat = { value: 0, keyed: false, expressionEnabled: false };
+  text.textAnimators = {
+    complete: true,
+    items: [
+      {
+        index: 1,
+        name: "Reveal",
+        properties: {},
+        selectors: [
+          {
+            index: 1,
+            basedOn: "characters",
+            units: "percentage",
+            shape: "square",
+            start: { value: 0, keyed: true, keys: 2, expressionEnabled: false },
+            end: flat,
+            offset: { ...flat, expressionEnabled: true }
+          }
+        ]
+      }
+    ]
+  };
+  assert.equal(contextProblem(animated), undefined);
+  const patch = (fields: Record<string, unknown>) =>
+    validatePlan(
+      editPlan(animated, [
+        {
+          op: "setTextAnimatorSelector",
+          layer: { id: text.id },
+          animator: { index: 1 },
+          patch: fields
+        } as PlanOperation
+      ]),
+      animated
+    )?.code;
+  assert.equal(patch({ end: 90 }), undefined);
+  assert.equal(patch({ shape: "triangle" }), undefined);
+  assert.equal(patch({ start: 10 }), "INVALID_VALUE");
+  assert.equal(patch({ offset: 10 }), "UNSUPPORTED");
+});

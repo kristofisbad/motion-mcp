@@ -549,18 +549,23 @@
     if (typeof property.expressionError === "string" && property.expressionError.length > 0)
       target.expressionError = property.expressionError.substr(0, 500);
   }
+  // A property with more keys than one inspection lists reports no keys and
+  // their count instead, so one heavy layer never hides the rest of its comp.
+  function keysOmitted(property) {
+    return property.numKeys > contract.limits.inspectKeys ? property.numKeys : 0;
+  }
   function propertySnapshot(layer, path, comp) {
     var property = layer,
       i,
       keys = [],
       value,
       roving = false,
+      omitted,
       dimensions,
       snap;
     for (i = 0; i < path.length && property; i += 1) property = property.property(path[i]);
     if (!property) return null;
-    if (property.numKeys > contract.limits.inspectKeys)
-      fail("LIMIT_EXCEEDED", "Property has too many keys for detailed inspection.");
+    omitted = keysOmitted(property);
     // AE's ES3 parser rejects the unparenthesized nested ternary emitted by
     // formatters here. Use explicit branches rather than relying on parentheses.
     dimensions = 0;
@@ -578,7 +583,7 @@
     } catch (readError) {
       value = null;
     }
-    for (i = 1; i <= property.numKeys; i += 1) {
+    for (i = 1; omitted === 0 && i <= property.numKeys; i += 1) {
       if (spatialValue(property) && property.keyRoving(i)) roving = true;
       keys[keys.length] = keyEasing(property, i, {
         timeSeconds: property.keyTime(i),
@@ -595,6 +600,7 @@
       rovingKeys: roving,
       dimensionsSeparated: !!(property.isSeparationLeader && property.dimensionsSeparated)
     };
+    if (omitted > 0) snap.keysOmitted = omitted;
     expressionMeta(property, comp, snap, function (v) {
       return propertyValue(v, dimensions);
     });
@@ -1072,10 +1078,8 @@
               keyedTruncated = true;
               return;
             }
-            if (prop.numKeys > contract.limits.inspectKeys)
-              fail("LIMIT_EXCEEDED", "A shape property has too many keys for inspection.");
             propKeys = [];
-            for (j = 1; j <= prop.numKeys; j += 1) {
+            for (j = 1; keysOmitted(prop) === 0 && j <= prop.numKeys; j += 1) {
               propKeys[propKeys.length] = keyEasing(prop, j, {
                 timeSeconds: prop.keyTime(j),
                 frame: prop.keyTime(j) / comp.frameDuration,
@@ -1095,6 +1099,7 @@
               keys: propKeys,
               expressionEnabled: !!prop.expressionEnabled
             };
+            if (keysOmitted(prop) > 0) kEntry.keysOmitted = prop.numKeys;
             expressionMeta(prop, comp, kEntry, function (v) {
               return shapePropertyValue(prop, v);
             });
@@ -1170,8 +1175,6 @@
       if (!settableEffectParam(property)) continue;
       if (out.length >= contract.batch.limits.effectParams)
         fail("LIMIT_EXCEEDED", "An effect has too many parameters for inspection.");
-      if (property.numKeys > contract.limits.inspectKeys)
-        fail("LIMIT_EXCEEDED", "An effect parameter has too many keys for inspection.");
       entry = {
         matchName: property.matchName,
         name: property.name,
@@ -1187,7 +1190,8 @@
       expressionMeta(property, comp, entry, function (v) {
         return effectParamValue(property, v, comp);
       });
-      for (j = 1; j <= property.numKeys; j += 1)
+      if (keysOmitted(property) > 0) entry.keysOmitted = property.numKeys;
+      for (j = 1; keysOmitted(property) === 0 && j <= property.numKeys; j += 1)
         entry.keys[entry.keys.length] = keyEasing(property, j, {
           timeSeconds: property.keyTime(j),
           frame: property.keyTime(j) / comp.frameDuration,
@@ -1574,6 +1578,7 @@
         if (
           snapshot.value === optSpec["default"] &&
           snapshot.keys.length === 0 &&
+          !own(snapshot, "keysOmitted") &&
           !snapshot.expressionEnabled
         )
           continue;
@@ -1718,7 +1723,14 @@
       layer = project().layerByID(ids[i]);
       if (!layer || !layer.containingComp || layer.containingComp.id !== comp.id)
         fail("LAYER_NOT_FOUND", "A requested layer is missing from the target comp.");
-      detail = layerDetail(layer, comp);
+      try {
+        detail = layerDetail(layer, comp);
+      } catch (detailError) {
+        // A refusal names its layer: the request may list a thousand of them.
+        if (detailError && detailError.agentCode === "LIMIT_EXCEEDED")
+          detailError.description += " Layer " + layer.id + ' ("' + layer.name + '").';
+        throw detailError;
+      }
       if (hasMeasure) detail.world = measureLayerWorld(layer, measureTime);
       if (params.pathPoints === true) detail.paths = pathPointsSnapshot(layer, comp);
       layers[layers.length] = detail;

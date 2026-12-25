@@ -4,6 +4,7 @@ import {
   LIMITS,
   OWNER_ACTIONS,
   PLAN_LIMITS,
+  TEXT_SELECTORS_LIMIT,
   agentError,
   contextProblem,
   isId,
@@ -15,6 +16,7 @@ import {
   type HostReply,
   type HostRequest,
   type JsonValue,
+  type LayerState,
   type OwnerAction,
   type PlanContext,
   type ProjectContext,
@@ -97,6 +99,38 @@ export function chunks(ids: number[], size: number = LIMITS.inspectChunk): numbe
   const out: number[][] = [];
   for (let index = 0; index < ids.length; index += size) out.push(ids.slice(index, index + size));
   return out;
+}
+// The most selectors on one text animator, when more than an inspection covers.
+function selectorsOverLimit(animators: JsonValue | undefined): number {
+  if (!isRecord(animators) || !Array.isArray(animators.items)) return 0;
+  const counts = animators.items.map((item) =>
+    isRecord(item) && Array.isArray(item.selectors) ? item.selectors.length : 0
+  );
+  const most = Math.max(0, ...counts);
+  return most > TEXT_SELECTORS_LIMIT ? most : 0;
+}
+// What the inspection left out of a layer, so one heavy layer stops only the
+// plans that name it, never every plan on its comp.
+function overLimit(layer: Record<string, JsonValue>): Pick<LayerState, "overLimit"> {
+  const heavy = (layer.properties as JsonValue[])
+    .map((property) => record(property))
+    .find((property) => typeof property.keysOmitted === "number");
+  const selectors = selectorsOverLimit(layer.textAnimators);
+  if (!heavy && selectors === 0) return {};
+  return {
+    overLimit: {
+      name: typeof layer.name === "string" ? layer.name : "",
+      ...(heavy
+        ? {
+            keys: {
+              path: (heavy.path as string[]).join("/"),
+              count: heavy.keysOmitted as number
+            }
+          }
+        : {}),
+      ...(selectors > 0 ? { selectors } : {})
+    }
+  };
 }
 // A multi-call read must describe ONE project revision and host session. Full
 // comp details are bounded by the inspection limit and read in revision-checked
@@ -218,6 +252,7 @@ export async function capturePlanContext(
       ...(entry.markers === undefined
         ? {}
         : { markers: entry.markers, ownedMarkers: entry.ownedMarkers }),
+      ...overLimit(entry),
       ...(typeof entry.canSetCollapseTransformation === "boolean"
         ? { canSetCollapseTransformation: entry.canSetCollapseTransformation }
         : {}),
@@ -385,7 +420,9 @@ export async function capturePlanContext(
                           const entry = record(param);
                           return {
                             matchName: entry.matchName,
-                            keyed: Array.isArray(entry.keys) ? entry.keys.length > 0 : entry.keys,
+                            keyed: Array.isArray(entry.keys)
+                              ? entry.keys.length > 0 || entry.keysOmitted !== undefined
+                              : entry.keys,
                             expressionEnabled: entry.expressionEnabled
                           };
                         })
@@ -441,46 +478,48 @@ export async function capturePlanContext(
         ? entry.textAnimators === undefined
           ? fail("PROTOCOL_MISMATCH", "Missing text animator inspection.")
           : entry.textAnimators
-        : {
-            complete: entry.textAnimators.complete,
-            items: Array.isArray(entry.textAnimators.items)
-              ? entry.textAnimators.items.map((value) => {
-                  const item = record(value);
-                  const propState = (raw: JsonValue | undefined) => {
-                    if (!isRecord(raw)) return raw;
-                    return {
-                      value: raw.value,
-                      keyed: raw.keyed,
-                      expressionEnabled: raw.expressionEnabled,
-                      ...(raw.keys !== undefined ? { keys: raw.keys } : {})
+        : selectorsOverLimit(entry.textAnimators) > 0
+          ? { complete: false, items: [] }
+          : {
+              complete: entry.textAnimators.complete,
+              items: Array.isArray(entry.textAnimators.items)
+                ? entry.textAnimators.items.map((value) => {
+                    const item = record(value);
+                    const propState = (raw: JsonValue | undefined) => {
+                      if (!isRecord(raw)) return raw;
+                      return {
+                        value: raw.value,
+                        keyed: raw.keyed,
+                        expressionEnabled: raw.expressionEnabled,
+                        ...(raw.keys !== undefined ? { keys: raw.keys } : {})
+                      };
                     };
-                  };
-                  const properties: Record<string, unknown> = {};
-                  if (isRecord(item.properties))
-                    for (const [key, raw] of Object.entries(item.properties))
-                      properties[key] = propState(raw);
-                  return {
-                    index: item.index,
-                    name: item.name,
-                    properties,
-                    selectors: Array.isArray(item.selectors)
-                      ? item.selectors.map((selector) => {
-                          const sel = record(selector);
-                          return {
-                            index: sel.index,
-                            basedOn: sel.basedOn,
-                            units: sel.units,
-                            shape: sel.shape,
-                            start: propState(sel.start),
-                            end: propState(sel.end),
-                            offset: propState(sel.offset)
-                          };
-                        })
-                      : item.selectors
-                  };
-                })
-              : entry.textAnimators.items
-          },
+                    const properties: Record<string, unknown> = {};
+                    if (isRecord(item.properties))
+                      for (const [key, raw] of Object.entries(item.properties))
+                        properties[key] = propState(raw);
+                    return {
+                      index: item.index,
+                      name: item.name,
+                      properties,
+                      selectors: Array.isArray(item.selectors)
+                        ? item.selectors.map((selector) => {
+                            const sel = record(selector);
+                            return {
+                              index: sel.index,
+                              basedOn: sel.basedOn,
+                              units: sel.units,
+                              shape: sel.shape,
+                              start: propState(sel.start),
+                              end: propState(sel.end),
+                              offset: propState(sel.offset)
+                            };
+                          })
+                        : item.selectors
+                    };
+                  })
+                : entry.textAnimators.items
+            },
       properties: entry.properties.map((item) => {
         const property = record(item);
         if (!Array.isArray(property.keys)) fail("PROTOCOL_MISMATCH", "Missing key inspection.");

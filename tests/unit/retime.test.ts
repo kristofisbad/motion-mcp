@@ -319,3 +319,53 @@ test("ES3 host leaves marker keys where they are", () => {
   assert.equal(host.apply([{ op: "offsetKeys", layer: { id: 431 }, frames: 3 }]).status, "ok");
   assert.equal(host.evaluate("Math.round(user.marker.keys[0].time*30)"), 5);
 });
+
+// Keyed additions write keys like their set forms; static ones do not.
+const selectorKeys = [
+  { frame: 0, value: 0, ease: "linear" },
+  { frame: 10, value: 100, ease: "linear" }
+];
+const animator = (selector: unknown) => ({
+  op: "addTextAnimator",
+  layer: { id: 431 },
+  ref: null,
+  name: null,
+  properties: { opacity: 0 },
+  selector
+});
+const modifier = (amount: unknown) => ({
+  op: "addShapeModifier",
+  layer: { id: 431 },
+  group: [],
+  type: "offsetPaths",
+  params: { amount }
+});
+for (const [name, op, conflicts] of [
+  ["a keyed text animator", animator({ offset: selectorKeys }), true],
+  ["a static text animator", animator({ offset: 20 }), false],
+  ["a keyed shape modifier", modifier(selectorKeys), true],
+  ["a static shape modifier", modifier(10), false]
+] as const)
+  test(`key retiming ${conflicts ? "refuses" : "allows"} ${name} on the same layer`, () => {
+    const operations = [{ op: "offsetKeys", layer: { id: 431 }, frames: 2 }, op];
+    const retimed = /retimed layer cannot/;
+    const node = batchProblem({
+      schemaVersion: 1,
+      taskId: "retime_check",
+      summary: "Retime check",
+      compId: 12,
+      expectRevision: "r1-retime",
+      operations
+    });
+    const host = native().apply(operations);
+    if (!conflicts) {
+      assert.equal(node, undefined);
+      assert.doesNotMatch(host.error?.message ?? "", retimed);
+      return;
+    }
+    for (const issue of [node, host.error]) {
+      assert.equal(issue?.code, "VALIDATION_FAILED");
+      assert.match(issue!.message, retimed);
+      assert.equal(issue!.operationIndex, 1);
+    }
+  });

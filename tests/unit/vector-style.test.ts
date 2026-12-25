@@ -2163,3 +2163,17 @@ test("Node batchProblem and ES3 validateBatch agree on which ops conflict with k
     }
   }
 });
+
+test("a null paint opacity is refused, never read as 100", () => {
+  const context = planContext();
+  for (const operation of [
+    { op: "setFill", group: [], index: 1, fill: { color: "#000000", opacity: null } },
+    { op: "setStroke", group: [], index: 1, stroke: { color: "#000000", width: 2, opacity: null } },
+    { op: "setFill", vector: [1], fill: { opacity: null } }
+  ]) {
+    const issue = planProblem(
+      editPlan(context, [{ layer: { id: 431 }, ...operation } as unknown as PlanOperation])
+    );
+    assert.equal(issue?.code, "INVALID_VALUE", JSON.stringify(operation));
+  }
+});

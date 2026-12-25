@@ -392,3 +392,62 @@ test("the native harness fixtures compile to batches with the intended operation
     ["linear", "hold", "linear"]
   );
 });
+
+test("markers refuse a layer stretched earlier in the plan", () => {
+  const context = footageContext();
+  const check = (operations: PlanOperation[]) =>
+    validatePlan(editPlan(context, operations), context);
+  const stretch = (percent: number): PlanOperation => ({
+    op: "setTimeStretch",
+    layer: { id: 501 },
+    percent
+  });
+  const mark = (layer: { id: number } | { ref: string }): PlanOperation => ({
+    op: "addMarkers",
+    target: { layer },
+    markers: [{ frame: 5 }]
+  });
+  const problem = check([stretch(200), mark({ id: 501 })]);
+  assert.equal(problem?.code, "UNSUPPORTED");
+  assert.equal(problem?.operationIndex, 1);
+  const clone = check([
+    stretch(200),
+    { op: "duplicate", layer: { id: 501 }, ref: "dup", name: "Dup" },
+    mark({ ref: "dup" })
+  ]);
+  assert.equal(clone?.code, "UNSUPPORTED");
+  assert.equal(clone?.operationIndex, 2);
+  assert.equal(check([stretch(100), mark({ id: 501 })]), undefined);
+});
+
+test("a kept precompose ref and its layer id share one plan state", () => {
+  const context = footageContext();
+  const keep: PlanOperation = {
+    op: "precompose",
+    layers: [{ id: 501 }],
+    ref: "kept",
+    name: "Kept",
+    moveAttributes: false
+  };
+  const remapped = validatePlan(
+    editPlan(context, [
+      { op: "setTimeRemap", layer: { id: 501 }, enabled: true },
+      keep,
+      { op: "setTimeStretch", layer: { ref: "kept" }, percent: 50 }
+    ]),
+    context
+  );
+  assert.equal(remapped?.code, "UNSUPPORTED");
+  // Moving the kept layer and its child together breaks no parent link.
+  const moved = validatePlan(
+    editPlan(context, [
+      { op: "setParent", layer: { id: 501 }, parent: { id: 431 } },
+      { op: "setParent", layer: { id: 501 }, parent: null },
+      keep,
+      { op: "setParent", layer: { id: 431 }, parent: { ref: "kept" } },
+      { op: "precompose", layers: [{ id: 501 }, { id: 431 }], ref: "all", name: "All" }
+    ]),
+    context
+  );
+  assert.equal(moved, undefined, moved?.message);
+});

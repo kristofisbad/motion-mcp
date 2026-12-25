@@ -1543,12 +1543,16 @@ function effectsData(layer: FakeLayer, frameDuration: number): JsonValue {
                   }
                 : {}),
               ...(param.expressionError ? { expressionError: param.expressionError } : {}),
-              keys: param.keys.map((key) => ({
-                timeSeconds: key.time,
-                frame: key.time / frameDuration,
-                value: structuredClone(key.value),
-                ...fakeEffectKeyEasing(key.ease)
-              }))
+              ...(param.keys.length > LIMITS.inspectKeys
+                ? { keys: [], keysOmitted: param.keys.length }
+                : {
+                    keys: param.keys.map((key) => ({
+                      timeSeconds: key.time,
+                      frame: key.time / frameDuration,
+                      value: structuredClone(key.value),
+                      ...fakeEffectKeyEasing(key.ease)
+                    }))
+                  })
             }))
     }))
   };
@@ -3328,12 +3332,17 @@ export class FakeAe implements PlanHost {
               dimensionsSeparated: property.dimensionsSeparated,
               canVaryOverTime: property.canVaryOverTime,
               rovingKeys: property.rovingKeys,
-              keys: property.keys.map((key) => ({
-                timeSeconds: key.time,
-                frame: key.time / comp.frameDuration,
-                value: optionValue(property, key.value),
-                ...fakeKeyEasing(property, key)
-              }))
+              // Past the limit the host reports the count instead of the keys.
+              ...(property.keys.length > LIMITS.inspectKeys
+                ? { keys: [], keysOmitted: property.keys.length }
+                : {
+                    keys: property.keys.map((key) => ({
+                      timeSeconds: key.time,
+                      frame: key.time / comp.frameDuration,
+                      value: optionValue(property, key.value),
+                      ...fakeKeyEasing(property, key)
+                    }))
+                  })
             })),
             ...(layer.text
               ? {
@@ -3681,6 +3690,8 @@ export class FakeAe implements PlanHost {
             const holder = models.get(identity(op.target.layer));
             if (!holder?.alive) reject("LAYER_NOT_FOUND", "Target missing or deleted.");
             if (holder.layer.locked) reject("LAYER_LOCKED", "Target is locked.");
+            if ((holder.layer.stretch ?? 100) !== 100)
+              reject("UNSUPPORTED", "Markers on time-stretched layers are unsupported.");
             editMarkers(op, (holder.layer.markers ??= []), comp);
           }
           continue;

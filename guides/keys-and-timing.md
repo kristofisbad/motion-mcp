@@ -32,7 +32,8 @@ ask you to remember their style). The eases, `custom` curves and stagger are in 
 
 ## Markers and beats
 
-- Markers: `{"op": "addMarkers", "target": {"comp": true}, "markers": [{"frame":
+- Markers (add them before stretching: a stretched layer refuses them):
+  `{"op": "addMarkers", "target": {"comp": true}, "markers": [{"frame":
 0, "comment": "1.1", "label": 1}, {"frame": 24, "comment": "1.2"}]}` adds comp
   markers; `"target": {"layer": {"id": 12}}` (or `{"ref"}`) adds layer markers.
   `frame` and `duration` are comp frames (frame + duration inside the comp),

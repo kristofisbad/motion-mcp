@@ -149,14 +149,20 @@ for (const [setup, method, params, expected] of [
   ["layer.containingComp = { id: 99 }", "inspectLayers", { layerIds: [431] }, "LAYER_NOT_FOUND"],
   ["app.fonts = null", "listFonts", {}, "UNSUPPORTED"],
   ["app.effects = null", "listEffects", {}, "UNSUPPORTED"],
-  ["comp.numLayers = 1001", "inspectComp", {}, "LIMIT_EXCEEDED"],
-  ["position.numKeys = 2001", "inspectLayers", {}, "LIMIT_EXCEEDED"]
+  ["comp.numLayers = 1001", "inspectComp", {}, "LIMIT_EXCEEDED"]
 ] as const)
   test("read-only refusal " + expected + " / " + setup, () => {
     const { call, context } = fixture();
     runInContext(setup, context);
     assert.equal(call(method, params).error?.code, expected);
   });
+test("a property past the key limit reports its key count, not a refusal", () => {
+  const { call, context } = fixture();
+  runInContext("position.numKeys = 2001", context);
+  const result = call("inspectLayers", {});
+  assert.equal(result.error, undefined);
+  assert.match(JSON.stringify(result.data), /"keysOmitted":2001/);
+});
 test("a refusal names the host functions that refused it; a native error names its line and file", () => {
   const { call, context } = fixture();
   runInContext(

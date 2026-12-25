@@ -489,3 +489,201 @@ test("ES3 host stretches a layer whose remapping the same batch switched off", (
   assert.equal(f.evaluate("app.project.layerByID(" + plateId + ").timeRemapEnabled"), false);
   assert.equal(f.evaluate("app.project.layerByID(" + plateId + ").stretch"), 50);
 });
+
+// One kept layer addressed by its ID and by its precompose ref is one effect,
+// mask and copy target: the tokens of both must move together.
+function keptPlate(effects: string[]) {
+  const f = native();
+  const placed = f.apply([
+    place("plate", f.sourceComp()),
+    ...effects.map((effect) => ({
+      op: "addEffect",
+      layer: { ref: "plate" },
+      effect,
+      effectRef: null,
+      name: null,
+      params: []
+    }))
+  ]);
+  assert.equal(placed.status, "ok", JSON.stringify(placed.error));
+  const id = placed.createdLayerIds[0]!;
+  const keep = {
+    op: "precompose",
+    layers: [{ id }],
+    ref: "kept",
+    name: "Kept",
+    moveAttributes: false
+  };
+  const effectsNow = () =>
+    f.evaluate<string>(
+      "app.project.layerByID(" +
+        id +
+        ").effects.nodes.map(function (n) { return n.matchName + ':' + n.enabled; }).join(',')"
+    );
+  return { f, id, keep, effectsNow };
+}
+
+test("ES3 host keeps one effect order for a kept precompose layer named by id and ref", () => {
+  const { f, id, keep, effectsNow } = keptPlate(["ADBE Gaussian Blur 2", "ADBE Ramp"]);
+  const kept = { ref: "kept" };
+  const result = f.apply([
+    keep,
+    // The first touch by ID used to start a second order next to the ref's.
+    {
+      op: "setEffectEnabled",
+      layer: { id },
+      effect: { index: 2, matchName: "ADBE Ramp" },
+      enabled: true
+    },
+    { op: "addEffect", layer: kept, effect: "ADBE Ramp", effectRef: "a", name: null, params: [] },
+    {
+      op: "addEffect",
+      layer: kept,
+      effect: "ADBE Gaussian Blur 2",
+      effectRef: "b",
+      name: null,
+      params: []
+    },
+    {
+      op: "removeEffect",
+      layer: { id },
+      effect: { index: 1, matchName: "ADBE Gaussian Blur 2" }
+    },
+    { op: "setEffectEnabled", layer: kept, effect: { ref: "a" }, enabled: false },
+    // The inspected index still names the second inspected effect.
+    {
+      op: "setEffectParams",
+      layer: { id },
+      effect: { index: 2, matchName: "ADBE Ramp" },
+      params: [{ param: "ADBE Ramp-0002", value: "#FF0000" }]
+    }
+  ]);
+  assert.equal(result.status, "ok", JSON.stringify(result.error));
+  assert.equal(effectsNow(), "ADBE Ramp:true,ADBE Ramp:false,ADBE Gaussian Blur 2:true");
+  assert.deepEqual(
+    JSON.parse(
+      f.evaluate(
+        "JSON.stringify(app.project.layerByID(" +
+          id +
+          ").effects.nodes.slice(0, 2).map(function (n) { return n.params[1].value; }))"
+      )
+    ),
+    [
+      [1, 0, 0, 1],
+      [0, 0, 0, 1]
+    ]
+  );
+});
+
+test("ES3 host keeps one mask order for a kept precompose layer named by id and ref", () => {
+  const { f, id, keep } = keptPlate([]);
+  const box = (size: number) => ({
+    vertices: [
+      [0, 0],
+      [size, 0],
+      [size, size]
+    ],
+    inTangents: [
+      [0, 0],
+      [0, 0],
+      [0, 0]
+    ],
+    outTangents: [
+      [0, 0],
+      [0, 0],
+      [0, 0]
+    ],
+    closed: true
+  });
+  const mask = (layer: unknown, ref: string | null, size: number) => ({
+    op: "addMask",
+    layer,
+    ref,
+    mask: { shape: { path: box(size) } }
+  });
+  const first = f.apply([mask({ id }, null, 10)]);
+  assert.equal(first.status, "ok", JSON.stringify(first.error));
+  const result = f.apply([
+    keep,
+    mask({ ref: "kept" }, "a", 20),
+    mask({ ref: "kept" }, "b", 30),
+    { op: "removeMask", layer: { id }, mask: { index: 1 } },
+    { op: "removeMask", layer: { ref: "kept" }, mask: { ref: "a" } }
+  ]);
+  assert.equal(result.status, "ok", JSON.stringify(result.error));
+  assert.equal(f.evaluate("app.project.layerByID(" + id + ").masks.numProperties"), 1);
+  assert.equal(
+    f.evaluate(
+      "app.project.layerByID(" +
+        id +
+        ").masks.property(1).property('ADBE Mask Shape').value.vertices[1][0]"
+    ),
+    30
+  );
+});
+
+test("copyEffects sees a kept precompose layer's earlier copies through id and ref", () => {
+  const { f, id, keep, effectsNow } = keptPlate(["ADBE Gaussian Blur 2"]);
+  const other = f.apply([
+    place("other", f.sourceComp()),
+    {
+      op: "addEffect",
+      layer: { ref: "other" },
+      effect: "ADBE Ramp",
+      effectRef: null,
+      name: null,
+      params: []
+    }
+  ]);
+  const to = other.createdLayerIds[0]!;
+  const copy = (from: unknown, target: unknown) => ({
+    op: "copyEffects",
+    from,
+    to: [target],
+    effects: null,
+    keys: true,
+    replace: false
+  });
+  const before = f.revision();
+  const refused = f.apply([keep, copy({ id: to }, { ref: "kept" }), copy({ id: to }, { id })]);
+  assert.equal(refused.error?.code, "VALIDATION_FAILED", JSON.stringify(refused));
+  assert.equal(refused.error?.partialChanges, false);
+  assert.equal(f.revision(), before);
+  assert.equal(effectsNow(), "ADBE Gaussian Blur 2:true");
+});
+
+test("markers refuse a layer stretched earlier in the same batch, and its clone", () => {
+  const f = native();
+  const placed = f.apply([place("plate", f.sourceComp())]);
+  assert.equal(placed.status, "ok", JSON.stringify(placed.error));
+  const layer = { id: placed.createdLayerIds[0]! };
+  const stretch = { op: "setTimeStretch", layer, percent: 200 };
+  const mark = (target: unknown) => ({
+    op: "addMarkers",
+    target: { layer: target },
+    markers: [{ frame: 5, comment: "", duration: 0, label: 0 }],
+    replaceOwned: false
+  });
+  const duplicate = { op: "duplicate", layer, ref: "dup", name: "Dup" };
+  const before = f.revision();
+  for (const operations of [
+    [stretch, mark(layer)],
+    [mark(layer), stretch, mark(layer)],
+    [stretch, duplicate, mark({ ref: "dup" })]
+  ]) {
+    const result = f.apply(operations);
+    assert.equal(result.error?.code, "UNSUPPORTED", JSON.stringify(result));
+    assert.match(result.error!.message, /Markers on time-stretched layers/);
+    assert.equal(result.error?.partialChanges, false);
+    assert.equal(f.revision(), before);
+  }
+  // A stretch of 100 leaves the layer at normal speed.
+  const same = f.apply([{ op: "setTimeStretch", layer, percent: 100 }, mark(layer)]);
+  assert.equal(same.status, "ok", JSON.stringify(same.error));
+  // Marking first is fine: the markers follow the stretch.
+  const marked = f.apply([{ ...mark(layer), replaceOwned: true }, stretch]);
+  assert.equal(marked.status, "ok", JSON.stringify(marked.error));
+  // The clone of a layer that was already stretched refuses too.
+  const clone = f.apply([duplicate, mark({ ref: "dup" })]);
+  assert.equal(clone.error?.code, "UNSUPPORTED", JSON.stringify(clone));
+});
