@@ -211,6 +211,24 @@ export function serializeKeyFile({ provider, baseUrl, key, model, images }) {
   return JSON.stringify(body, null, 2) + "\n";
 }
 
+// Requests use redirect: "manual", so a redirect is never followed (it could
+// carry the key to another server). Chromium then answers with an opaque
+// response, Node with the redirect itself.
+export function isRedirect(response) {
+  return response.type === "opaqueredirect" || [301, 302, 303, 307, 308].includes(response.status);
+}
+export function redirectMessage(provider, label = PROVIDERS[provider].label) {
+  return provider === "custom"
+    ? "This address redirects to another address, and the key was not sent there. " +
+        "Type the final address as the server URL."
+    : label +
+        " answered with a redirect to another address, and the key was not sent there. " +
+        "A proxy or a Wi-Fi sign-in page may be in the way.";
+}
+// Chromium can hide a redirect behind a plain network failure.
+export const UNREACHABLE_CUSTOM_HINT =
+  "Check the server URL: if it redirects to another address, type the final one.";
+
 // GET <baseUrl>/models -> sorted chat-model ids that can call tools, where the
 // provider says which can. Errors carry the HTTP status only, never the key.
 // Uses AbortController + setTimeout (CEP Chromium 99 has no AbortSignal.timeout).
@@ -231,15 +249,20 @@ export async function fetchModels({ fetch, baseUrl, key, provider, signal, timeo
   try {
     let response;
     try {
-      // A redirect could carry the key to another server.
       response = await fetch(baseUrl + "/models", {
         headers,
-        redirect: "error",
+        redirect: "manual",
         signal: controller.signal
       });
     } catch {
-      throw new Error("Could not reach " + PROVIDERS[provider].label + " to list its models.");
+      throw new Error(
+        "Could not reach " +
+          PROVIDERS[provider].label +
+          " to list its models." +
+          (provider === "custom" ? " " + UNREACHABLE_CUSTOM_HINT : "")
+      );
     }
+    if (isRedirect(response)) throw new Error(redirectMessage(provider));
     if (!response.ok)
       throw new Error(
         PROVIDERS[provider].label +

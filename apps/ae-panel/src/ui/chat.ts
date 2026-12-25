@@ -11,7 +11,7 @@ import {
   type ModelCaps,
   type ThinkingLevel
 } from "../agent/thinking";
-import { sameServer } from "../../../../scripts/api-providers.mjs";
+import { sameServer, validModelId } from "../../../../scripts/api-providers.mjs";
 import {
   CLAUDE_MODELS,
   CREDITS_CLAUDE_MODEL,
@@ -899,6 +899,8 @@ export function startChat(
                 return;
               }
               modelList = list;
+              // The model last reported may belong to the provider before.
+              reported = null;
               applyStoredApiModel();
               showModel();
               syncStartScreen();
@@ -2036,6 +2038,10 @@ export function startChat(
       pending.clear();
       endTurn();
       setBusy(false);
+      if (applyModelAfterTurn) {
+        applyStoredApiModel();
+        showModel();
+      }
       void refreshComps().then(nameChanges);
     } else if (event.type === "exit" && event.code !== 0 && event.code !== null && event.detail)
       line("error", "The assistant exited: " + event.detail.slice(-300));
@@ -2150,29 +2156,34 @@ export function startChat(
         refreshOpenModelPage();
       });
   }
-  // The remembered API model for a provider, only when it still lists it (or, for
-  // Anthropic, still accepts it).
+  // The provider of the list, else of the key file (no list yet, or it failed).
+  function apiProvider(): string | null {
+    return modelList?.provider ?? readKeyStatusSafe().provider;
+  }
+  // The remembered API model for a provider. Only a list that loaded can say the
+  // provider no longer has it (Anthropic: whether it still accepts it).
   function storedApiModel(provider: string): string | null {
     const saved = storedAny(API_MODEL_KEY + provider);
-    if (modelList === null || saved === null) return null;
-    const accepted =
-      modelList.models.includes(saved) || (provider === "anthropic" && knownClaudeModel(saved));
-    return accepted ? saved : null;
+    if (saved === null || !validModelId(saved)) return null;
+    if (provider === "anthropic") return knownClaudeModel(saved) ? saved : null;
+    if (modelList === null || modelList.error) return saved;
+    return modelList.models.includes(saved) ? saved : null;
   }
-  // The API model is remembered per provider and restored only when the
-  // provider still lists it; otherwise its key-file default applies.
+  // The API model is remembered per provider; without one the key-file default
+  // applies, never the model of the provider before.
+  let applyModelAfterTurn = false;
   function applyStoredApiModel(): void {
-    if (modelList === null || modelList.provider === null) return;
+    applyModelAfterTurn = false;
     if ((agent?.backend ?? "subscription") !== "api") return;
-    const choice = storedApiModel(modelList.provider) ?? modelList.defaultModel;
-    if (choice !== null) {
-      try {
-        agent?.setModel(choice);
-      } catch {
-        // Busy: the choice applies from the next message anyway.
-      }
+    const provider = apiProvider();
+    if (provider === null) return;
+    try {
+      agent?.setModel(storedApiModel(provider) ?? modelList?.defaultModel ?? null);
+    } catch {
+      // Busy: tried again when the reply ends.
+      applyModelAfterTurn = true;
     }
-    reconcileEffort();
+    if (modelList !== null) reconcileEffort();
   }
   // Other providers' ids on the pill: the part after the last "/", cut short.
   function shortModelId(id: string): string {
@@ -2265,11 +2276,12 @@ export function startChat(
       effort = stored(EFFORT_KEY, EFFORTS),
       backend = stored(BACKEND_KEY, BACKENDS);
     const api = !subscriptionAvailable || backend === "api";
-    // With the list already loaded, the API backend starts on the remembered
-    // (or default) model of the current provider.
+    // The API backend starts on the remembered (or default) model of the
+    // current provider, also before its list has arrived.
+    const provider = api ? apiProvider() : null;
     const apiModel =
-      api && modelList !== null && modelList.provider !== null
-        ? (storedApiModel(modelList.provider) ?? modelList.defaultModel ?? undefined)
+      provider !== null
+        ? (storedApiModel(provider) ?? modelList?.defaultModel ?? undefined)
         : undefined;
     agent = runner!.createAgent(
       {
@@ -2315,8 +2327,8 @@ export function startChat(
     try {
       agent?.setModel(model);
       if ((agent?.backend ?? "subscription") === "api") {
-        const provider = modelList?.provider;
-        if (provider !== null && provider !== undefined) remember(API_MODEL_KEY + provider, model);
+        const provider = apiProvider();
+        if (provider !== null) remember(API_MODEL_KEY + provider, model);
       } else remember(MODEL_KEY, model);
       reconcileEffort();
     } catch (error) {
@@ -2348,7 +2360,8 @@ export function startChat(
     // A fresh list on every switch to API key: the key file may have changed
     // (npm run panel:api-key) or the last attempt failed.
     if (backend === "api" && !modelsLoading) modelList = null;
-    if (backend !== "api") reconcileEffort();
+    if (backend === "api") applyStoredApiModel();
+    else reconcileEffort();
     showModel();
     syncStartScreen();
     if (backend === "api") ensureModels();

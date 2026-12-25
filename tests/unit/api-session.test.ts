@@ -657,10 +657,10 @@ test("system prompt uses ask_comp_settings instruction only when the tool is pre
   assert.ok(!PANEL_PROMPT.includes("ask_comp_settings"), "Claude Code prompt stays unchanged");
 });
 
-test("long session with 5 renders sends only the newest 2 images to Anthropic while keeping stored history", async () => {
+test("long session with 13 renders goes back to the newest 2 images for Anthropic while keeping stored history", async () => {
   const dir = mkdtempSync(join(tmpdir(), "api-session-prune-"));
   const replies: Reply[] = [];
-  for (let i = 1; i <= 5; i++) {
+  for (let i = 1; i <= 13; i++) {
     replies.push({
       content: [
         { type: "tool_use", id: `toolu_${i}`, name: "ae_render_frame", input: { frame: i } }
@@ -695,12 +695,12 @@ test("long session with 5 renders sends only the newest 2 images to Anthropic wh
     emit: () => undefined
   });
 
-  await session.send("render 5 frames");
-  assert.equal(seen.length, 6);
+  await session.send("render 13 frames");
+  assert.equal(seen.length, 14);
 
   const sentImages: string[] = [];
   let prunedNotes = 0;
-  for (const msg of seen[5].messages as { role: string; content: unknown }[]) {
+  for (const msg of seen[13].messages as { role: string; content: unknown }[]) {
     if (msg.role !== "user" || !Array.isArray(msg.content)) continue;
     for (const block of msg.content as { type?: string; content?: unknown }[]) {
       if (block.type !== "tool_result" || !Array.isArray(block.content)) continue;
@@ -714,14 +714,14 @@ test("long session with 5 renders sends only the newest 2 images to Anthropic wh
       }
     }
   }
-  assert.deepEqual(sentImages, ["ANTHROPIC_IMG_4", "ANTHROPIC_IMG_5"]);
-  assert.equal(prunedNotes, 3);
+  assert.deepEqual(sentImages, ["ANTHROPIC_IMG_12", "ANTHROPIC_IMG_13"]);
+  assert.equal(prunedNotes, 11);
   // Pruning changes earlier turns, so every request asks to drop the thinking
   // bound to them instead of failing with a 400.
   for (const params of seen) assert.deepEqual(params.thinking, DROP_CHANGED_THINKING);
 
   const stored = readFileSync(join(dir, `${session.id}.json`), "utf8");
-  for (let i = 1; i <= 5; i++) {
+  for (let i = 1; i <= 13; i++) {
     assert.ok(stored.includes(`ANTHROPIC_IMG_${i}`), `stored session keeps ANTHROPIC_IMG_${i}`);
   }
   // Sanity-check direct export doesn't mutate its input.

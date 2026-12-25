@@ -2,8 +2,16 @@
 // OpenAI-compatible /chat/completions endpoint via Node 22 fetch + SSE and
 // emits Anthropic-shaped stream events so the panel runner keeps one path.
 import { createHash } from "node:crypto";
-import type { KeyConfig } from "../../../../scripts/api-providers.mjs";
 import {
+  isRedirect,
+  redirectMessage,
+  UNREACHABLE_CUSTOM_HINT,
+  type KeyConfig
+} from "../../../../scripts/api-providers.mjs";
+import {
+  interruptedReply,
+  isBrokenStream,
+  isUnreachable,
   MAX_TOKENS,
   type ContentBlock,
   type MessageParam,
@@ -30,6 +38,11 @@ const MAX_RETRY_AFTER_S = 20;
 const DEFAULT_IDLE_TIMEOUT_MS = 120_000;
 const NO_IMAGE_TOOL_NOTE =
   "(The frame image is not shown: this model cannot see images. Judge the frame from the Check: warnings.)";
+// Stand-ins for the assistant message strict providers want after tool results.
+export const FRAMES_FOLLOW_TEXT = "(The frames follow.)";
+export const NO_REPLY_TEXT = "(This reply was interrupted.)";
+// finish_reason values for a reply the provider itself broke off.
+const BROKEN_OFF = new Set(["error", "insufficient_system_resource"]);
 const NO_IMAGE_USER_NOTE = "(An image was attached, but this model cannot see images.)";
 
 export function redactKey(text: string, key: string): string {
@@ -80,11 +93,15 @@ function toParts(content: string | Record<string, unknown>[]): Record<string, un
 }
 
 // Strict-alternation providers (Mistral, llama.cpp/vLLM) reject consecutive
-// user messages, so coalesce adjacent user turns into one.
+// user messages, so coalesce adjacent user turns into one. Several also refuse a
+// user message right after a tool message (mistral-common before 1.12, the
+// Mistral chat templates of local servers), so an assistant message goes between.
 function pushUserMessage(
   out: Record<string, unknown>[],
-  content: string | Record<string, unknown>[]
+  content: string | Record<string, unknown>[],
+  afterTool = NO_REPLY_TEXT
 ): void {
+  if (out[out.length - 1]?.role === "tool") out.push({ role: "assistant", content: afterTool });
   const prev = out[out.length - 1];
   if (!prev || prev.role !== "user") {
     out.push({ role: "user", content });
@@ -143,13 +160,17 @@ export function toChatMessages(
           });
         }
         if (images && pendingImages.length > 0) {
-          pushUserMessage(out, [
-            { type: "text", text: "Frames from the tool results above." },
-            ...pendingImages.map((img) => ({
-              type: "image_url",
-              image_url: { url: dataUrl(img) }
-            }))
-          ]);
+          pushUserMessage(
+            out,
+            [
+              { type: "text", text: "Frames from the tool results above." },
+              ...pendingImages.map((img) => ({
+                type: "image_url",
+                image_url: { url: dataUrl(img) }
+              }))
+            ],
+            FRAMES_FOLLOW_TEXT
+          );
         }
       }
 
@@ -208,6 +229,8 @@ export function toChatMessages(
           });
         }
       }
+      // Only thinking (a chat that began on Claude): nothing left to send.
+      if (texts.length === 0 && toolCalls.length === 0) continue;
       const assistantMsg: Record<string, unknown> = {
         role: "assistant",
         content: texts.length > 0 ? texts.join("\n") : null
@@ -424,8 +447,9 @@ export function createOpenAiApi(config: KeyConfig, options?: OpenAiApiOptions): 
               method: "POST",
               headers,
               body: bodyJson,
-              // A redirect could carry the key to another server.
-              redirect: "error",
+              // Never followed: a redirect could carry the key to another
+              // server. "manual" (not "error") so it can be named below.
+              redirect: "manual",
               signal: controller.signal
             });
           } catch (error) {
@@ -436,12 +460,15 @@ export function createOpenAiApi(config: KeyConfig, options?: OpenAiApiOptions): 
               await sleepWithSignal(sleep, BACKOFF_MS[attempt]!, signal);
               continue;
             }
+            if (config.provider === "custom" && isUnreachable(error))
+              throw new Error(`Could not reach ${config.label}. ${UNREACHABLE_CUSTOM_HINT}`);
             if (error instanceof Error)
               throw new Error(redactKey(error.message, config.key).slice(0, 300));
             throw error;
           }
 
           if (signal?.aborted) throw abortError();
+          if (isRedirect(response)) throw new Error(redirectMessage(config.provider, config.label));
 
           if (!response.ok) {
             if (attempt < MAX_RETRIES && RETRY_STATUSES.has(response.status)) {
@@ -645,7 +672,7 @@ export function createOpenAiApi(config: KeyConfig, options?: OpenAiApiOptions): 
           let buffer = "";
           let rawBody = "";
           const rawBodyCap = 64 * 1024;
-          let doneStream = false;
+          let doneStream = false; // [DONE] was read
 
           try {
             while (!doneStream) {
@@ -675,7 +702,10 @@ export function createOpenAiApi(config: KeyConfig, options?: OpenAiApiOptions): 
               buffer += tailText;
               if (buffer.length > 0) {
                 for (const line of buffer.split("\n")) {
-                  if (processLine(line)) break;
+                  if (processLine(line)) {
+                    doneStream = true;
+                    break;
+                  }
                 }
               }
             }
@@ -691,6 +721,7 @@ export function createOpenAiApi(config: KeyConfig, options?: OpenAiApiOptions): 
               await sleepWithSignal(sleep, BACKOFF_MS[attempt]!, signal);
               continue;
             }
+            if (isBrokenStream(error)) throw interruptedReply(config.label);
             if (error instanceof Error) {
               const sanitized = redactKey(error.message, config.key).slice(0, 300);
               const status = (error as { status?: unknown }).status;
@@ -727,6 +758,14 @@ export function createOpenAiApi(config: KeyConfig, options?: OpenAiApiOptions): 
             throw new Error(`${config.label} sent a reply this panel could not read.`);
           }
 
+          // Providers end with a finish_reason, [DONE] or both. With neither, the
+          // connection was cut and even readable tool arguments may be partial.
+          if (
+            (finishReason === null && !doneStream) ||
+            (finishReason !== null && BROKEN_OFF.has(finishReason))
+          )
+            throw interruptedReply(config.label);
+
           if (usage !== null) {
             const u = usage as { prompt_tokens?: number; completion_tokens?: number };
             emit({
@@ -758,7 +797,8 @@ export function createOpenAiApi(config: KeyConfig, options?: OpenAiApiOptions): 
 
           let stopReason: string;
           if (sawRefusal || finishReason === "content_filter") stopReason = "refusal";
-          else if (finishReason === "length") stopReason = "max_tokens";
+          else if (finishReason === "length" || finishReason === "model_length")
+            stopReason = "max_tokens";
           else if (finishReason === "tool_calls" || finishReason === "function_call")
             stopReason = "tool_use";
           else if (sortedCalls.length > 0) stopReason = "tool_use";

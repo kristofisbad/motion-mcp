@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import {
   createOpenAiApi,
+  FRAMES_FOLLOW_TEXT,
   mapToolCallId,
   toChatMessages
 } from "../../apps/ae-panel/src/agent/api-openai";
@@ -655,8 +656,10 @@ test("image tool result: images=true adds one user message after tool messages; 
   const msgsTrue = sTrue.requests[1]!.body.messages;
   assert.equal(msgsTrue[3].role, "tool");
   assert.equal(msgsTrue[3].content, "Check: ok");
-  assert.equal(msgsTrue[4].role, "user");
-  assert.deepEqual(msgsTrue[4].content, [
+  // Strict providers refuse a user message right after a tool message.
+  assert.deepEqual(msgsTrue[4], { role: "assistant", content: FRAMES_FOLLOW_TEXT });
+  assert.equal(msgsTrue[5].role, "user");
+  assert.deepEqual(msgsTrue[5].content, [
     { type: "text", text: "Frames from the tool results above." },
     { type: "image_url", image_url: { url: "data:image/png;base64,iVBORw0KGgo=" } }
   ]);
@@ -744,9 +747,10 @@ test("stored Anthropic session with thinking, toolu_ ids and image result conver
   assert.equal(sent[3].role, "tool");
   assert.equal(sent[3].tool_call_id, mappedId);
   assert.equal(sent[3].content, "Error: warning");
-  assert.equal(sent.length, 5);
-  assert.equal(sent[4].role, "user");
-  assert.deepEqual(sent[4].content, [
+  assert.equal(sent.length, 6);
+  assert.equal(sent[4].role, "assistant");
+  assert.equal(sent[5].role, "user");
+  assert.deepEqual(sent[5].content, [
     { type: "text", text: "Frames from the tool results above." },
     { type: "image_url", image_url: { url: "data:image/png;base64,PNGDATA" } },
     { type: "text", text: "continue" }
@@ -769,8 +773,8 @@ test("request body fields match preset: stream_options, reasoning_effort, maxTok
   assert.equal(b1.max_completion_tokens, MAX_TOKENS);
   assert.equal("$schema" in b1.tools[0].function.parameters, false);
   assert.equal(s1.requests[0]!.headers["authorization"], "Bearer " + FAKE_KEY);
-  // A redirect is an error: following it could carry the key to another server.
-  assert.equal(s1.requests[0]!.redirect, "error");
+  // A redirect is never followed: that could carry the key to another server.
+  assert.equal(s1.requests[0]!.redirect, "manual");
 
   // Mistral non-reasoning model with high effort -> no reasoning_effort, no stream_options, no max_completion_tokens
   const s2 = setupSession(

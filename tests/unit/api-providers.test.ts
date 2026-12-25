@@ -249,10 +249,10 @@ test("fetchModels sends Bearer header only when key is set and never leaks key i
     provider: "ollama"
   });
   assert.equal(calls[1]?.headers.authorization, undefined);
-  // A redirect is an error: following it could carry the key to another server.
+  // A redirect is never followed: that could carry the key to another server.
   assert.deepEqual(
     calls.map((call) => call.redirect),
-    ["error", "error"]
+    ["manual", "manual"]
   );
 
   const authFailFetch: typeof globalThis.fetch = (async () =>

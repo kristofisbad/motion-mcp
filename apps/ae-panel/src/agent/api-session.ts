@@ -122,36 +122,46 @@ export const STOPPED =
 export const NOT_RUN = "This call was cut off before its input was complete and was not run.";
 export const INVALID_JSON_ARGS = "The call's arguments were not valid JSON; it was not run.";
 export const MAX_HISTORY_IMAGE_RESULTS = 2;
+// Claude chats let frames pile up to this many before going back to the newest
+// two. Dropping one changes the history from there on: the rest is resent at
+// 1.25x the input price and its thinking is lost, while keeping a frame (about
+// 450 tokens at 768 px) costs 0.1x or less per request. Counting both, 10 to 14
+// is cheapest. 12 also fits two results of the render tool's 6 images and stays
+// under the 20 images from which Claude limits image size more strictly.
+export const MAX_CLAUDE_HISTORY_IMAGES = 12;
 export const PRUNED_IMAGE_NOTE =
   "[Earlier rendered frame removed to save tokens; render again if needed.]";
 
-// Keep image parts only for the newest `keepNewest` tool results that carry
-// images; older image parts become a short text note so long sessions do not
-// resend every past render on every round. Does not mutate `messages`.
+// Older image parts become a short text note so long sessions do not resend
+// every past render on every round. Once the images kept so far pass
+// `maxImages`, only the newest `keepNewest` tool results keep theirs (with 0:
+// on every render). Replayed from the start, so the same history always gives
+// the same result. Does not mutate `messages`.
 export function pruneToolResultImages(
   messages: MessageParam[],
-  keepNewest = MAX_HISTORY_IMAGE_RESULTS
+  keepNewest = MAX_HISTORY_IMAGE_RESULTS,
+  maxImages = 0
 ): MessageParam[] {
-  const imageLocations: { msgIdx: number; blockIdx: number }[] = [];
+  const pruned: { msgIdx: number; blockIdx: number }[] = [];
+  const kept: { msgIdx: number; blockIdx: number; images: number }[] = [];
   for (let msgIdx = 0; msgIdx < messages.length; msgIdx++) {
     const msg = messages[msgIdx]!;
     if (msg.role !== "user" || !Array.isArray(msg.content)) continue;
     for (let blockIdx = 0; blockIdx < msg.content.length; blockIdx++) {
       const block = msg.content[blockIdx] as unknown as Record<string, unknown>;
-      if (
-        block.type === "tool_result" &&
-        Array.isArray(block.content) &&
-        (block.content as Record<string, unknown>[]).some((part) => part.type === "image")
-      ) {
-        imageLocations.push({ msgIdx, blockIdx });
-      }
+      if (block.type !== "tool_result" || !Array.isArray(block.content)) continue;
+      const images = (block.content as Record<string, unknown>[]).filter(
+        (part) => part.type === "image"
+      ).length;
+      if (images === 0) continue;
+      kept.push({ msgIdx, blockIdx, images });
+      if (kept.reduce((sum, entry) => sum + entry.images, 0) > maxImages)
+        pruned.push(...kept.splice(0, Math.max(0, kept.length - keepNewest)));
     }
   }
-  if (imageLocations.length <= keepNewest) return messages;
-  const pruneCount = imageLocations.length - Math.max(0, keepNewest);
+  if (pruned.length === 0) return messages;
   const pruneByMsg = new Map<number, Set<number>>();
-  for (let i = 0; i < pruneCount; i++) {
-    const loc = imageLocations[i]!;
+  for (const loc of pruned) {
     let set = pruneByMsg.get(loc.msgIdx);
     if (!set) {
       set = new Set<number>();
@@ -202,26 +212,41 @@ export function pruneSessions(dir: string, now: number): void {
       }
 }
 // A process stopped mid-call leaves tool_use blocks without results; answer
-// them so the history stays valid and the model knows to inspect again.
+// them right after the call, wherever it is, so the history stays valid and the
+// model knows to inspect again. Returns `messages` itself when nothing is missing.
 export function repairHistory(messages: MessageParam[], reason = STOPPED): MessageParam[] {
-  const last = messages[messages.length - 1];
-  if (last?.role !== "assistant" || !Array.isArray(last.content)) return messages;
-  const pending = last.content.filter(
-    (block): block is Anthropic.Beta.Messages.BetaToolUseBlockParam => block.type === "tool_use"
-  );
-  if (pending.length === 0) return messages;
-  return [
-    ...messages,
-    {
-      role: "user",
-      content: pending.map((block): ToolResult => ({
+  const out: MessageParam[] = [];
+  let repaired = false;
+  for (let i = 0; i < messages.length; i++) {
+    const message = messages[i]!;
+    out.push(message);
+    if (message.role !== "assistant" || !Array.isArray(message.content)) continue;
+    const next = messages[i + 1];
+    const answers =
+      next?.role === "user" && Array.isArray(next.content)
+        ? next.content.filter((block): block is ToolResult => block.type === "tool_result")
+        : [];
+    const missing = message.content
+      .filter(
+        (block): block is Anthropic.Beta.Messages.BetaToolUseBlockParam =>
+          block.type === "tool_use" && !answers.some((answer) => answer.tool_use_id === block.id)
+      )
+      .map((block): ToolResult => ({
         type: "tool_result",
         tool_use_id: block.id,
         is_error: true,
         content: reason
-      }))
+      }));
+    if (missing.length === 0) continue;
+    repaired = true;
+    if (answers.length === 0) out.push({ role: "user", content: missing });
+    else {
+      // All results of one assistant message belong in one user message.
+      out.push({ role: "user", content: [...missing, ...(next!.content as ContentBlock[])] });
+      i++;
     }
-  ];
+  }
+  return repaired ? out : messages;
 }
 // MCP tool content -> stored tool_result content (text and PNG/JPEG renders).
 type ResultBlocks = Exclude<ToolResult["content"], string | undefined>;
@@ -361,7 +386,14 @@ export function createApiSession(options: ApiSessionOptions): ApiSession {
               model,
               system,
               tools,
-              messages: pruneToolResultImages(messages),
+              messages:
+                options.api.provider === "anthropic"
+                  ? pruneToolResultImages(
+                      messages,
+                      MAX_HISTORY_IMAGE_RESULTS,
+                      MAX_CLAUDE_HISTORY_IMAGES
+                    )
+                  : pruneToolResultImages(messages),
               effort: options.effort
             },
             (event) => {
@@ -509,6 +541,27 @@ export function createApiSession(options: ApiSessionOptions): ApiSession {
     }
   };
 }
+// A reply whose stream ended before the provider said it was finished.
+export function interruptedReply(label: string): Error {
+  return new Error(
+    `The reply from ${label} was cut off before it was complete, so nothing from it was run. Try again.`
+  );
+}
+// The connection was lost while a reply streamed, in the words of undici,
+// Chromium and the Anthropic SDK (a stream without its last event).
+export function isBrokenStream(error: unknown): boolean {
+  return (
+    error instanceof Error &&
+    /^(terminated|network error)$|^(request|stream) ended without /i.test(error.message)
+  );
+}
+// No answer at all, in the words of Node, undici, Chromium and the SDK.
+export function isUnreachable(error: unknown): boolean {
+  return (
+    error instanceof Error &&
+    /connect|network|ENOTFOUND|ECONNRE|ETIMEDOUT|fetch failed|failed to fetch/i.test(error.message)
+  );
+}
 // Error text for the panel. Errors carry the HTTP status and the provider's
 // message, never request headers or the API key.
 export function describeError(error: unknown, label = "The provider"): string {
@@ -522,11 +575,7 @@ export function describeError(error: unknown, label = "The provider"): string {
     return `${label} is overloaded or unavailable. Try again in a moment.`;
   if (typeof status === "number")
     return `${label} returned ${status}: ${String((error as Error).message).slice(0, 300)}`;
-  if (
-    error instanceof Error &&
-    /connect|network|ENOTFOUND|ECONNRE|ETIMEDOUT|fetch failed/i.test(error.message)
-  )
-    return `Could not reach ${label}.`;
+  if (isUnreachable(error)) return `Could not reach ${label}.`;
   return error instanceof Error ? error.message.slice(0, 300) : "The request failed.";
 }
 

@@ -12,6 +12,7 @@ import {
 } from "@motion-mcp/contracts";
 import type * as BridgeModule from "../bridge/embedded";
 import { cepExtensionPath, cepPickedImagePath } from "./cep-path";
+import { blockFileDrops } from "./drop-guard";
 import { createBusyFlag } from "./host-busy";
 import { startChat, type Chat, type CompEntry, type PanelContext } from "./chat";
 
@@ -33,6 +34,7 @@ declare global {
     };
   }
 }
+blockFileDrops(window);
 const statusNode = document.querySelector<HTMLElement>("#status");
 const taskNode = document.querySelector<HTMLElement>("#task");
 const cancelNode = document.querySelector<HTMLButtonElement>("#cancel");

@@ -1,7 +1,14 @@
 // Anthropic Messages adapter (Stage 18, D37): wraps the Anthropic beta
 // Messages stream behind ModelApi with the same wire format shipped in Stage 11.
 import type Anthropic from "@anthropic-ai/sdk";
-import { MAX_TOKENS, type ContentBlock, type MessageParam, type ModelApi } from "./api-session";
+import {
+  interruptedReply,
+  isBrokenStream,
+  MAX_TOKENS,
+  type ContentBlock,
+  type MessageParam,
+  type ModelApi
+} from "./api-session";
 import { thinkingLevelsForModel, type ThinkingLevel } from "./thinking";
 
 type Params = Anthropic.Beta.Messages.MessageCreateParamsNonStreaming;
@@ -113,10 +120,16 @@ export function createAnthropicApi(
           throw err;
         }
         const message = await stream.finalMessage();
+        // The SDK hands back a half message without an error when the stream
+        // ends early; only a finished one carries a stop reason.
+        if (!message.stop_reason) throw interruptedReply("Anthropic");
         return {
           content: message.content as unknown as ContentBlock[],
-          stopReason: message.stop_reason ?? "end_turn"
+          stopReason: message.stop_reason
         };
+      } catch (error) {
+        if (!signal?.aborted && isBrokenStream(error)) throw interruptedReply("Anthropic");
+        throw error;
       } finally {
         signal?.removeEventListener("abort", onAbort);
       }

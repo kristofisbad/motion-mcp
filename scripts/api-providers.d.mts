@@ -52,4 +52,7 @@ export function fetchModels(input: {
   signal?: AbortSignal;
   timeoutMs?: number;
 }): Promise<string[]>;
+export function isRedirect(response: Response): boolean;
+export function redirectMessage(provider: ProviderId, label?: string): string;
+export const UNREACHABLE_CUSTOM_HINT: string;
 export function filterModels(body: unknown): string[];

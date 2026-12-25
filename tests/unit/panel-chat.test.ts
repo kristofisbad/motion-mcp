@@ -2987,3 +2987,147 @@ test("Stop and New chat while waiting settle the request as skipped and clear th
   ]);
   assert.equal(elements.approval!.hidden, true);
 });
+
+// A key file whose provider and default model the test can change.
+function keyedRunner(models: ModelList | (() => Promise<ModelList>), provider: string) {
+  const { module, state } = fakeRunner(false, models);
+  const key = { hasKey: true, provider, label: provider, baseUrl: null, model: null };
+  return { runner: { ...module, readKeyStatus: () => ({ ...key }) }, state, key };
+}
+const MISTRAL_NO_DEFAULT: ModelList = { ...MISTRAL_LIST, defaultModel: null };
+
+test("the remembered API model is used before the model list arrives, even while a reply runs", async () => {
+  const { startChat } = await import("../../apps/ae-panel/src/ui/chat");
+  let arrive!: (list: ModelList) => void;
+  const { runner, state } = keyedRunner(() => new Promise((r) => (arrive = r)), "mistral");
+  const { elements } = setup();
+  const { storage } = storageOf([["ae-motion-agent.apiModel.mistral", "mistral-large-latest"]]);
+  startChat(() => runner, "C:/ext", { host: fakeHost().host, storage });
+  assert.equal(state.configs[0]!.apiModel, "mistral-large-latest");
+  state.busy = true;
+  arrive(MISTRAL_NO_DEFAULT);
+  await tick();
+  assert.equal(elements["settings-label"]!.textContent, "mistral-large-latest");
+});
+
+test("a list that arrives during a reply still replaces a model the provider dropped", async () => {
+  const { startChat } = await import("../../apps/ae-panel/src/ui/chat");
+  let arrive!: (list: ModelList) => void;
+  const { runner, state } = keyedRunner(() => new Promise((r) => (arrive = r)), "mistral");
+  const create = runner.createAgent;
+  runner.createAgent = (config, onEvent) => {
+    const agent = create(config, onEvent);
+    const set = agent.setModel;
+    agent.setModel = (next) => {
+      if (state.busy) throw new Error("Change this after the current reply.");
+      set(next);
+    };
+    return agent;
+  };
+  setup();
+  const { storage } = storageOf([["ae-motion-agent.apiModel.mistral", "gone-model"]]);
+  startChat(() => runner, "C:/ext", { host: fakeHost().host, storage });
+  state.busy = true;
+  arrive(MISTRAL_LIST);
+  await tick();
+  assert.deepEqual(state.models, []);
+  state.busy = false;
+  state.emit({ type: "turn-end", ok: true, error: null });
+  assert.deepEqual(state.models, ["ministral-8b-latest"]);
+});
+
+test("a failed model list keeps the remembered model, also for a new chat", async () => {
+  const { startChat } = await import("../../apps/ae-panel/src/ui/chat");
+  const failed = [
+    { ...MISTRAL_LIST, models: ["ministral-8b-latest"], error: "Could not reach Mistral." },
+    // The time limit answers without naming the provider.
+    { provider: null, label: null, models: [], defaultModel: null, images: false, error: "Slow." }
+  ];
+  for (const list of failed) {
+    const { runner, state } = keyedRunner(list, "mistral");
+    const { elements } = setup();
+    const { storage } = storageOf([["ae-motion-agent.apiModel.mistral", "mistral-large-latest"]]);
+    startChat(() => runner, "C:/ext", { host: fakeHost().host, storage });
+    await tick();
+    assert.equal(elements["settings-label"]!.textContent, "mistral-large-latest");
+    elements["new-chat"]!.click();
+    await tick();
+    assert.equal(state.configs.at(-1)!.apiModel, "mistral-large-latest");
+    assert.equal(elements["settings-label"]!.textContent, "mistral-large-latest");
+  }
+});
+
+test("switching the key to another provider drops the old provider's model", async () => {
+  const { startChat } = await import("../../apps/ae-panel/src/ui/chat");
+  for (const [provider, expected, label] of [
+    ["xai", null, "Default"],
+    ["groq", "groq-model", "groq-model"]
+  ] as const) {
+    let list: ModelList = MISTRAL_NO_DEFAULT;
+    const { runner, state, key } = keyedRunner(async () => list, "mistral");
+    const { elements } = setup();
+    const { storage } = storageOf([
+      ["ae-motion-agent.apiModel.mistral", "mistral-large-latest"],
+      ["ae-motion-agent.apiModel.groq", "groq-model"]
+    ]);
+    const withForm = {
+      ...runner,
+      PROVIDERS: { mistral: { label: "Mistral", baseUrl: "https://api.mistral.ai/v1" } },
+      saveKeyFile: () => key
+    };
+    startChat(() => withForm, "C:/ext", { host: fakeHost().host, storage });
+    await tick();
+    state.emit({
+      type: "started",
+      sessionId: "s",
+      model: "mistral-large-latest",
+      provider: "mistral"
+    });
+    elements["settings-button"]!.click();
+    elements.popup!.children[0]!.click();
+    key.provider = provider;
+    list = {
+      provider,
+      label: provider,
+      models: ["groq-model", "x-1"],
+      defaultModel: null,
+      images: false
+    };
+    const isSave = (node: Node) => node.tag === "button" && node.textContent === "Save";
+    findAll(elements.popup!, isSave)[0]!.click();
+    await tick();
+    assert.equal(state.models.at(-1), expected);
+    assert.equal(elements["settings-label"]!.textContent, label);
+  }
+});
+
+test("files dropped outside the composer never reach the browser", async () => {
+  const { blockFileDrops } = await import("../../apps/ae-panel/src/ui/drop-guard");
+  const listeners = new Map<string, (event: unknown) => void>();
+  blockFileDrops({
+    addEventListener: (name: string, listener: (event: unknown) => void) =>
+      void listeners.set(name, listener)
+  } as unknown as Window);
+  assert.deepEqual([...listeners.keys()], ["dragenter", "dragover", "drop"]);
+  for (const [name, listener] of listeners) {
+    const event = {
+      type: name,
+      defaultPrevented: false,
+      dataTransfer: { dropEffect: "copy" },
+      preventDefault() {
+        this.defaultPrevented = true;
+      }
+    };
+    listener(event);
+    assert.equal(event.defaultPrevented, true);
+    assert.equal(event.dataTransfer.dropEffect, "none");
+    // The composer already took this one: its drop stays allowed.
+    const taken = { ...event, defaultPrevented: true, dataTransfer: { dropEffect: "copy" } };
+    listener(taken);
+    assert.equal(taken.dataTransfer.dropEffect, "copy");
+  }
+  // The page installs it before anything that can fail, such as the chat.
+  const page = readFileSync("apps/ae-panel/src/ui/index.ts", "utf8");
+  const at = page.indexOf("blockFileDrops(window)");
+  assert.ok(at > 0 && at < page.indexOf("startChat(requireNode"));
+});
