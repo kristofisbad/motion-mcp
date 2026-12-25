@@ -12,6 +12,7 @@ import {
   BUILD_ID,
   EDIT_PLAN_SCHEMA,
   agentError,
+  expressionTextProblem,
   type EditPlan,
   type ToolResult
 } from "@motion-mcp/contracts";
@@ -26,6 +27,7 @@ import { catalogParam, effectParamValue } from "../../packages/core/src/plan-eff
 import {
   createAeMcpServer,
   EFFECTS_GUIDE_URI,
+  RECIPES_GUIDE_URI,
   EXPRESSIONS_GUIDE_URI,
   GUIDE_URI,
   OWNER_TOOLS_GUIDE_URI,
@@ -550,7 +552,8 @@ const TOPIC_GUIDES = [
   "keys-and-timing",
   "layers-and-comps",
   "cameras-and-3d",
-  "project-and-assets"
+  "project-and-assets",
+  "recipes"
 ];
 test("the usage and self-check guides are served as resources and prompts", async () => {
   const { client } = await connect(new FakeAe());
@@ -621,8 +624,15 @@ test("the usage and self-check guides are served as resources and prompts", asyn
   assert.match(effectsGuide, /Linear Wipe.*maps to comp x/s);
   const effectsPrompt = await client.getPrompt({ name: "effects" });
   assert.equal((effectsPrompt.messages[0]!.content as { text: string }).text, effectsGuide);
-  // Every effect matchName, param and value in guides/effects.md must exist in the catalog.
-  for (const match of effectsGuide.matchAll(/```json\n([\s\S]*?)\n```/g)) {
+  const recipes = (
+    (await client.readResource({ uri: RECIPES_GUIDE_URI })).contents[0] as { text: string }
+  ).text;
+  // Every expression in guides/recipes.md must pass the scanner setExpression runs.
+  const expressions = [...recipes.matchAll(/```js\n([\s\S]*?)\n```/g)].map((match) => match[1]!);
+  assert.ok(expressions.length > 10);
+  for (const text of expressions) assert.equal(expressionTextProblem(text), undefined, text);
+  // Every effect matchName, param and value in both guides must exist in the catalog.
+  for (const match of (effectsGuide + "\n" + recipes).matchAll(/```json\n([\s\S]*?)\n```/g)) {
     const snippet = JSON.parse(match[1]!) as Record<string, unknown>;
     const effectEntries: {
       effect: string;

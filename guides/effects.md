@@ -41,7 +41,8 @@ parameter names and ranges with `ae_describe_effect` when in doubt.
 "A & B Colors", "Color A": "#FF8800"}}`. Name parameters by matchName or exact
   name; values use the native units and ranges from `ae_describe_effect`
   (numbers, `true`/`false` checkboxes, dropdown item names or 1-based indexes,
-  `"#RRGGBB"`, `[x, y]` layer-space points, `{"id"}`/`{"ref"}`/`null` for layer
+  `"#RRGGBB"`, `[x, y]` layer-space points (comp-space on shape and text
+  layers), `{"id"}`/`{"ref"}`/`null` for layer
   parameters such as Displacement Map Layer). Params are written in the given
   order. At most 16 effects per layer and 64 effect operations per plan.
 - Edit an effect: address it by `{"ref": "glow"}` (created earlier in the

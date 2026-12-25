@@ -111,6 +111,7 @@ import sceneGuide from "../../../guides/scene-building.md";
 import recreationGuide from "../../../guides/recreation-workflow.md";
 import ownerToolsGuide from "../../../guides/owner-tools.md";
 import effectsGuide from "../../../guides/effects.md";
+import recipesGuide from "../../../guides/recipes.md";
 import expressionsGuide from "../../../guides/expressions.md";
 import textGuide from "../../../guides/text.md";
 import shapesGuide from "../../../guides/shapes-and-masks.md";
@@ -120,7 +121,7 @@ import camerasGuide from "../../../guides/cameras-and-3d.md";
 import projectGuide from "../../../guides/project-and-assets.md";
 
 export const SERVER_INSTRUCTIONS = `Motion MCP controls the user's open After Effects project through validated plans. You never send scripts.
-Workflow: find the comp with ae_list_comps when the user names one, call ae_inspect_comp (or ae_status for new comps) and ae_inspect_layers for the layers you edit, then write ONE EditPlan and call ae_apply_plan. Use dryRun to check a plan without changing AE. Read ${"`"}motion-mcp://guides/using-motion-mcp${"`"} first; its index names the guide for each kind of task (text, shapes-and-masks, keys-and-timing, layers-and-comps, cameras-and-3d, project-and-assets, effects, expressions): read that one before such a plan. When layers should follow a leader's animation, react to a moving layer, or move as a carousel, use the owner action from ${"`"}motion-mcp://guides/owner-tools${"`"}; never key it by hand. After visual changes follow ${"`"}motion-mcp://guides/self-check${"`"}: read Check warnings, ae_render_frame, fix at most twice, then stop. To recreate a reference image or video, follow ${"`"}motion-mcp://guides/recreation-workflow${"`"} (video: every frame).
+Workflow: find the comp with ae_list_comps when the user names one, call ae_inspect_comp (or ae_status for new comps) and ae_inspect_layers for the layers you edit, then write ONE EditPlan and call ae_apply_plan. Use dryRun to check a plan without changing AE. Read ${"`"}motion-mcp://guides/using-motion-mcp${"`"} first; its index names the guide for each kind of task (text, shapes-and-masks, keys-and-timing, layers-and-comps, cameras-and-3d, project-and-assets, effects, expressions, recipes): read that one before such a plan. When layers should follow a leader's animation, react to a moving layer, or move as a carousel, use the owner action from ${"`"}motion-mcp://guides/owner-tools${"`"}; never key it by hand. After visual changes follow ${"`"}motion-mcp://guides/self-check${"`"}: read Check warnings, ae_render_frame, fix at most twice, then stop. To recreate a reference image or video, follow ${"`"}motion-mcp://guides/recreation-workflow${"`"} (video: every frame).
 - Address existing layers by their numeric id from the inspection ({"id": 431}); layers created in the same plan by {"ref": "name"}. Never guess ids or use names as identity.
 - target: {"compId", "expectRevision"} from ae_inspect_comp; after an applied plan, the result's revision is that comp's new expectRevision, and after a project plan that creates comps, each new comp's revision is in data.createdCompRevisions[compId]. Any applied plan changes every other comp's revision, but an older revision still works while nothing the plan uses (its layers, their parents and mattes, comp settings) changed; STALE_STATE names what to inspect again. Project targets {"project": true, "expectRevision": projectRevision from ae_status, ae_list_comps or ae_list_items} run createComp, createFolder, moveItems, renameItem, importFile, placeItem, replaceFootage, copyLayers, or cross-comp copyAnimation / copyEffects / recolor / createImage (with like) (addressing layers as {"compId", "id"} or {"comps", "match"}).
 - Frames are integers at the comp's real frame rate; colors are "#RRGGBB"; text fonts must be exact PostScript names from ae_list_fonts.
@@ -152,6 +153,7 @@ export const SCENE_GUIDE_URI = "motion-mcp://guides/scene-building";
 export const RECREATION_GUIDE_URI = "motion-mcp://guides/recreation-workflow";
 export const OWNER_TOOLS_GUIDE_URI = "motion-mcp://guides/owner-tools";
 export const EFFECTS_GUIDE_URI = "motion-mcp://guides/effects";
+export const RECIPES_GUIDE_URI = "motion-mcp://guides/recipes";
 export const EXPRESSIONS_GUIDE_URI = "motion-mcp://guides/expressions";
 export const TEXT_GUIDE_URI = "motion-mcp://guides/text";
 export const SHAPES_GUIDE_URI = "motion-mcp://guides/shapes-and-masks";
@@ -2742,6 +2744,15 @@ export function createAeMcpServer(host: PlanHost, options: ServerOptions = {}): 
         "Project folders and renaming, importing and replacing files, placing comps, copying animation, effects or layers between comps.",
       mimeType: "text/markdown",
       text: projectGuide
+    },
+    {
+      uri: RECIPES_GUIDE_URI,
+      name: "recipes",
+      title: "Recipes for product videos",
+      description:
+        "Tested builds: glass, card shadow and gradient, a button that fits its label, clicks, camera push, button to next scene, moving cut, connector line, liquid neck, soft background, picture reveals.",
+      mimeType: "text/markdown",
+      text: recipesGuide
     }
   ];
   server.setRequestHandler(ListResourcesRequestSchema, () => ({

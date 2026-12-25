@@ -26,7 +26,9 @@ Creating centered text is in `using-motion-mcp`; turning text into shapes is in
   then `{"op": "addTextAnimator", "layer": {"ref": "title"}, "ref": "type",
 "name": "Typewriter", "properties": {"opacity": 0}, "selector": {"basedOn":
 "characters", "shape": "square", "start": 0, "end": 100, "offset": [{"frame": 0,
-"value": 100, "ease": "linear"}, {"frame": 24, "value": 0, "ease": "easeOut"}]}}`.
+"value": 0, "ease": "linear"}, {"frame": 24, "value": 100, "ease": "linear"}]}}`.
+  The selected characters are the hidden ones, so the offset runs 0 to 100;
+  100 to 0 erases the text from its end.
   `basedOn` is `characters`, `charactersExcludingSpaces`, `words` or `lines`;
   `shape` is `square`, `rampUp`, `rampDown`, `triangle`, `round` or `smooth`;
   `start`/`end`/`offset` are percents (-10000..10000) or ascending
@@ -34,12 +36,15 @@ Creating centered text is in `using-motion-mcp`; turning text into shapes is in
   percent range, so writing one sets the range units to percentage). Animate the text itself with `setTextKeys`
   (`keys: [{"frame": 0, "text": "HELLO"}, {"frame": 30, "text": "HELLO WORLD"}]`
   writes hold keys on Source Text).
-- Word reveal (or per-character colour): same animator with `basedOn: "words"`
-  and a soft shape, e.g. `{"op": "addTextAnimator", "layer": {"ref": "box"},
-"ref": "reveal", "properties": {"opacity": 0, "fillColor": "#33C2FF"},
-"selector": {"basedOn": "words", "shape": "rampDown", "start": 0, "end": 100,
-"offset": 0}}` on box text (`createText` with `box: {width: 800, height:
-200}`). Restyle single characters without touching the rest with
+- Word reveal: words fade and rise in one after another, overlapping softly:
+  `{"op": "addTextAnimator", "layer": {"ref": "title"}, "ref": "reveal",
+"properties": {"opacity": 0, "position": [0, 40]}, "selector": {"basedOn":
+"words", "shape": "rampUp", "start": 0, "end": 100, "offset": [{"frame": 0,
+"value": -100, "ease": "linear"}, {"frame": 40, "value": 100, "ease":
+"linear"}]}}`. With `square` and an offset from 0 to 100 the words appear one by
+  one without overlap. A `fillColor` property next to `opacity` lets them arrive
+  in another colour.
+- Restyle single characters without touching the rest with
   `{"op": "setTextRangeStyle", "layer": {"ref": "box"}, "start": 0, "length": 4,
 "style": {"fill": "#FF5A36", "smallCaps": true}}` (`start` is 0-based; font,
   justify and leading cannot change inside a range). Edit or remove an existing
