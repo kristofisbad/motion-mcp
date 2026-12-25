@@ -115,16 +115,26 @@ existing comp, use `ae_apply_plan` instead.
   | `linear`                                         | constant speed                               | spins, loops, scrolling, slow drifts            |
 
 - Choose by the brief: clean UI or corporate → `out` and `inOut`; punchy
-  intros and titles → `outStrong`/`outExpo` and `overshoot`; calm explainers →
+  intros and titles → `outStrong`/`outExpo`, with `overshoot` for things that pop rather than text; calm explainers →
   `outSoft` and `inOutSoft`. Keep one family per scene so it feels consistent,
   and follow the user's words ("snappier" → stronger curves and shorter moves,
   "smoother" → softer and longer).
 - Without `curve`, keys carry plan eases (`linear`, `hold`, `ease`, `easeIn`,
   `easeOut`, `custom`). `easeOut` on a key eases _leaving_ it, so never put it
   on a landing key; a curve avoids that mistake.
-- Timing at 30 fps: entrances 10–18 frames, exits 8–12, moves across the
-  screen 20–30; stagger related items by 3–5 frames and let moves overlap
-  slightly; hold the final state for at least a second.
+- Before timing, decide what leads, what follows and what stays still. Give
+  every move a reason (where it came from, what changed, what comes next);
+  otherwise leave it out.
+- Starting values at 30 fps, tuned by eye and overruled by the user or a
+  reference: entrances 10–24 frames, exits 8–12, moves across the screen 20–30,
+  2–4 frames between related items. Bigger or farther moves take a step longer.
+  Let moves overlap slightly.
+- Stagger shows order or rhythm. Items that change place and must be followed, or
+  must read as one group, move together. A stagger finishes before the next beat.
+- Text that must be read holds still for about 0.35 s per word plus 0.3 s, at
+  least 1.2 s. The background or camera may drift slowly meanwhile.
+- Cuts: either let the move land and wait about 5 frames, or cut in the middle of
+  a move and have the next shot already moving the same way on its first frame.
 - Fade from `opacity` 0 (a shorter `out` than the move), slide by animating
   `position` over 60–200 px, pop with `scale` from 0 using `overshoot`.
 

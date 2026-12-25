@@ -112,8 +112,10 @@ Read `motion-mcp://guides/<name>` before you write that kind of plan.
 - Stronger curves use `custom` with speed 0 and influence 0.1–100 per side:
   the start key's `outgoing` shapes the start, the end key's `incoming` the
   landing. A typical entrance: start `outgoing` 0.1 (fast start), end
-  `incoming` 90 (long soft landing); an exit mirrors it; an S-curve uses 60–85
+  `incoming` 70 (soft landing; 90 is punchier); an exit mirrors it; an S-curve uses 60–85
   on both. Give one entry per temporal dimension (scale 3, others 1).
+- `easeOut` on a start key therefore looks like CSS `ease-in`. To copy a CSS
+  `cubic-bezier(x1, y1, x2, y2)` on one segment, read the `keys-and-timing` guide.
 
 ## Common edits
 

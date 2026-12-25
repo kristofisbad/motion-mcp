@@ -30,6 +30,24 @@ ask you to remember their style). The eases, `custom` curves and stagger are in 
   `outFrame`) for the same layer if its bar should shrink too. A retimed layer
   takes no other key, start-time, duplicate or delete edit in the same plan.
 
+## Copy a CSS curve
+
+For one segment from value `v1` to `v2`, with `S = (v2 - v1) / seconds` and
+`cubic-bezier(x1, y1, x2, y2)`, use `custom` eases:
+
+- start key `outgoing`: influence `100 * x1`, speed `(y1 / x1) * S`
+- end key `incoming`: influence `100 * (1 - x2)`, speed `((1 - y2) / (1 - x2)) * S`
+
+Example: `cubic-bezier(0.16, 1, 0.3, 1)`, `positionY` 640 to 440 in 0.5 s, so `S`
+is -400: outgoing speed -2500, influence 16; incoming speed 0, influence 70.
+
+- Influence stops at 0.1: treat `x1 = 0` as 0.001 and `x2 = 1` as 0.999.
+- Unseparated `position` takes speed along the path: use the distance, always
+  positive. A curve with `y1` or `y2` outside 0–1 overshoots, so separate the
+  dimensions first or add a key.
+- Work out `S` per dimension for `scale`; where the value does not change, use
+  speed 0.
+
 ## Markers and beats
 
 - Markers (add them before stretching: a stretched layer refuses them):
