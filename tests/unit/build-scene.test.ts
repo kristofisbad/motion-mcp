@@ -28,6 +28,20 @@ const scene = (
   elements,
   animations
 });
+// The scene format accepts this key, but Scale needs one ease entry per dimension.
+const badKeyScene = (): SceneSpec => {
+  const ease = [{ speed: 0, influence: 33 }];
+  return scene(
+    [{ id: "box", type: "shape", shape: "rect", size: [10, 10] }],
+    [
+      {
+        target: "box",
+        property: "scale",
+        keys: [{ frame: 0, value: [100, 100], ease: "custom", incoming: ease, outgoing: ease }]
+      }
+    ]
+  );
+};
 async function connect(ae: FakeAe) {
   const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
   await createAeMcpServer(ae).connect(serverSide);
@@ -126,7 +140,7 @@ test("the fit pass shrinks overflowing text and re-aligns it from the measured b
   assert.ok(Math.abs(position[0]! - width / 2 - 96) < 1, String(position[0]));
 });
 
-test("dry run compiles without changing AE; a failing layer plan names its element", async () => {
+test("dry run compiles without changing AE; a bad key is refused before the comp exists", async () => {
   const ae = fake();
   const call = await connect(ae);
   const before = ae.comps.size;
@@ -147,30 +161,132 @@ test("dry run compiles without changing AE; a failing layer plan names its eleme
   assert.equal(outside.data.error.code, "VALIDATION_FAILED");
   assert.match(outside.data.error.message, /keys\[0\]\.frame/);
   assert.equal(ae.comps.size, before);
-  const ease = [{ speed: 0, influence: 33 }];
-  const bad = await call("ae_build_scene", {
-    scene: scene(
-      [{ id: "box", type: "shape", shape: "rect", size: [10, 10] }],
-      [
-        {
-          target: "box",
-          property: "scale",
-          keys: [{ frame: 0, value: [100, 100], ease: "custom", incoming: ease, outgoing: ease }]
-        }
-      ]
-    )
-  });
-  assert.equal(bad.isError, true);
-  assert.equal(bad.data.status, "partial");
-  assert.equal(bad.data.plansApplied, 1);
-  assert.ok(
-    bad.data.warnings.some((warning: string) => /element box/.test(warning)),
-    JSON.stringify(bad.data)
-  );
-  assert.match(bad.data.undo, /1 Ctrl\+Z in After Effects reverts the scene \(comp\)/);
+  for (const dryRun of [true, false]) {
+    const bad = await call("ae_build_scene", { scene: badKeyScene(), dryRun });
+    assert.equal(bad.isError, true);
+    assert.equal(bad.data.dryRun, dryRun ? true : undefined);
+    assert.equal(bad.data.status, "error");
+    assert.equal(bad.data.plansApplied, 0);
+    assert.equal(bad.data.compId, null);
+    assert.equal(bad.data.error.operationIndex, 1);
+    assert.notEqual(bad.data.error.partialChanges, true);
+    assert.deepEqual(bad.data.warnings, ["The failing operation belongs to element box."]);
+    assert.equal(bad.data.undo, "Nothing was changed.");
+  }
+  assert.equal(ae.comps.size, before);
+  assert.ok(!ae.requests.some((entry) => entry.method === "applyBatch"));
   const invalid = await call("ae_build_scene", { scene: { schemaVersion: 1 } });
   assert.equal(invalid.isError, true);
   assert.equal(invalid.data.error.code, "VALIDATION_FAILED");
+});
+
+test("a scene over the operation limit is refused by the dry run and the build", async () => {
+  const ae = fake();
+  const call = await connect(ae);
+  const before = ae.comps.size;
+  // 100 elements and 200 animations stay inside the SceneSpec limits, but the
+  // compiled plan also needs a stroke operation for every shape.
+  const elements = Array.from({ length: 100 }, (_, index) => ({
+    id: "e" + index,
+    type: "shape" as const,
+    shape: "rect" as const,
+    size: [10, 10] as [number, number],
+    stroke: { color: "#FFFFFF", width: 2 }
+  }));
+  const spec = scene(
+    elements,
+    elements.flatMap(({ id }) =>
+      (["opacity", "rotation"] as const).map((property) => ({
+        target: id,
+        property,
+        keys: [{ frame: 0, value: 0, ease: "linear" as const }]
+      }))
+    )
+  );
+  assert.ok(compileScene(spec, ae.fonts).operations.length > 300);
+  for (const dryRun of [true, false]) {
+    const { isError, data } = await call("ae_build_scene", { scene: spec, dryRun });
+    assert.equal(isError, true);
+    assert.equal(data.status, "error");
+    assert.match(data.error.message, /Too many plan operations/);
+    assert.equal(data.plansApplied, 0);
+    assert.equal(data.compId, null);
+  }
+  assert.equal(ae.comps.size, before);
+  assert.ok(!ae.requests.some((entry) => entry.method === "applyBatch"));
+});
+
+test("a comp plan that does not validate is refused without naming an element", async () => {
+  const ae = fake();
+  const spec = scene([{ id: "bg", type: "solid" }]);
+  spec.comp.durationFrames = 30 * 121; // over the 120-second limit for created comps
+  const build = await buildScene(ae, spec, "bad-comp");
+  assert.equal(build.status, "error");
+  assert.equal(build.error?.code, "LIMIT_EXCEEDED");
+  assert.equal(build.plansApplied, 0);
+  assert.deepEqual(build.warnings, []);
+  assert.ok(!ae.requests.some((entry) => entry.method === "applyBatch"));
+});
+
+test("a layer plan that fails in AE after the comp exists is partial and names its element", async () => {
+  const ae = fake();
+  const original = ae.request.bind(ae);
+  let batches = 0;
+  ae.request = async (input, pin) => {
+    // The second batch is the layer plan; its first operation creates "box".
+    if (input.method === "applyBatch" && ++batches === 2) ae.failOperation = 0;
+    return original(input, pin);
+  };
+  const call = await connect(ae);
+  const { isError, data } = await call("ae_build_scene", {
+    scene: scene([{ id: "box", type: "shape", shape: "rect", size: [10, 10] }])
+  });
+  assert.equal(isError, true);
+  assert.equal(data.status, "partial");
+  assert.equal(data.plansApplied, 1);
+  assert.ok(ae.comps.has(data.compId));
+  assert.ok(data.warnings.includes("The failing operation belongs to element box."));
+  assert.match(data.undo, /1 Ctrl\+Z in After Effects reverts the scene \(comp\)/);
+});
+
+test("the check before the build accepts NTSC rates with a key on the last frame", async () => {
+  for (const [frameRate, nominal] of [
+    [23.976, 24],
+    [29.97, 30],
+    [59.94, 60]
+  ] as const)
+    for (const durationFrames of [1, 90, 2800]) {
+      const ae = fake();
+      const original = ae.request.bind(ae);
+      // AE stores these rates as 24000/1001, 30000/1001 and 60000/1001.
+      ae.request = async (input, pin) => {
+        const reply = await original(input, pin);
+        if (input.method === "applyBatch")
+          for (const comp of ae.comps.values())
+            if (comp.name === "Scene test") {
+              comp.frameDuration = 1001 / (nominal * 1000);
+              comp.durationSeconds = durationFrames * comp.frameDuration;
+            }
+        return reply;
+      };
+      const spec = scene(
+        [{ id: "bg", type: "solid" }],
+        [
+          {
+            target: "bg",
+            property: "opacity",
+            keys: [{ frame: durationFrames - 1, value: 100, ease: "linear" }]
+          }
+        ]
+      );
+      spec.comp.frameRate = frameRate;
+      spec.comp.durationFrames = durationFrames;
+      const label = frameRate + " fps, " + durationFrames + " frames: ";
+      const dry = await (await connect(ae))("ae_build_scene", { scene: spec, dryRun: true });
+      assert.equal(dry.isError, false, label + JSON.stringify(dry.data));
+      const build = await buildScene(ae, spec, "ntsc-last-frame");
+      assert.equal(build.status, "ok", label + JSON.stringify(build.error));
+    }
 });
 
 test("fitText keeps keyed text in place and aligns parented text from its layer box", () => {

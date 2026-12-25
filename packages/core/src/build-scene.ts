@@ -10,6 +10,7 @@ import {
   type Pair,
   type PlanContext,
   type PlanOperation,
+  type ProjectContext,
   type SceneSpec,
   type ToolResult
 } from "@motion-mcp/contracts";
@@ -201,11 +202,60 @@ export function fitText(
     ];
   return fix;
 }
-export async function buildScene(
-  host: PlanHost,
-  spec: unknown,
-  requestId: string
-): Promise<SceneBuild> {
+// The context of the scene's comp while it has no layers, without an inspection.
+function emptyCompContext(
+  comp: SceneSpec["comp"],
+  id: number,
+  hostSessionId: string,
+  revision: string,
+  fonts: string[]
+): PlanContext {
+  const frameDuration = 1 / comp.frameRate;
+  return {
+    schemaVersion: 1,
+    hostSessionId,
+    revision,
+    comp: {
+      id,
+      width: comp.size[0],
+      height: comp.size[1],
+      frameRate: comp.frameRate,
+      frameDuration,
+      durationSeconds: comp.durationFrames * frameDuration,
+      layerCount: 0
+    },
+    layers: [],
+    fonts
+  };
+}
+function compPlan(scene: SceneSpec, compiled: CompiledScene, revision: string): EditPlan {
+  return plan({ project: true, expectRevision: revision }, "Scene comp: " + scene.comp.name, [
+    compiled.comp
+  ]);
+}
+function layerPlan(scene: SceneSpec, compiled: CompiledScene, context: PlanContext): EditPlan {
+  return plan(
+    { compId: context.comp.id, expectRevision: context.revision },
+    "Build scene: " + scene.comp.name,
+    compiled.operations
+  );
+}
+function nameFailingElement(result: SceneBuild, compiled: CompiledScene, error?: AgentError): void {
+  const owner =
+    error?.operationIndex === undefined ? undefined : compiled.owners[error.operationIndex];
+  if (owner) result.warnings.push("The failing operation belongs to element " + owner + ".");
+}
+export interface PreparedScene {
+  scene: SceneSpec;
+  compiled: CompiledScene;
+  fonts: string[];
+  project: ProjectContext;
+  // Status "error" when a plan does not validate; otherwise "ok" with nothing applied yet.
+  result: SceneBuild;
+}
+// Compiles a scene and validates both of its plans. It only reads from AE, so a
+// refused scene never leaves an empty comp behind.
+export async function prepareScene(host: PlanHost, spec: unknown): Promise<PreparedScene> {
   const fonts = await installedFonts(host);
   const compiled = compileScene(spec, fonts);
   const scene = spec as SceneSpec;
@@ -227,6 +277,37 @@ export async function buildScene(
       ...(fallback === undefined ? {} : { fallback })
     }));
   if (recreation.length > 0) result.recreation = recreation;
+  const project = await captureProjectContext(host);
+  const refuse = (error: unknown): void => {
+    if (!(error instanceof MotionAgentError)) throw error;
+    result.status = "error";
+    result.error = error.detail;
+  };
+  try {
+    compilePlan(compPlan(scene, compiled, project.revision), project);
+  } catch (error) {
+    refuse(error);
+    return { scene, compiled, fonts, project, result };
+  }
+  // The comp does not exist yet: 1 stands in for its id. A fractional rate may
+  // differ slightly from AE's own (29.97 is 30000/1001 there), which is safe
+  // here because frames are compared with a duration from the same rate.
+  const context = emptyCompContext(scene.comp, 1, project.hostSessionId, project.revision, fonts);
+  try {
+    compilePlan(layerPlan(scene, compiled, context), context);
+  } catch (error) {
+    refuse(error);
+    nameFailingElement(result, compiled, result.error);
+  }
+  return { scene, compiled, fonts, project, result };
+}
+export async function buildScene(
+  host: PlanHost,
+  spec: unknown,
+  requestId: string
+): Promise<SceneBuild> {
+  const { scene, compiled, fonts, project, result } = await prepareScene(host, spec);
+  if (result.status !== "ok") return result;
   // The fit plan has no keys, so its checks would judge frame 0 (mid-entrance);
   // the layer plan already checked every layer at the scene's key frames.
   const finish = (applied: ToolResult, checks = true) => {
@@ -265,15 +346,10 @@ export async function buildScene(
     result.error = { ...detail, partialChanges: true };
     return result;
   };
-  const project = await captureProjectContext(host);
-  const comp = await applyPlan(
-    host,
-    plan({ project: true, expectRevision: project.revision }, "Scene comp: " + scene.comp.name, [
-      compiled.comp
-    ]),
-    project,
-    { requestId: requestId + "-comp", motionChecks: false }
-  );
+  const comp = await applyPlan(host, compPlan(scene, compiled, project.revision), project, {
+    requestId: requestId + "-comp",
+    motionChecks: false
+  });
   if (!finish(comp)) return result;
   result.compId = (comp.data as { createdCompRefs: Record<string, number> }).createdCompRefs.scene!;
   const createdRevision =
@@ -288,43 +364,26 @@ export async function buildScene(
     typeof comp.hostSessionId === "string" &&
     Number.isInteger(scene.comp.frameRate)
   ) {
-    const frameDuration = 1 / scene.comp.frameRate;
-    context = {
-      schemaVersion: 1,
-      hostSessionId: comp.hostSessionId,
-      revision: createdRevision,
-      comp: {
-        id: result.compId,
-        width: scene.comp.size[0],
-        height: scene.comp.size[1],
-        frameRate: scene.comp.frameRate,
-        frameDuration,
-        durationSeconds: scene.comp.durationFrames * frameDuration,
-        layerCount: 0
-      },
-      layers: [],
+    context = emptyCompContext(
+      scene.comp,
+      result.compId,
+      comp.hostSessionId,
+      createdRevision,
       fonts
-    };
+    );
   } else {
     const inspected = await inspectAfterApply(() => capturePlanContext(host, result.compId!));
     if ("failed" in inspected) return partialFailure(inspected.failed);
     context = inspected.context;
   }
-  const layersPlan = plan(
-    { compId: result.compId, expectRevision: context.revision },
-    "Build scene: " + scene.comp.name,
-    compiled.operations
-  );
+  const layersPlan = layerPlan(scene, compiled, context);
   const layersContext = context;
   const layers = await applyPlan(host, layersPlan, layersContext, {
     requestId: requestId + "-layers",
     motionChecks: false
   });
   if (!finish(layers)) {
-    if (layers.error?.operationIndex !== undefined) {
-      const owner = compiled.owners[layers.error.operationIndex];
-      if (owner) result.warnings.push("The failing operation belongs to element " + owner + ".");
-    }
+    nameFailingElement(result, compiled, layers.error);
     return result;
   }
   result.layers = (layers.data as { createdRefs: Record<string, number> }).createdRefs;

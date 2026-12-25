@@ -29,7 +29,14 @@ import {
   PROJECT_REVISION_FOR_COMP_MESSAGE
 } from "./stale-state";
 import type { CompRead } from "./shown-state";
-import { checkFrames, checkTargets, keyFrames, opacityKeys, structuralWarnings } from "./checks";
+import {
+  checkFrames,
+  checkTargets,
+  keyFrames,
+  opacityKeys,
+  placementTargets,
+  structuralWarnings
+} from "./checks";
 import { motionWarnings, type MotionReply } from "./motion-checks";
 
 export interface PlanHost {
@@ -596,12 +603,16 @@ export async function motionCheckWarnings(
   const durationFrames = Math.max(1, source.comp.durationFrames);
   let fine: MotionReply | null = null;
   let coarse: MotionReply | null = null;
-  const keys = keyFrames(source.operations, durationFrames);
+  const keys = keyFrames(source.operations, durationFrames, source.context);
+  let uncheckedFrom: number | null = null;
   if (keys.length > 0 && ids.length > 0) {
     const from = Math.max(0, Math.min(...keys) - 2);
     let to = Math.min(durationFrames - 1, Math.max(...keys) + 2);
     // One sample per frame, capped at the motion sample limit.
-    if (to - from + 1 > LIMITS.motionSamples) to = from + LIMITS.motionSamples - 1;
+    if (to - from + 1 > LIMITS.motionSamples) {
+      to = from + LIMITS.motionSamples - 1;
+      uncheckedFrom = to + 1;
+    }
     fine = await sampleMotion(
       host,
       pin,
@@ -663,6 +674,12 @@ export async function motionCheckWarnings(
   if (fine?.truncated === true || coarse?.truncated === true)
     warnings.push(
       "Check: motion checks were cut short (large plan); review the motion with ae_render_frame."
+    );
+  if (uncheckedFrom !== null)
+    warnings.push(
+      "Check: jumps and jitter were not checked from frame " +
+        uncheckedFrom +
+        " on (long animation); review it with ae_render_frame."
     );
   return warnings;
 }
@@ -914,21 +931,25 @@ export async function applyPlan(
       }
       const expectedCreated = new Set<number>([
         ...copiedLayerIds,
-        ...(Object.values(createdRefs) as number[]),
+        ...refs.map((ref) => createdRefs[ref] as number),
         ...ownerActionCreatedIds,
         ...convertedCreatedIds
       ]);
-      const keptContainers = keptPrecompose.map((op) => createdRefs[op.ref]);
-      for (const id of keptContainers) expectedCreated.delete(id as number);
+      // The kept layer is the operation's own target: an inspected layer, or one
+      // an earlier operation of this plan created (then it is also in the
+      // created list, which the next check compares with the plan's refs).
       if (
-        keptContainers.some(
-          (id) =>
+        keptPrecompose.some((op) => {
+          const id = createdRefs[op.ref],
+            target = op.layers[0]!;
+          return (
             typeof id !== "number" ||
             !Number.isSafeInteger(id) ||
             id < 1 ||
-            !result.changedLayerIds.includes(id) ||
-            result.createdLayerIds.includes(id)
-        )
+            id !== ("id" in target ? target.id : createdRefs[target.ref]) ||
+            !result.changedLayerIds.includes(id)
+          );
+        })
       )
         fail(
           "PROTOCOL_MISMATCH",
@@ -1397,7 +1418,7 @@ export async function applyPlan(
       const comp = (current.result.data as { comp?: Record<string, number> }).comp ?? {};
       // Advisory only: a failed check never changes the applied outcome.
       try {
-        const ids = checkTargets(
+        const ids = placementTargets(
           compiled.batch.operations,
           (result.data as { createdRefs?: Record<string, number> } | null)?.createdRefs ?? {},
           result.changedLayerIds,
@@ -1410,7 +1431,8 @@ export async function applyPlan(
           const frames = checkFrames(
             compiled.batch.operations,
             comp.durationFrames ?? 1,
-            Math.round((comp.timeSeconds ?? 0) / (comp.frameDuration ?? 1))
+            Math.round((comp.timeSeconds ?? 0) / (comp.frameDuration ?? 1)),
+            "layers" in context ? context : null
           );
           const check = await read(
             host,

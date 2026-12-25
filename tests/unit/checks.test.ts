@@ -7,7 +7,9 @@ import {
   capturePlanContext,
   checkFrames,
   checkTargets,
+  keyFrames,
   opacityKeys,
+  placementTargets,
   structuralWarnings
 } from "@motion-mcp/core";
 import { FakeAe } from "../fake-ae/fake-ae";
@@ -233,6 +235,7 @@ test("a layer that fades in after the checked frame is not reported invisible", 
     layers: [
       {
         id: 7,
+        timing: { startSeconds: 0, inSeconds: 0, outSeconds: 10 },
         properties: [
           {
             path: ["ADBE Transform Group", "ADBE Opacity"],
@@ -302,4 +305,147 @@ test("check targets point convertToShapes at the created shape layer", () => {
   );
   // Without the converted report there is nothing visible to check.
   assert.deepEqual(checkTargets(ops, { shapes: 90 }), [90]);
+});
+
+const opacityPath = ["ADBE Transform Group", "ADBE Opacity"];
+test("keys move with their layer: check frames and opacity keys follow later timing edits", () => {
+  const fade = {
+    op: "setKeyframes",
+    layer: { ref: "t" },
+    path: opacityPath,
+    keys: [
+      { frame: 0, value: [0] },
+      { frame: 20, value: [100] }
+    ]
+  };
+  const move = { op: "setTiming", layer: { ref: "t" }, timing: { startFrame: 40 } };
+  const other = { op: "setMaskKeys", layer: { id: 7 }, keys: [{ frame: 5 }] };
+  const ops = [other, fade, move] as unknown as BatchOperation[];
+  assert.deepEqual(keyFrames(ops, 300), [5, 40, 60, 40]);
+  // Keys written after the move are already at comp time.
+  assert.deepEqual(keyFrames([move, fade] as unknown as BatchOperation[], 300), [40, 0, 20]);
+  assert.deepEqual(opacityKeys(null, ops, { t: 9 }).get(9), [
+    { frame: 40, value: 0 },
+    { frame: 60, value: 100 }
+  ]);
+  // A placed comp starts at its own frame; a second move counts from the first.
+  const placed = [
+    { op: "placeComp", ref: "t", startFrame: 10 },
+    fade,
+    move,
+    { ...move, timing: { startFrame: 45 } }
+  ] as unknown as BatchOperation[];
+  assert.deepEqual(keyFrames(placed, 300), [45, 35, 55, 45, 45]);
+});
+
+test("a layer the plan only moves in time is not judged for placement", () => {
+  const ops = [
+    { op: "setTiming", layer: { id: 8 }, timing: { startFrame: 4 } },
+    { op: "setTiming", layer: { id: 9 }, timing: { startFrame: 8 } },
+    { op: "setProperty", layer: { id: 9 }, path: opacityPath, value: 50 }
+  ] as unknown as BatchOperation[];
+  assert.deepEqual(checkTargets(ops, {}), [8, 9]);
+  assert.deepEqual(placementTargets(ops, {}), [9]);
+});
+
+test("stagger and setTiming on layers with entrance keys raise no false alarms", async () => {
+  const ae = new FakeAe();
+  const first = ae.addLayer("shape"),
+    second = ae.addLayer("shape");
+  const entrance = (id: number) => [
+    {
+      op: "setKeyframes" as const,
+      layer: { id },
+      property: "opacity" as const,
+      keys: [
+        { frame: 0, value: 0, ease: "linear" as const },
+        { frame: 12, value: 100, ease: "linear" as const }
+      ]
+    },
+    {
+      op: "setKeyframes" as const,
+      layer: { id },
+      property: "position" as const,
+      keys: [
+        { frame: 0, value: [-900, 500] as [number, number], ease: "linear" as const },
+        { frame: 12, value: [900, 500] as [number, number], ease: "linear" as const }
+      ]
+    }
+  ];
+  const keyed = await apply(ae, [...entrance(first.id), ...entrance(second.id)], "entrances");
+  assert.equal(keyed.status, "ok", keyed.error?.message);
+  const quiet = (result: typeof keyed) => {
+    assert.equal(result.status, "ok", result.error?.message);
+    assert.deepEqual(
+      result.warnings.filter((warning) => warning.startsWith("Check:")),
+      []
+    );
+  };
+  quiet(
+    await apply(
+      ae,
+      [
+        {
+          op: "stagger",
+          layers: [{ id: first.id }, { id: second.id }],
+          stepFrames: 6,
+          order: "given"
+        }
+      ],
+      "stagger_quiet"
+    )
+  );
+  // Entrance keys and the move in one plan: judged at the moved last key.
+  quiet(
+    await apply(
+      ae,
+      [
+        {
+          op: "createShape",
+          ref: "box",
+          shape: "rect",
+          size: [100, 100],
+          fill: "#FFFFFF",
+          position: [500, 500]
+        },
+        {
+          op: "setKeyframes",
+          layer: { ref: "box" },
+          property: "opacity",
+          keys: [
+            { frame: 0, value: 0, ease: "linear" },
+            { frame: 10, value: 100, ease: "linear" }
+          ]
+        },
+        { op: "setTiming", layer: { ref: "box" }, timing: { startFrame: 20 } }
+      ],
+      "timing_quiet"
+    )
+  );
+});
+
+test("a long animation says from which frame jumps were not checked", async () => {
+  const ae = new FakeAe();
+  ae.comps.get(12)!.durationSeconds = 20;
+  const layer = ae.addLayer("shape");
+  const result = await apply(
+    ae,
+    [
+      {
+        op: "setKeyframes",
+        layer: { id: layer.id },
+        property: "opacity",
+        keys: [
+          { frame: 10, value: 50, ease: "linear" },
+          { frame: 500, value: 100, ease: "linear" }
+        ]
+      }
+    ],
+    "long_plan"
+  );
+  assert.equal(result.status, "ok", result.error?.message);
+  assert.ok(
+    result.warnings.some((warning) => /not checked from frame 308 on/.test(warning)),
+    result.warnings.join("\n")
+  );
 });

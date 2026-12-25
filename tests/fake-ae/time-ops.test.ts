@@ -393,3 +393,59 @@ test("the expansion keeps result indices of the plan's later operations", async 
   );
   assert.equal(expanded.notes.length, 1);
 });
+
+test("precompose that leaves attributes works on a layer the same plan placed", async () => {
+  const { ae, text } = stage();
+  const made = await apply(
+    ae,
+    [{ op: "precompose", layers: [{ id: text.id }], ref: "inner", name: "Inner" }],
+    "make_comp"
+  );
+  assert.equal(made.status, "ok", made.error?.message);
+  const comp = (made.data as { createdCompRefs: Record<string, number> }).createdCompRefs.inner!;
+  const result = await apply(
+    ae,
+    [
+      { op: "placeComp", ref: "placed", comp },
+      {
+        op: "precompose",
+        layers: [{ ref: "placed" }],
+        ref: "kept",
+        name: "Kept",
+        moveAttributes: false
+      }
+    ],
+    "place_and_keep"
+  );
+  assert.equal(result.status, "ok", result.error?.message);
+  const refs = (result.data as { createdRefs: Record<string, number> }).createdRefs;
+  assert.equal(refs.kept, refs.placed);
+  assert.deepEqual(result.createdLayerIds, [refs.placed]);
+});
+
+test("a kept precompose reply that names another layer is still refused", async () => {
+  const { ae, footage, text } = stage();
+  const original = ae.request.bind(ae);
+  ae.request = async (request, pin) => {
+    const reply = await original(request, pin);
+    if (request.method === "applyBatch" && reply.result.status === "ok") {
+      (reply.result.data as { createdRefs: Record<string, number> }).createdRefs.kept = text.id;
+      reply.result.changedLayerIds.push(text.id);
+    }
+    return reply;
+  };
+  const result = await apply(
+    ae,
+    [
+      {
+        op: "precompose",
+        layers: [{ id: footage.id }],
+        ref: "kept",
+        name: "Kept",
+        moveAttributes: false
+      }
+    ],
+    "kept_wrong_layer"
+  );
+  assert.equal(result.error?.code, "PROTOCOL_MISMATCH");
+});

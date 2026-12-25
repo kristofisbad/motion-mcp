@@ -52,7 +52,15 @@ export {
 export { compilePlan, type CompiledPlan } from "./plan-compiler";
 export { expandPlan, type PlanExpansion } from "./plan-expander";
 export { explainComp } from "./explain";
-export { buildScene, fitText, installedFonts, sceneSummary, type SceneBuild } from "./build-scene";
+export {
+  buildScene,
+  fitText,
+  installedFonts,
+  prepareScene,
+  sceneSummary,
+  type PreparedScene,
+  type SceneBuild
+} from "./build-scene";
 export {
   compileScene,
   estimateTextBox,
@@ -69,6 +77,7 @@ export {
   checkTargets,
   keyFrames,
   opacityKeys,
+  placementTargets,
   sampleFrames,
   structuralWarnings
 } from "./checks";

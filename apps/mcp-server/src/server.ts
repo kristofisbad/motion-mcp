@@ -90,11 +90,11 @@ import {
   captureProjectContext,
   chunks,
   buildScene,
+  prepareScene,
   collectRenders,
-  compileScene,
-  installedFonts,
   sampleFrames,
   sceneSummary,
+  type SceneBuild,
   explainComp,
   planFrames,
   readReference,
@@ -2110,9 +2110,16 @@ export function createAeMcpServer(host: PlanHost, options: ServerOptions = {}): 
     };
   }
   async function scene(spec: unknown, dryRun: boolean, target: PlanHost): Promise<CallToolResult> {
+    const report = (build: SceneBuild, extra: Record<string, unknown> = {}): CallToolResult => {
+      const summary = sceneSummary(build) as { error?: AgentError };
+      if (summary.error) summary.error = withHint(summary.error);
+      return text({ ...extra, ...summary }, build.status !== "ok");
+    };
     if (dryRun) {
-      const compiled = compileScene(spec, await installedFonts(host));
-      return text({ dryRun: true, ...compiled });
+      const { compiled, result } = await prepareScene(host, spec);
+      return result.status === "ok"
+        ? text({ dryRun: true, ...compiled })
+        : report(result, { dryRun: true });
     }
     const build = await buildScene(target, spec, randomUUID());
     if (build.plansApplied > 0 && build.compId !== null)
@@ -2131,9 +2138,7 @@ export function createAeMcpServer(host: PlanHost, options: ServerOptions = {}): 
       const state = await readBack(build.compId, undefined, undefined);
       if (state) seen.showComp(build.compId, state);
     }
-    const summary = sceneSummary(build) as { error?: AgentError };
-    if (summary.error) summary.error = withHint(summary.error);
-    return text(summary, build.status !== "ok");
+    return report(build);
   }
   async function fonts(query: unknown, limit: unknown): Promise<CallToolResult> {
     const installed: InstalledFont[] = [];
