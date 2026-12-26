@@ -1918,17 +1918,30 @@ export function createAeMcpServer(host: PlanHost, options: ServerOptions = {}): 
       displayStartFrame: info.displayStartFrame,
       ...(input.path === undefined ? {} : { destination: input.path as string })
     };
-    const started = await getExporter().start(request);
-    return text({
-      state: started.state,
-      comp: started.comp,
-      totalFrames: started.totalFrames,
-      folder: started.folder,
-      note:
-        "The export runs in the background through Adobe's renderer; After Effects stays usable. Tell the user the MP4 will appear in " +
-        started.folder +
-        " (a taken name gets a number; nothing is overwritten). Check progress with ae_export_video action status; stop it with action cancel."
+    return await exporterAnswer(async () => {
+      const started = await getExporter().start(request);
+      return {
+        state: started.state,
+        comp: started.comp,
+        totalFrames: started.totalFrames,
+        folder: started.folder,
+        note:
+          "The export runs in the background through Adobe's renderer; After Effects stays usable. Tell the user the MP4 will appear in " +
+          started.folder +
+          " (a taken name gets a number; nothing is overwritten). Check progress with ae_export_video action status; stop it with action cancel."
+      };
     });
+  }
+  // The exporter's own refusals (another render runs, a missing folder) are
+  // complete: AE_BUSY here is a second render, so the dialog scan that explains
+  // a busy After Effects must not rewrite it.
+  async function exporterAnswer(run: () => Promise<unknown>): Promise<CallToolResult> {
+    try {
+      return text(await run());
+    } catch (error) {
+      if (error instanceof MotionAgentError) return refusal(error.detail);
+      throw error;
+    }
   }
   // status waits (waitSeconds) without the gate and without the host; it
   // returns early when the job ends and honours the abort signal.
@@ -3998,7 +4011,7 @@ export function createAeMcpServer(host: PlanHost, options: ServerOptions = {}): 
         }
         if (startOnly || input.waitSeconds !== undefined)
           throw new McpError(ErrorCode.InvalidParams, "cancel takes no fields.");
-        return text(await getExporter().cancel());
+        return await exporterAnswer(() => getExporter().cancel());
       }
       throw new McpError(ErrorCode.InvalidParams, "Unknown tool: " + name);
     } catch (error) {

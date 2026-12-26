@@ -413,7 +413,15 @@ function refuseExport(
   code: "UNSUPPORTED" | "AE_BUSY" | "INVALID_VALUE" | "RENDER_FAILED",
   message: string
 ): never {
-  throw new MotionAgentError(agentError(code, message));
+  throw new MotionAgentError(
+    agentError(
+      code,
+      message,
+      code === "AE_BUSY"
+        ? { retryable: true, hint: "See how far it is with ae_export_video action status." }
+        : {}
+    )
+  );
 }
 
 function isJobState(value: unknown): value is ExportJobState {

@@ -6,6 +6,7 @@ import { agentError, type HostReply, type HostRequest } from "@motion-mcp/contra
 import {
   MotionAgentError,
   setExpressionsOverride,
+  type AeDialog,
   type ExportStartRequest,
   type ExportStatus,
   type PlanHost,
@@ -60,10 +61,16 @@ class FakeExporter implements VideoExporter {
   async resume(): Promise<void> {}
 }
 
-async function connect(ae: FakeAe, exporter: FakeExporter, host?: PlanHost) {
+async function connect(
+  ae: FakeAe,
+  exporter: FakeExporter,
+  host?: PlanHost,
+  scanDialogs?: () => Promise<AeDialog[]>
+) {
   const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
   await createAeMcpServer(host ?? ae, {
     exporter,
+    ...(scanDialogs === undefined ? {} : { scanDialogs }),
     // The owner's own skills and template library must not change these tests.
     skills: { dir: "/nonexistent/skills" },
     templatePaths: { dir: "/nonexistent/templates" }
@@ -214,6 +221,23 @@ test("ae_export_video refuses before any render, each with its next step", async
     assert.match(result.data.error.message, item.message, item.name);
     assert.equal(exporter.starts.length, 0, item.name + ": no render may start");
   }
+});
+
+test("ae_export_video: a running export is named as the reason, never an open AE dialog", async () => {
+  const exporter = new FakeExporter();
+  exporter.start = async () => {
+    throw new MotionAgentError(agentError("AE_BUSY", "An export is already running."));
+  };
+  let scans = 0;
+  const { call } = await connect(new FakeAe(), exporter, undefined, async () => {
+    scans += 1;
+    return [{ pid: 1, text: "Some dialog", window: null }];
+  });
+  const result = await call({});
+  assert.equal(result.isError, true);
+  assert.equal(result.data.error.message, "An export is already running.");
+  assert.doesNotMatch(JSON.stringify(result.data), /Some dialog/);
+  assert.equal(scans, 0);
 });
 
 test("ae_export_video argument checks refuse fields that do not belong to the action", async () => {
