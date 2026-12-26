@@ -7820,6 +7820,8 @@ export class FakeAe implements PlanHost {
           activeItemId: this.activeCompId ?? null
         };
         revision = this.revision("p");
+      } else if (request.method === "projectFile") {
+        data = { projectPath: this.projectFilePath, unsavedChanges: this.projectDirty };
       } else if (request.method === "listEffects") {
         data = { matchNames: [...this.effects] };
       } else if (request.method === "panelContext") {

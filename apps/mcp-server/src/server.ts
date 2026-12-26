@@ -37,6 +37,7 @@ import {
   type AgentError,
   type EditPlan,
   type ExportInfoReply,
+  type ProjectFileReply,
   type HostMethod,
   type PreviewOverride,
   previewOverridesProblem,
@@ -73,6 +74,11 @@ import {
 } from "@motion-mcp/visual";
 import {
   AE_NOT_CONNECTED_HINT,
+  CHECKPOINTS_KEPT,
+  CHECKPOINT_LABEL_MAX,
+  isCheckpointFile,
+  listCheckpoints,
+  saveCheckpoint,
   DEFAULT_EXPORT_QUALITY,
   EXPORT_QUALITIES,
   MISMATCH_HINT,
@@ -801,6 +807,20 @@ export const TOOLS = [
       },
       additionalProperties: false
     }
+  },
+  {
+    name: "ae_checkpoint",
+    description:
+      "Copy the saved project file into a Checkpoints folder beside it, before risky work. action save (default): optional label; refuses a project that was never saved or has unsaved changes (ask the user to press Ctrl+S); lastSaved true copies the last saved version anyway. action list: the copies with date and label. Never saves, opens or closes the project; the user goes back with File > Open Project.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        action: { type: "string", enum: ["save", "list"] },
+        label: { type: "string", minLength: 1, maxLength: CHECKPOINT_LABEL_MAX },
+        lastSaved: { type: "boolean" }
+      },
+      additionalProperties: false
+    }
   }
 ] as const;
 
@@ -1293,6 +1313,8 @@ export const SAVE_TEMPLATE_TOOL = "ae_save_template";
 // Background video export (0.10): always offered; start needs AE, status and
 // cancel answer from the exporter's state file while AE is busy or closed.
 export const EXPORT_VIDEO_TOOL = "ae_export_video";
+// Checkpoints (0.10): dated copies of the saved project file.
+export const CHECKPOINT_TOOL = "ae_checkpoint";
 function templateListEntry(template: TemplateFile, withSummary: boolean): JsonValue {
   return {
     id: template.id,
@@ -1930,6 +1952,59 @@ export function createAeMcpServer(host: PlanHost, options: ServerOptions = {}): 
           started.folder +
           " (a taken name gets a number; nothing is overwritten). Check progress with ae_export_video action status; stop it with action cancel."
       };
+    });
+  }
+  // ae_checkpoint (0.10): the host only says where the project is saved; the
+  // copy itself is plain file work and never touches the open project.
+  async function checkpoint(
+    action: "save" | "list",
+    label: string | undefined,
+    lastSaved: boolean
+  ): Promise<CallToolResult> {
+    const file = (await read("projectFile", {})).result.data as unknown as ProjectFileReply;
+    if (typeof file.projectPath !== "string" || file.projectPath === "")
+      throw new MotionAgentError(
+        agentError(
+          "INVALID_VALUE",
+          "The project was never saved, so there is no file to copy. Ask the user to save it once (Ctrl+S).",
+          { hint: "This tool never saves the project." }
+        )
+      );
+    const goBack =
+      "To go back, the user opens a copy with File > Open Project, then uses File > Save As to store it outside the Checkpoints folder, under a new name or over the original. Never do this for them.";
+    if (action === "list") {
+      const list = await listCheckpoints(file.projectPath);
+      return text({
+        ...list,
+        unsavedChanges: file.unsavedChanges,
+        keeps: CHECKPOINTS_KEPT,
+        goBack
+      });
+    }
+    // After Effects reports unsaved changes as soon as a copy is opened from its
+    // new folder (26.5.4). Ctrl+S would overwrite the checkpoint, so an open copy
+    // skips this advice and gets saveCheckpoint's own "Save As" refusal.
+    if (file.unsavedChanges === true && !lastSaved && !isCheckpointFile(file.projectPath))
+      throw new MotionAgentError(
+        agentError(
+          "INVALID_VALUE",
+          "The project has unsaved changes, which a checkpoint would miss. Ask the user to press Ctrl+S, then take the checkpoint again.",
+          {
+            hint: "Never save for the user. lastSaved: true copies the last saved version without the changes; use it only when the user wants that."
+          }
+        )
+      );
+    const saved = await saveCheckpoint(file.projectPath, label);
+    return text({
+      ...saved,
+      ...(file.unsavedChanges === true
+        ? { missing: "The unsaved changes are not in this copy; tell the user." }
+        : {}),
+      ...(saved.created
+        ? {}
+        : { note: "Nothing was saved since this checkpoint, so it already covers the project." }),
+      keeps: CHECKPOINTS_KEPT,
+      goBack
     });
   }
   // The exporter's own refusals (another render runs, a missing folder) are
@@ -3955,6 +4030,31 @@ export function createAeMcpServer(host: PlanHost, options: ServerOptions = {}): 
           input.dryRun,
           input.proofFrame as number | undefined,
           cancellable(host, signal)
+        );
+      }
+      if (name === CHECKPOINT_TOOL) {
+        const input = args(raw, ["action", "label", "lastSaved"]);
+        const action = input.action === undefined ? "save" : input.action;
+        if (action !== "save" && action !== "list")
+          throw new McpError(ErrorCode.InvalidParams, "action must be save or list.");
+        if (
+          (input.label !== undefined &&
+            (typeof input.label !== "string" ||
+              input.label.length < 1 ||
+              input.label.length > CHECKPOINT_LABEL_MAX)) ||
+          (input.lastSaved !== undefined && typeof input.lastSaved !== "boolean") ||
+          (action === "list" && (input.label !== undefined || input.lastSaved !== undefined))
+        )
+          throw new McpError(
+            ErrorCode.InvalidParams,
+            "save takes label (1-" +
+              CHECKPOINT_LABEL_MAX +
+              " characters) and lastSaved; list takes nothing."
+          );
+        return await checkpoint(
+          action,
+          input.label as string | undefined,
+          input.lastSaved === true
         );
       }
       if (name === EXPORT_VIDEO_TOOL) {

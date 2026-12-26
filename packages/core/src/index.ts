@@ -11,6 +11,19 @@ export {
 } from "./dialog-watch";
 export { USER_DATA_FOLDER, userDataDir, userPaths, type UserPaths } from "./user-paths";
 export {
+  CHECKPOINTS_KEPT,
+  CHECKPOINT_FOLDER,
+  CHECKPOINT_LABEL_MAX,
+  checkpointLabel,
+  isCheckpointFile,
+  listCheckpoints,
+  parseCheckpointName,
+  saveCheckpoint,
+  type Checkpoint,
+  type CheckpointList,
+  type CheckpointSaved
+} from "./checkpoints";
+export {
   DEFAULT_EXPORT_QUALITY,
   EXPORT_QUALITIES,
   EXPORT_TEMPLATES,

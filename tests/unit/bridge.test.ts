@@ -281,6 +281,10 @@ test("reconnect is only for a new request and invalidates old host session", asy
   assert.equal((await core.call("status", {})).result.status, "ok");
   host.terminate();
   await once(host, "close");
+  // The bridge may see the lost panel a moment after this side does, and until
+  // then it rightly refuses a second one: wait until only the client is left.
+  for (const end = Date.now() + 2000; bridge.peerCount() > 1 && Date.now() < end;)
+    await new Promise((resolve) => setTimeout(resolve, 5));
   const newHost = await panel(t, bridge, "panel-new");
   responds(newHost, "panel-new");
   await assert.rejects(core.call("status", {}, "panel-1"), code("STALE_STATE"));

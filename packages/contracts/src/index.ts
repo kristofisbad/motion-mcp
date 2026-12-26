@@ -119,6 +119,8 @@ export const HOST_CONTRACT = {
     // Video export (0.10): the saved project path, unsaved changes and the
     // comp facts aerender needs. Read-only; compId optional like inspectComp.
     exportInfo: { mutates: false, params: { compId: { type: "id" } } },
+    // Checkpoints (0.10): where the project is saved, without needing a comp.
+    projectFile: { mutates: false, params: {} },
     inspectLayers: {
       mutates: false,
       params: {
@@ -245,6 +247,7 @@ export interface HostParams {
   inspectProject: Record<string, never>;
   inspectComp: { compId?: number };
   exportInfo: { compId?: number };
+  projectFile: Record<string, never>;
   inspectLayers: {
     compId?: number;
     layerIds?: number[];

@@ -28,6 +28,7 @@ panel loads in After Effects 2024 or newer. A macOS installer is available.
 - Save an animation you made as a template, approve it in the panel, and let
   the AI use it on other layers.
 - Export a comp to an MP4 in the background, with progress and cancel.
+- Copy your saved project as a checkpoint before risky work.
 - Check its own motion: jumps, jitter, reading time and overlapping text.
 
 No AI image or video generation: everything is native After Effects content.
@@ -108,6 +109,18 @@ the background through Adobe's own renderer, and After Effects stays usable.
 - Windows only, with After Effects in English for now: the built-in MP4 presets
   have other names in other languages.
 
+### Checkpoints
+
+Say "make a checkpoint" or "show my checkpoints". A checkpoint is a dated copy of
+your saved project file, in a `Checkpoints` folder next to it.
+
+- Save your project first (Ctrl+S). With unsaved changes it stops and tells you,
+  because the copy would miss them; it never saves for you.
+- To go back, open a copy with File > Open Project, then use File > Save As to
+  keep it outside the `Checkpoints` folder.
+- The newest 10 are kept for each project. An older copy is removed only if it
+  was never changed. Only the project file is copied, not your footage.
+
 ### AI-written expressions (off by default)
 
 Expressions are off unless you turn them on in the panel: **⋯ → Allow
@@ -176,6 +189,7 @@ Tools: `ae_status`, `ae_capabilities`, `ae_list_comps`, `ae_list_items`,
 `ae_build_scene`, `ae_list_fonts`, `ae_list_effects`,
 `ae_describe_effect`, `ae_list_templates`, `ae_save_template`,
 `ae_export_video` (start, progress, cancel),
+`ae_checkpoint` (copy the saved project, list the copies),
 `ae_apply_plan` (with `dryRun`) and `ae_undo_last`
 (explains the manual Ctrl+Z; it never runs Undo). The server also offers the
 [guides](guides/) as MCP resources and prompts.

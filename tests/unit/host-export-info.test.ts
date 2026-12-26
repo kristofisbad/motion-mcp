@@ -51,6 +51,17 @@ test("exportInfo reads the saved project, the comp and the display start frame",
   assert.equal(data.displayStartFrame, 4);
 });
 
+test("projectFile needs no comp and reports the saved path and unsaved changes", () => {
+  const { evaluate, call } = native();
+  evaluate("app.project.activeItem = null;");
+  assert.deepEqual(call("projectFile").data, { projectPath: null, unsavedChanges: false });
+  evaluate('app.project.file = new File("C:\\\\work\\\\proj.aep"); app.project.dirty = true;');
+  assert.deepEqual(call("projectFile").data, {
+    projectPath: "C:\\work\\proj.aep",
+    unsavedChanges: true
+  });
+});
+
 test("exportInfo counts only comps with exactly this name", () => {
   const { evaluate, call } = native();
   evaluate('nativeComp("Test comp", 100, 100, 1, 1, 30);');

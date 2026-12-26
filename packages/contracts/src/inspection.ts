@@ -286,6 +286,11 @@ export interface ExportInfoReply {
   displayStartFrame: number;
   sameNameComps: number;
 }
+// Checkpoints (0.10): projectPath is null while the project was never saved.
+export interface ProjectFileReply {
+  projectPath: string | null;
+  unsavedChanges: boolean;
+}
 export function projectContextProblem(value: unknown): AgentError | undefined {
   if (
     !isPlainJson(value) ||

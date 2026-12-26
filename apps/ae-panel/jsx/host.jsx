@@ -1824,6 +1824,11 @@
     if (typeof comp.pixelAspect === "number") summary.pixelAspect = comp.pixelAspect;
     return { comp: summary, layers: layers };
   }
+  // Checkpoints (0.10): the saved file and whether the project moved on since.
+  function projectFile() {
+    var p = project();
+    return { projectPath: p.file ? p.file.fsName : null, unsavedChanges: !!p.dirty };
+  }
   // Video export (0.10): what aerender needs, read-only; compId optional like
   // inspectComp (the active comp). sameNameComps counts the comps with exactly
   // this name: aerender finds comps by name only, so 1 means unique.
@@ -3389,6 +3394,7 @@
       else if (request.method === "inspectProject") data = inspectProject();
       else if (request.method === "inspectComp") data = inspectComp(request.params);
       else if (request.method === "exportInfo") data = exportInfo(request.params);
+      else if (request.method === "projectFile") data = projectFile();
       else if (request.method === "inspectLayers") data = inspectLayers(request.params);
       else if (request.method === "listFonts") data = listFonts(request.params);
       else if (request.method === "explainLayers") data = explainLayers(request.params);

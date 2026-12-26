@@ -88,6 +88,21 @@ the same `layers` list, so list them together. The result's `data.copiedLayers`
 maps each `sourceId` to its new `layerId` and names every dropped link and
 failing expression. Inside one comp use `duplicate`.
 
+## Take a checkpoint before risky work
+
+`ae_checkpoint` copies the saved project file into a `Checkpoints` folder beside
+it. Offer one before work that one Ctrl+Z will not undo: several plans in a row,
+large deletions, a restructured project.
+
+- `action: "save"` (default) with a short `label` ("before retiming"). It
+  refuses a project that was never saved or has unsaved changes: ask the user to
+  press Ctrl+S, never save it yourself. `lastSaved: true` copies the last saved
+  version without the changes; only when the user wants that.
+- `action: "list"` shows the copies with date and label. The newest 10 are kept;
+  older ones are removed only while nobody changed them.
+- Going back is the user's step: File > Open Project on the copy, then
+  File > Save As outside the `Checkpoints` folder.
+
 ## Export a video
 
 `ae_export_video` renders a comp to an MP4 in the background through Adobe's own
