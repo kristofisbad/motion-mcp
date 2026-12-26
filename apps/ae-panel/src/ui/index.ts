@@ -16,6 +16,24 @@ import { blockFileDrops } from "./drop-guard";
 import { createBusyFlag } from "./host-busy";
 import { startChat, type Chat, type CompEntry, type PanelContext } from "./chat";
 
+// The page's own file picker. CEP's showOpenDialogEx is not used: in After
+// Effects 26.5.4 it crashes the panel's renderer as soon as a file is chosen
+// (2026-12-26). CEP's Chromium adds the real path to a picked File. Nothing is
+// called on cancel. Kept in a variable so an open picker is not collected.
+let picker: HTMLInputElement | null = null;
+function pickFile(accept: string, done: (path: string) => void): void {
+  const input = document.createElement("input");
+  picker = input;
+  input.type = "file";
+  input.accept = accept;
+  input.addEventListener("change", () => {
+    if (picker === input) picker = null;
+    const path = (input.files?.[0] as (File & { path?: string }) | undefined)?.path;
+    if (path) done(cepPickedImagePath(path));
+  });
+  input.click();
+}
+
 declare global {
   interface Window {
     __adobe_cep__?: CepHost & { getSystemPath(name: string): string };
@@ -23,13 +41,6 @@ declare global {
     cep_node?: { require(name: string): unknown };
     cep?: {
       fs?: {
-        showOpenDialogEx(
-          multiple: boolean,
-          folders: boolean,
-          title: string,
-          initial: string,
-          types: string[]
-        ): { err: number; data: string[] };
         showSaveDialogEx(
           title: string,
           initialPath: string,
@@ -345,20 +356,8 @@ try {
           compId === null ? {} : { compId }
         )) as PanelContext | null;
       },
-      pickImage() {
-        const result = window.cep?.fs?.showOpenDialogEx(false, false, "Reference image", "", [
-          "png",
-          "jpg",
-          "jpeg"
-        ]);
-        const path = result && result.err === 0 ? result.data[0] : undefined;
-        return path ? cepPickedImagePath(path) : null;
-      },
-      pickTemplate() {
-        const result = window.cep?.fs?.showOpenDialogEx(false, false, "Template", "", ["json"]);
-        const path = result && result.err === 0 ? result.data[0] : undefined;
-        return path ? cepPickedImagePath(path) : null;
-      },
+      pickImage: (done) => pickFile(".png,.jpg,.jpeg", done),
+      pickTemplate: (done) => pickFile(".json", done),
       pickTemplateTarget(name) {
         // The exported file keeps the template's id as its name, so the library
         // accepts it back on import.

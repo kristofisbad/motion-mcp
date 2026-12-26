@@ -389,8 +389,11 @@ function fakeHost(
       calls.push("panelContext:" + compId);
       return context;
     },
-    pickImage: () => "C:\\Users\\me\\frame.png",
-    pickTemplate: options.pickTemplate ?? (() => null),
+    pickImage: (done) => done("C:\\Users\\me\\frame.png"),
+    pickTemplate: (done) => {
+      const path = options.pickTemplate?.() ?? null;
+      if (path !== null) done(path);
+    },
     pickTemplateTarget: options.pickTemplateTarget ?? (() => null),
     previewTemplate: options.previewTemplate ?? (() => Promise.resolve({ compId: 99, plans: 1 })),
     layerNames: async (compId, layerIds) => {
@@ -4436,6 +4439,34 @@ test("an open template page unlocks its buttons when the AI's reply ends", async
   state.emit({ type: "turn-end", ok: true, error: null });
   await tick();
   assert.equal(pageButton(menu, "Preview in AE").disabled, false);
+});
+
+test("an import that ends after the page closed still counts and leaves the other page alone", async () => {
+  let finish!: (path: string) => void;
+  const imported: string[] = [];
+  const { module } = fakeRunner();
+  const runner = {
+    ...module,
+    readTemplates: () => [tpl()],
+    importTemplateFile: (path: string) => {
+      imported.push(path);
+      return tpl({ status: "draft" });
+    }
+  };
+  const { elements } = setup();
+  const { startChat } = await import("../../apps/ae-panel/src/ui/chat");
+  const { host } = fakeHost();
+  startChat(() => runner, "C:/ext", {
+    host: { ...host, pickTemplate: (done) => (finish = done) }
+  });
+  const menu = openMore(elements, "Templates");
+  pageButton(menu, "Import…").click();
+  assert.deepEqual(imported, []);
+  back(menu);
+  const before = menu.textContent;
+  finish("C:\\Templates\\pop-in.json");
+  assert.deepEqual(imported, ["C:\\Templates\\pop-in.json"]);
+  assert.equal(menu.textContent, before, "the other page stays");
 });
 
 test("a template imported again under the same name needs a new preview", async () => {

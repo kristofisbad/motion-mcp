@@ -23,7 +23,7 @@ export function cepExtensionPath(raw: string): string {
 }
 
 /**
- * A path from `showOpenDialogEx` for the JSX host: forward slashes become
+ * A picked file's path for the JSX host: forward slashes become
  * backslashes on Windows paths only (drive letter or UNC); a macOS path keeps
  * its slashes.
  */

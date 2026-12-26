@@ -45,11 +45,11 @@ export interface ChatHost {
   // Read-only host calls; null while a bridge request is in flight or AE is unavailable.
   listComps(): Promise<CompEntry[] | null>;
   panelContext(compId: number | null): Promise<PanelContext | null>;
-  // CEP file dialog; null when cancelled or unavailable.
-  pickImage(): string | null;
-  // CEP file dialogs for the Templates page; null when cancelled or unavailable.
+  // Opens a file picker; `done` gets the path, and is not called on cancel.
+  pickImage(done: (path: string) => void): void;
+  pickTemplate(done: (path: string) => void): void;
+  // CEP save dialog; null when cancelled or unavailable.
   // pickTemplateTarget's name is the template id; the dialog suggests <id>.json.
-  pickTemplate(): string | null;
   pickTemplateTarget(name: string): string | null;
   // Builds the template's preview comp in AE and opens it in the viewer.
   previewTemplate(id: string): Promise<{ compId: number; plans: number }>;
@@ -1724,6 +1724,11 @@ export function startChat(
     const node = make("p", "menu-note", text);
     node.setAttribute("role", "status");
     panel.appendChild(node);
+    reveal(node);
+  }
+  // A low panel shows only a few lines: bring what just appeared into view.
+  function reveal(node: Item | null): void {
+    node?.scrollIntoView?.({ block: "nearest" });
   }
   // "<prefix><reason>" with exactly one full stop at the end.
   function reasonNote(prefix: string, error: unknown): string {
@@ -1795,8 +1800,9 @@ export function startChat(
     importBtn.addEventListener("click", (event) => {
       event.stopPropagation();
       if (importBtn.disabled) return;
-      const path = host.pickTemplate();
-      if (path === null) return;
+      host.pickTemplate((path) => importFrom(path));
+    });
+    const importFrom = (path: string): void => {
       let failure: string | null = null;
       try {
         const imported = runner?.importTemplateFile(path);
@@ -1805,9 +1811,14 @@ export function startChat(
       } catch (error) {
         failure = failureText("Could not import: ", error);
       }
+      // The picker does not block the panel, so the page may have changed.
+      if (openPage !== "templates") {
+        if (failure !== null) flash(failure);
+        return;
+      }
       refill(panel, openTemplatesPage);
       if (failure !== null) note(panel, failure);
-    });
+    };
     actions.appendChild(importBtn);
     panel.appendChild(actions);
     refreshTemplatesPage = () => refill(panel, openTemplatesPage);
@@ -1908,6 +1919,7 @@ export function startChat(
               return;
             }
             refill(panel, () => openTemplatePage(panel, template.id, false, text));
+            reveal(panel.querySelector(".template-actions"));
           });
       });
       if (draft) {
@@ -1947,6 +1959,7 @@ export function startChat(
       event.stopPropagation();
       if (deleteBtn.disabled) return;
       openSubmenu(panel, () => openTemplatePage(panel, template.id, true));
+      reveal(panel.querySelector(".template-actions"));
     });
     panel.appendChild(actions);
     refreshTemplatesPage = () => refill(panel, () => openTemplatePage(panel, id));
@@ -2005,13 +2018,13 @@ export function startChat(
     input.focus();
   }
   function attachReference(): void {
-    const path = host.pickImage();
-    if (path === null) return;
-    attach({
-      key: "reference",
-      label: "Reference · " + path.replace(/^.*[\\/]/, ""),
-      context: "Reference image (Windows path for ae_compare_frames): " + path
-    });
+    host.pickImage((path) =>
+      attach({
+        key: "reference",
+        label: "Reference · " + path.replace(/^.*[\\/]/, ""),
+        context: "Reference image (Windows path for ae_compare_frames): " + path
+      })
+    );
   }
   // Pasted or dropped images become the reference, saved to a temp file whose
   // Windows path ae_compare_frames can read.
