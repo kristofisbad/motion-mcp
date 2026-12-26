@@ -123,6 +123,10 @@ test("fixture preparation uses the real compiler and writes only ignored trusted
       resolve(directory, "tests/host/DuplicateComp-SelfTest.jsx")
     );
     await cp(
+      "tests/host/ProjectCheck-SelfTest.jsx",
+      resolve(directory, "tests/host/ProjectCheck-SelfTest.jsx")
+    );
+    await cp(
       "tests/host/RecolorFitFont-SelfTest.jsx",
       resolve(directory, "tests/host/RecolorFitFont-SelfTest.jsx")
     );

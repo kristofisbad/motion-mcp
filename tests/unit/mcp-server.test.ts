@@ -110,7 +110,8 @@ test("lists exactly the Stage 3-4 tools with the contracts' EditPlan schema and 
       "ae_undo_last",
       "ae_save_template",
       "ae_export_video",
-      "ae_checkpoint"
+      "ae_checkpoint",
+      "ae_check_project"
     ]
   );
   const apply = tools.find((tool) => tool.name === "ae_apply_plan")!;
@@ -141,9 +142,10 @@ test("lists exactly the Stage 3-4 tools with the contracts' EditPlan schema and 
   // about 21,331 with the force flag on ae_render_frame and ae_compare_frames;
   // about 21,369 naming the autoOrient/stretch/timeRemap reply defaults.
   // about 22,460 with ae_export_video (the one tool this guardrail grew for);
-  // about 23,115 with ae_checkpoint (the one tool this guardrail grew for).
+  // about 23,115 with ae_checkpoint (the one tool this guardrail grew for);
+  // about 23,735 with ae_check_project (the one tool this guardrail grew for).
   assert.ok(
-    JSON.stringify(tools).length < 23200,
+    JSON.stringify(tools).length < 23800,
     `tool definitions stay compact (${JSON.stringify(tools).length} chars)`
   );
   assert.ok(!apply.description!.includes("MaskSpec ="));
@@ -161,9 +163,9 @@ test("tool definitions stay compact when expressions are enabled", async () => {
     assert.ok(!apply.description!.includes('{op: "setExpression"'));
     assert.ok(apply.description!.includes("setExpression"));
     // Stage 17 D23 + D28: detail op names are listed, signatures on demand.
-    // about 23,130 with ae_checkpoint and expressions ON.
+    // about 23,750 with ae_check_project and expressions ON.
     assert.ok(
-      JSON.stringify(tools).length < 23220,
+      JSON.stringify(tools).length < 23820,
       `tool definitions with expressions ON stay compact (${JSON.stringify(tools).length} chars)`
     );
   } finally {

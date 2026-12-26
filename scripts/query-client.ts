@@ -8,7 +8,7 @@ async function main(): Promise<void> {
     !Object.prototype.hasOwnProperty.call(HOST_CONTRACT.methods, method)
   )
     throw new Error(
-      "Usage: query-client <token-file> status|inspectProject|inspectComp|inspectLayers|explainLayers|listComps|listItems|listFonts|listEffects|panelContext [params-json]"
+      "Usage: query-client <token-file> status|inspectProject|inspectComp|inspectLayers|explainLayers|listComps|listItems|checkProject|listFonts|listEffects|panelContext [params-json]"
     );
   if (HOST_CONTRACT.methods[method as HostMethod].mutates)
     throw new Error(

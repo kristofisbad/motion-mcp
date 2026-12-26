@@ -124,6 +124,16 @@ export {
 } from "./template-measure";
 export { explainComp } from "./explain";
 export {
+  projectReport,
+  readProjectFacts,
+  type CheckedComp,
+  type CheckedExpression,
+  type CheckedItem,
+  type MissingFont,
+  type ProjectCheckPage,
+  type ProjectFacts
+} from "./project-check";
+export {
   buildScene,
   fitText,
   installedFonts,

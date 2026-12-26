@@ -109,6 +109,35 @@ without touching the original:
   the originals' folders; `moveItems` with the `ref` moves the new comp.
 - At most 100 comps and 3000 layers in one operation.
 
+## Check the whole project
+
+`ae_check_project` reads every comp once and changes nothing. Use it when the
+user asks what is broken or unused, before a handover or export, or after a big
+restructuring. `counts` holds every total; each list shows the first `limit`
+entries (default 20, up to 200).
+
+- `expressionErrors`: After Effects' own message, from evaluating each expression
+  at the first, middle and last frame of its layer. An expression that fails only
+  in between is not found.
+- `missingFiles`: path and comps; `placeholder: true` is a stand-in made on
+  purpose. `replaceFootage` links a new file once the user names it.
+- `missingFonts`: the PostScript name and its layers. Offer installed fonts from
+  `ae_list_fonts`; never pick a substitute yourself. `null` means this After
+  Effects version cannot list them.
+- `unusedItems`: footage, solids and empty folders. `inExpressions` means an
+  expression still reads that name, so it is not really unused. This tool deletes
+  nothing: the user can use File > Dependencies > Remove Unused Footage.
+- `duplicateLayerNames`: harmless until an expression looks the name up
+  (`inExpressions`), because After Effects then takes the top layer.
+- `namesInExpressions`: layer, comp and footage names written in expressions, so
+  a rename would break them. `found: false` means nothing has that name;
+  `sameName` that several do. Names built from variables are not seen.
+- `topLevelComps` are used in no other comp. These are usually the finished
+  videos: never call them unused, only mention `empty` ones.
+
+Tell the user the broken things first, in plain words, and ask before fixing
+any. With `complete: false`, say what was not checked (`notes`).
+
 ## Take a checkpoint before risky work
 
 `ae_checkpoint` copies the saved project file into a `Checkpoints` folder beside

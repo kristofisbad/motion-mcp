@@ -95,6 +95,7 @@ const TOOL_LABELS: Record<string, string> = {
   ae_save_template: "Save template",
   ae_export_video: "Export video",
   ae_checkpoint: "Checkpoint",
+  ae_check_project: "Checked the project",
   ask_comp_settings: "Asked for comp settings"
 };
 // Live status while a tool call is written and while it runs.
@@ -121,6 +122,7 @@ const RUNNING_LABELS: Record<string, [string, string]> = {
   ae_save_template: ["Saving the template", "Saving the template"],
   ae_export_video: ["Starting the export", "Exporting the video"],
   ae_checkpoint: ["Preparing a checkpoint", "Copying the project file"],
+  ae_check_project: ["Preparing the check", "Checking the project"],
   ask_comp_settings: ["Preparing comp choices", "Preparing comp choices"]
 };
 // [id, name] of every accepted Claude model; the menu offers CLAUDE_MODELS.
@@ -152,7 +154,8 @@ const INSPECT_TOOLS = new Set([
   "ae_inspect_layers",
   "ae_list_fonts",
   "ae_list_effects",
-  "ae_describe_effect"
+  "ae_describe_effect",
+  "ae_check_project"
 ]);
 const LONG_LABEL = "New chat (long chat: each message costs more)";
 const MODEL_KEY = "ae-motion-agent.model";

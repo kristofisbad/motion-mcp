@@ -64,7 +64,18 @@ export const LIMITS = {
   explainPage: 50,
   explainKeyed: 100,
   explainExpressions: 50,
-  explainExpressionText: 160
+  explainExpressionText: 160,
+  // ae_check_project: per host page, layers and reported expressions, the time
+  // after which it ends, and the hard stop inside one heavy layer; ids or names
+  // listed per entry; the whole call's default budget and entries per list.
+  checkProjectLayers: 300,
+  checkProjectExpressions: 400,
+  checkProjectMs: 3000,
+  checkProjectStopMs: 12_000,
+  checkProjectPlaces: 20,
+  checkProjectBudgetMs: 50_000,
+  checkProjectList: 20,
+  checkProjectListMax: 200
 } as const;
 
 export const ERROR_CODES = [
@@ -203,6 +214,12 @@ export const HOST_CONTRACT = {
         limit: { type: "limit", max: LIMITS.itemPage }
       }
     },
+    // ae_check_project (0.10): one page of names, uses, missing files and
+    // evaluated expressions, from an item (and a layer inside that comp) on.
+    checkProject: {
+      mutates: false,
+      params: { offset: { type: "offset" }, layerOffset: { type: "offset" } }
+    },
     listEffects: { mutates: false, params: {} },
     // Stage 10c: the chat panel's + menu (current frame, selected layers).
     panelContext: { mutates: false, params: { compId: { type: "id" } } },
@@ -263,6 +280,7 @@ export interface HostParams {
     offset?: number;
     limit?: number;
   };
+  checkProject: { offset?: number; layerOffset?: number };
   listEffects: Record<string, never>;
   panelContext: { compId?: number };
   selectLayers: { compId: number; layerIds: number[] };

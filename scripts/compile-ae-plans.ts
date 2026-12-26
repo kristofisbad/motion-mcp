@@ -1003,7 +1003,8 @@ for (const name of [
   "MotionChecks",
   "MotionStyle",
   "Fixes010",
-  "DuplicateComp"
+  "DuplicateComp",
+  "ProjectCheck"
 ])
   writeFileSync(
     ".local/stage-2/Compiled" + name + "-SelfTest.jsx",

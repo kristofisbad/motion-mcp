@@ -74,7 +74,7 @@ import {
   type Rect2D,
   type WorldMeasure
 } from "@motion-mcp/core";
-import { MotionAgentError, type PlanHost } from "@motion-mcp/core";
+import { MotionAgentError, type PlanHost, type ProjectCheckPage } from "@motion-mcp/core";
 
 export interface FakeProperty {
   path: PropertyPath | typeof TEXT_DOCUMENT_PATH;
@@ -2748,6 +2748,7 @@ export class FakeAe implements PlanHost {
   // Video export (0.10): the saved project file and its dirty flag.
   projectFilePath: string | null = "C:\\work\\project.aep";
   projectDirty = false;
+  projectCheckPages: ProjectCheckPage[] = [];
   activeCompId: number | undefined = 12;
   hostSessionId = "fake_session_1";
   undoGroups = 0;
@@ -8117,6 +8118,13 @@ export class FakeAe implements PlanHost {
           expression: property.expressionEnabled === true,
           truncated: false
         };
+      } else if (request.method === "checkProject") {
+        // Project check (0.10): the fake evaluates no expressions, so a test sets
+        // the host pages itself; the item offset picks the page.
+        const page = this.projectCheckPages[request.params.offset ?? 0];
+        if (!page) return reject("INVALID_VALUE", "No project check page at this offset.");
+        data = structuredClone(page) as unknown as JsonValue;
+        revision = this.revision("p");
       } else if (request.method === "listItems") {
         const offset = request.params.offset ?? 0,
           limit = request.params.limit ?? LIMITS.itemPage,

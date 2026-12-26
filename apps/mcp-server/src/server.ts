@@ -77,6 +77,9 @@ import {
   CHECKPOINTS_KEPT,
   CHECKPOINT_LABEL_MAX,
   isCheckpointFile,
+  projectReport,
+  readProjectFacts,
+  type ProjectCheckPage,
   listCheckpoints,
   saveCheckpoint,
   DEFAULT_EXPORT_QUALITY,
@@ -823,6 +826,19 @@ export const TOOLS = [
       },
       additionalProperties: false
     }
+  },
+  {
+    name: "ae_check_project",
+    description:
+      "Read-only check of the whole project: expression errors, missing files and fonts, unused items, duplicate layer names, and the names expressions look up (found: false = nothing has that name). Counts plus the first entries of each list (limit, default 20). Large projects take a while; timeoutMs default 50000. Report only: fix or delete nothing unless the user asks.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        limit: { type: "integer", minimum: 1, maximum: LIMITS.checkProjectListMax },
+        timeoutMs: { type: "integer", minimum: 1000, maximum: LIMITS.renderBudgetMaxMs }
+      },
+      additionalProperties: false
+    }
   }
 ] as const;
 
@@ -1317,6 +1333,8 @@ export const SAVE_TEMPLATE_TOOL = "ae_save_template";
 export const EXPORT_VIDEO_TOOL = "ae_export_video";
 // Checkpoints (0.10): dated copies of the saved project file.
 export const CHECKPOINT_TOOL = "ae_checkpoint";
+// Project check (0.10): one read-only report over the whole project.
+export const CHECK_PROJECT_TOOL = "ae_check_project";
 function templateListEntry(template: TemplateFile, withSummary: boolean): JsonValue {
   return {
     id: template.id,
@@ -2008,6 +2026,31 @@ export function createAeMcpServer(host: PlanHost, options: ServerOptions = {}): 
       keeps: CHECKPOINTS_KEPT,
       goBack
     });
+  }
+  async function checkProject(
+    limit: number | undefined,
+    timeoutMs: number | undefined,
+    signal: AbortSignal
+  ): Promise<CallToolResult> {
+    let pin: string | undefined;
+    const { facts, revision } = await readProjectFacts(
+      async (cursor) => {
+        if (signal.aborted)
+          throw new MotionAgentError(
+            agentError("CANCELLED", "The project check was cancelled.", {
+              hint: "Nothing changed."
+            })
+          );
+        const reply = await read("checkProject", cursor, pin);
+        pin = reply.hostSessionId;
+        return {
+          page: reply.result.data as unknown as ProjectCheckPage,
+          revision: reply.result.revision
+        };
+      },
+      timeoutMs === undefined ? {} : { budgetMs: timeoutMs }
+    );
+    return text(projectReport(facts, revision, limit));
   }
   // The exporter's own refusals (another render runs, a missing folder) are
   // complete: AE_BUSY here is a second render, so the dialog scan that explains
@@ -4032,6 +4075,29 @@ export function createAeMcpServer(host: PlanHost, options: ServerOptions = {}): 
           input.dryRun,
           input.proofFrame as number | undefined,
           cancellable(host, signal)
+        );
+      }
+      if (name === CHECK_PROJECT_TOOL) {
+        const input = args(raw, ["limit", "timeoutMs"]);
+        const within = (value: unknown, min: number, max: number): boolean =>
+          value === undefined ||
+          (Number.isSafeInteger(value) && (value as number) >= min && (value as number) <= max);
+        if (
+          !within(input.limit, 1, LIMITS.checkProjectListMax) ||
+          !within(input.timeoutMs, 1000, LIMITS.renderBudgetMaxMs)
+        )
+          throw new McpError(
+            ErrorCode.InvalidParams,
+            "limit must be 1-" +
+              LIMITS.checkProjectListMax +
+              " and timeoutMs 1000-" +
+              LIMITS.renderBudgetMaxMs +
+              "."
+          );
+        return await checkProject(
+          input.limit as number | undefined,
+          input.timeoutMs as number | undefined,
+          signal
         );
       }
       if (name === CHECKPOINT_TOOL) {

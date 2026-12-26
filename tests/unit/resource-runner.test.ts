@@ -62,6 +62,7 @@ const fieldReport2Report = "PASS CompiledFieldReport2-SelfTest.jsx: 38 passed, 0
 const motionChecksReport = "PASS CompiledMotionChecks-SelfTest.jsx: 30 passed, 0 failed; AE 27.0\n";
 const duplicateCompReport =
   "PASS CompiledDuplicateComp-SelfTest.jsx: 26 passed, 0 failed; AE 27.0\n";
+const projectCheckReport = "PASS CompiledProjectCheck-SelfTest.jsx: 19 passed, 0 failed; AE 27.0\n";
 const fixes010Report = "PASS CompiledFixes010-SelfTest.jsx: 22 passed, 0 failed; AE 27.0\n";
 const motionStyleReport = "PASS CompiledMotionStyle-SelfTest.jsx: 26 passed, 0 failed; AE 27.0\n";
 const gradientsReport = "PASS CompiledGradients-SelfTest.jsx: 30 passed, 0 failed; AE 27.0\n";
@@ -107,7 +108,8 @@ const allReports =
   motionChecksReport +
   motionStyleReport +
   fixes010Report +
-  duplicateCompReport;
+  duplicateCompReport +
+  projectCheckReport;
 for (const [label, output, complete, failed] of [
   ["all complete", allReports, true, false],
   ["only baseline", planReport, false, true],
@@ -228,6 +230,7 @@ for (const [label, output, complete, failed] of [
   ["missing motion checks", allReports.replace(motionChecksReport, ""), false, true],
   ["missing motion style", allReports.replace(motionStyleReport, ""), false, true],
   ["missing 0.10 fixes", allReports.replace(fixes010Report, ""), false, true],
+  ["missing projectCheck", allReports.replace(projectCheckReport, ""), false, true],
   ["missing duplicateComp", allReports.replace(duplicateCompReport, ""), false, true],
   ["missing gradients", allReports.replace(gradientsReport, ""), false, true],
   [
@@ -405,7 +408,7 @@ for (const [label, output, complete, failed] of [
     assert.equal(released, complete);
     assert.equal(launched, true);
     assert.equal(dispatched.length, 1);
-    assert.equal(dispatched[0]!.filter((arg) => arg.endsWith("-SelfTest.jsx")).length, 42);
+    assert.equal(dispatched[0]!.filter((arg) => arg.endsWith("-SelfTest.jsx")).length, 43);
     assert.deepEqual(JSON.parse(writes.get("/fixture/.local/stage-2/selftest-owner.json")!), owner);
     const review = JSON.parse(writes.get("/fixture/.local/stage-2/native-session.json")!) as {
       knownHostCompletion: boolean;

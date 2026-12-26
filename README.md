@@ -29,6 +29,8 @@ panel loads in After Effects 2024 or newer. A macOS installer is available.
   the AI use it on other layers.
 - Export a comp to an MP4 in the background, with progress and cancel.
 - Copy your saved project as a checkpoint before risky work.
+- Check the whole project for broken expressions, missing files and fonts, and
+  things nothing uses.
 - Duplicate a comp together with every comp inside it, so a new version can be
   changed without touching the original.
 - Check its own motion: jumps, jitter, reading time and overlapping text.
@@ -123,6 +125,19 @@ your saved project file, in a `Checkpoints` folder next to it.
 - The newest 10 are kept for each project. An older copy is removed only if it
   was never changed. Only the project file is copied, not your footage.
 
+### Project check
+
+Say "check my project". You get a list of broken expressions, missing files and
+fonts, items nothing uses, layers with the same name in one comp, and the names
+your expressions depend on (renaming those would break them).
+
+- It only reports. Nothing is changed or deleted unless you ask for a fix.
+- After Effects pauses for up to a few seconds at a time while it reads. A
+  project with 1000 layers takes roughly 10 to 15 seconds.
+- Expressions are tried at the first, middle and last frame of their layer, so
+  one that fails only somewhere in between is missed.
+- Missing fonts need After Effects 24.5 or newer.
+
 ### AI-written expressions (off by default)
 
 Expressions are off unless you turn them on in the panel: **⋯ → Allow
@@ -192,6 +207,7 @@ Tools: `ae_status`, `ae_capabilities`, `ae_list_comps`, `ae_list_items`,
 `ae_describe_effect`, `ae_list_templates`, `ae_save_template`,
 `ae_export_video` (start, progress, cancel),
 `ae_checkpoint` (copy the saved project, list the copies),
+`ae_check_project` (problems in the whole project),
 `ae_apply_plan` (with `dryRun`) and `ae_undo_last`
 (explains the manual Ctrl+Z; it never runs Undo). The server also offers the
 [guides](guides/) as MCP resources and prompts.

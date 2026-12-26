@@ -3227,6 +3227,245 @@
     }
     return { total: total, offset: offset, comps: comps };
   }
+  // ae_check_project: one page of raw project facts, in project order from item
+  // `offset` (and, inside that comp, layer `layerOffset`). A page ends on a full
+  // count or after its time budget; core turns the pages into the report.
+  function checkProject(params) {
+    var p = project(),
+      limits = contract.limits,
+      started = new Date().getTime(),
+      page = {
+        itemCount: p.numItems,
+        items: [],
+        comps: [],
+        next: null
+      },
+      used = { layers: 0, expressions: 0 },
+      i = params.offset || 0,
+      layerOffset = params.layerOffset || 0,
+      item,
+      reached;
+    if (i === 0 && layerOffset === 0) page.missingFonts = missingFonts(p);
+    function spent(ms) {
+      return new Date().getTime() - started > ms;
+    }
+    function full() {
+      return (
+        page.items.length + page.comps.length >= limits.itemPage ||
+        used.layers >= limits.checkProjectLayers ||
+        used.expressions >= limits.checkProjectExpressions ||
+        spent(limits.checkProjectMs)
+      );
+    }
+    // Each page reads at least one item or layer, so the caller always advances.
+    for (; i < p.numItems; i += 1) {
+      if ((page.items.length > 0 || page.comps.length > 0) && full()) {
+        page.next = { offset: i, layerOffset: 0 };
+        return page;
+      }
+      item = p.item(i + 1);
+      if (!(item instanceof CompItem)) {
+        page.items[page.items.length] = checkedItem(item);
+        continue;
+      }
+      reached = checkComp(item, layerOffset, page, used, full, spent);
+      if (reached < item.numLayers) {
+        page.next = { offset: i, layerOffset: reached };
+        return page;
+      }
+      layerOffset = 0;
+    }
+    return page;
+  }
+  // Fonts the project uses that are not installed; null when this After Effects
+  // cannot list the project's fonts (added in 24.5).
+  function missingFonts(p) {
+    var out = [],
+      fonts,
+      i,
+      j,
+      seen,
+      entry;
+    try {
+      fonts = p.usedFonts;
+      if (!fonts || typeof fonts.length !== "number") return null;
+      for (i = 0; i < fonts.length; i += 1) {
+        if (!fonts[i].font.isSubstitute) continue;
+        entry = { font: String(fonts[i].font.postScriptName), layerIds: [], layerCount: 0 };
+        seen = {};
+        for (j = 0; j < fonts[i].usedAt.length; j += 1) {
+          if (own(seen, "$" + fonts[i].usedAt[j].layerID)) continue;
+          seen["$" + fonts[i].usedAt[j].layerID] = true;
+          entry.layerCount += 1;
+          if (entry.layerIds.length < contract.limits.checkProjectPlaces)
+            entry.layerIds[entry.layerIds.length] = fonts[i].usedAt[j].layerID;
+        }
+        out[out.length] = entry;
+      }
+    } catch (fontError) {
+      return null;
+    }
+    return out;
+  }
+  function checkedItem(item) {
+    var type = projectItemType(item),
+      entry = { id: item.id, name: checkedName(item.name), type: type },
+      kind,
+      source,
+      i;
+    if (type === "folder") {
+      entry.used = item.numItems;
+      return entry;
+    }
+    entry.used = item.usedIn.length;
+    if (type !== "footage") return entry;
+    kind = footageKindOf(item);
+    if (kind !== "missing" && kind !== "placeholder") return entry;
+    entry.missing = kind;
+    entry.compIds = [];
+    for (i = 0; i < item.usedIn.length && i < contract.limits.checkProjectPlaces; i += 1)
+      entry.compIds[i] = item.usedIn[i].id;
+    source = item.mainSource;
+    try {
+      if (typeof source.missingFootagePath === "string" && source.missingFootagePath !== "")
+        entry.file = source.missingFootagePath;
+      else if (source.file) entry.file = source.file.fsName;
+    } catch (pathError) {
+      // A placeholder has no file.
+    }
+    return entry;
+  }
+  function checkedName(name) {
+    return String(name).substr(0, 255);
+  }
+  // Reads the comp's layers from `first` on and returns how many are done.
+  function checkComp(comp, first, page, used, full, spent) {
+    var entry = {
+        id: comp.id,
+        name: checkedName(comp.name),
+        used: comp.usedIn.length,
+        layerCount: comp.numLayers,
+        layers: [],
+        expressionCount: 0,
+        expressions: [],
+        cutLayers: 0
+      },
+      i,
+      layer;
+    page.comps[page.comps.length] = entry;
+    for (i = first; i < comp.numLayers; i += 1) {
+      if (i > first && full()) return i;
+      layer = comp.layer(i + 1);
+      entry.layers[entry.layers.length] = [layer.id, checkedName(layer.name)];
+      used.layers += 1;
+      if (!checkLayerExpressions(layer, comp, entry, used, spent)) entry.cutLayers += 1;
+    }
+    return comp.numLayers;
+  }
+  // AE only fills expressionError once the expression was evaluated, so each one
+  // is evaluated at the layer's first, middle and last visible frame. Reading a
+  // value changes neither the project nor its revision. False: not read fully.
+  function checkLayerExpressions(layer, comp, entry, used, spent) {
+    var limits = contract.limits,
+      first = Math.max(0, Math.min(layer.inPoint, layer.outPoint)),
+      last = Math.min(comp.duration, Math.max(layer.inPoint, layer.outPoint)) - comp.frameDuration,
+      found = 0,
+      whole = true,
+      times;
+    if (last < first) last = first;
+    times = [first, first + (last - first) / 2, last];
+    function evaluate(property) {
+      var error = "",
+        i;
+      for (i = 0; i < times.length && error === ""; i += 1) {
+        if (spent(limits.checkProjectStopMs)) {
+          whole = false;
+          return error;
+        }
+        try {
+          property.valueAtTime(times[i], false);
+          error = expressionErrorText(property, null);
+        } catch (evaluationError) {
+          error = expressionErrorText(property, evaluationError);
+        }
+      }
+      return error;
+    }
+    function add(property, path) {
+      var text = "",
+        names = { layers: [], comps: [], footages: [] },
+        row = { layerId: layer.id, path: path },
+        error,
+        key,
+        useful = false;
+      try {
+        if (property.expressionEnabled || property.canSetExpression)
+          text = String(property.expression);
+      } catch (textError) {
+        text = "";
+      }
+      if (text === "") return false;
+      entry.expressionCount += 1;
+      if (property.expressionEnabled) error = evaluate(property);
+      else {
+        // Switched off by the user, or by After Effects after an error.
+        row.off = true;
+        error = expressionErrorText(property, null);
+      }
+      if (error !== "") {
+        row.error = error;
+        useful = true;
+      }
+      expressionCallNames(text, "layer", names.layers);
+      expressionCallNames(text, "comp", names.comps);
+      expressionCallNames(text, "footage", names.footages);
+      for (key in names)
+        if (own(names, key) && names[key].length > 0) {
+          row[key] = distinctNames(names[key]);
+          useful = true;
+        }
+      if (!useful) return false;
+      entry.expressions[entry.expressions.length] = row;
+      used.expressions += 1;
+      return true;
+    }
+    function walk(group, path, depth) {
+      var i, child;
+      if (depth > 12) {
+        whole = false;
+        return;
+      }
+      for (i = 1; i <= group.numProperties; i += 1) {
+        if (found >= limits.checkProjectExpressions || spent(limits.checkProjectStopMs)) {
+          whole = false;
+          return;
+        }
+        try {
+          child = group.property(i);
+        } catch (readError) {
+          whole = false;
+          continue;
+        }
+        if (!child || child.matchName === "ADBE Marker") continue;
+        if (child.propertyType === PropertyType.PROPERTY) {
+          if (add(child, path + child.name)) found += 1;
+        } else if (child.numProperties > 0) walk(child, path + child.name + " > ", depth + 1);
+      }
+    }
+    walk(layer, "", 0);
+    return whole;
+  }
+  function distinctNames(names) {
+    var seen = {},
+      out = [],
+      i;
+    for (i = 0; i < names.length && out.length < contract.limits.checkProjectPlaces; i += 1) {
+      if (own(seen, "$" + names[i])) continue;
+      seen["$" + names[i]] = true;
+      out[out.length] = checkedName(names[i]);
+    }
+    return out;
+  }
   // Read-only context for the chat panel: the comp's current frame and its
   // selected layers in click order (names are bounded display hints).
   // "javascript-1.0" or "extendscript"; null when this AE does not report it.
@@ -3400,6 +3639,7 @@
       else if (request.method === "explainLayers") data = explainLayers(request.params);
       else if (request.method === "listComps") data = listComps(request.params);
       else if (request.method === "listItems") data = listItems(request.params);
+      else if (request.method === "checkProject") data = checkProject(request.params);
       else if (request.method === "listEffects") data = listEffects();
       else if (request.method === "panelContext") data = panelContext(request.params);
       else if (request.method === "selectLayers") data = selectLayers(request.params);
@@ -3418,7 +3658,8 @@
       if (
         request.method === "inspectProject" ||
         request.method === "listComps" ||
-        request.method === "listItems"
+        request.method === "listItems" ||
+        request.method === "checkProject"
       )
         result.revision = projectRevision();
       if (request.method === "inspectComp") result.revision = stateRevision(getComp(data.comp.id));
