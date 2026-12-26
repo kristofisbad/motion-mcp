@@ -41,8 +41,11 @@ import {
   type HostReply,
   type HostRequest,
   type JsonValue,
+  type PlanContext,
   type SceneSpec,
-  type ToolResult
+  type TemplateFile,
+  type ToolResult,
+  TEMPLATE_CATEGORIES
 } from "@motion-mcp/contracts";
 import {
   DESCRIBE_EFFECT_SCHEMA,
@@ -103,7 +106,13 @@ import {
   type RenderedFrame,
   type InstalledFont,
   type AuditSink,
-  type PlanHost
+  type PlanHost,
+  expandTemplates,
+  templateNeeds,
+  loadTemplates,
+  type TemplateMeasure,
+  type TemplateMeasures,
+  type TemplateNeed
 } from "@motion-mcp/core";
 import usageGuide from "../../../guides/using-motion-mcp.md";
 import selfCheckGuide from "../../../guides/self-check.md";
@@ -119,9 +128,10 @@ import timingGuide from "../../../guides/keys-and-timing.md";
 import layersGuide from "../../../guides/layers-and-comps.md";
 import camerasGuide from "../../../guides/cameras-and-3d.md";
 import projectGuide from "../../../guides/project-and-assets.md";
+import templatesGuide from "../../../guides/templates.md";
 
 export const SERVER_INSTRUCTIONS = `Motion MCP controls the user's open After Effects project through validated plans. You never send scripts.
-Workflow: find the comp with ae_list_comps when the user names one, call ae_inspect_comp (or ae_status for new comps) and ae_inspect_layers for the layers you edit, then write ONE EditPlan and call ae_apply_plan. Use dryRun to check a plan without changing AE. Read ${"`"}motion-mcp://guides/using-motion-mcp${"`"} first; its index names the guide for each kind of task (text, shapes-and-masks, keys-and-timing, layers-and-comps, cameras-and-3d, project-and-assets, effects, expressions, recipes): read that one before such a plan. When layers should follow a leader's animation, react to a moving layer, or move as a carousel, use the owner action from ${"`"}motion-mcp://guides/owner-tools${"`"}; never key it by hand. After visual changes follow ${"`"}motion-mcp://guides/self-check${"`"}: read Check warnings, ae_render_frame, fix at most twice, then stop. To recreate a reference image or video, follow ${"`"}motion-mcp://guides/recreation-workflow${"`"} (video: every frame).
+Workflow: find the comp with ae_list_comps when the user names one, call ae_inspect_comp (or ae_status for new comps) and ae_inspect_layers for the layers you edit, then write ONE EditPlan and call ae_apply_plan. Use dryRun to check a plan without changing AE. Read ${"`"}motion-mcp://guides/using-motion-mcp${"`"} first; its index names the guide for each kind of task (text, shapes-and-masks, keys-and-timing, layers-and-comps, cameras-and-3d, project-and-assets, effects, expressions, recipes, templates): read that one before such a plan. When layers should follow a leader's animation, react to a moving layer, or move as a carousel, use the owner action from ${"`"}motion-mcp://guides/owner-tools${"`"}; never key it by hand. After visual changes follow ${"`"}motion-mcp://guides/self-check${"`"}: read Check warnings, ae_render_frame, fix at most twice, then stop. To recreate a reference image or video, follow ${"`"}motion-mcp://guides/recreation-workflow${"`"} (video: every frame).
 - Address existing layers by their numeric id from the inspection ({"id": 431}); layers created in the same plan by {"ref": "name"}. Never guess ids or use names as identity.
 - target: {"compId", "expectRevision"} from ae_inspect_comp; after an applied plan, the result's revision is that comp's new expectRevision, and after a project plan that creates comps, each new comp's revision is in data.createdCompRevisions[compId]. Any applied plan changes every other comp's revision, but an older revision still works while nothing the plan uses (its layers, their parents and mattes, comp settings) changed; STALE_STATE names what to inspect again. Project targets {"project": true, "expectRevision": projectRevision from ae_status, ae_list_comps or ae_list_items} run createComp, createFolder, moveItems, renameItem, importFile, placeItem, replaceFootage, copyLayers, or cross-comp copyAnimation / copyEffects / recolor / createImage (with like) (addressing layers as {"compId", "id"} or {"comps", "match"}).
 - Frames are integers at the comp's real frame rate; colors are "#RRGGBB"; text fonts must be exact PostScript names from ae_list_fonts.
@@ -161,6 +171,7 @@ export const TIMING_GUIDE_URI = "motion-mcp://guides/keys-and-timing";
 export const LAYERS_GUIDE_URI = "motion-mcp://guides/layers-and-comps";
 export const CAMERAS_GUIDE_URI = "motion-mcp://guides/cameras-and-3d";
 export const PROJECT_GUIDE_URI = "motion-mcp://guides/project-and-assets";
+export const TEMPLATES_GUIDE_URI = "motion-mcp://guides/templates";
 // Compact plan and scene definitions (Stage 10): one signature line per
 // operation instead of the full JSON schema, which core still validates.
 const PLAN_NAMES = {
@@ -275,6 +286,8 @@ const TIME_NOTES =
 const CONVERT_NOTES =
   "Convert to shapes (D35): {layer, ref?} turns one text layer or one vector footage layer (AI/EPS/PDF/SVG source) into an editable shape layer via AE's own Layer > Create command (Create Shapes from Text / Create Shapes from Vector Layer), run once on that layer alone. ref names the new shape layer for later ops; the result reports {createdLayerId, sourceLayerId}. The source layer stays in the comp with its video switch off (never deleted). Keyed or expression-driven Source Text converts as it stands on the current frame. Refuses locked layers, 3D layers, and any other layer kind; a localized AE without the English menu command refuses UNSUPPORTED.";
 const OP_NOTES: Record<string, string> = {
+  applyTemplate:
+    'Stage 3 templates (ae_list_templates): {op: "applyTemplate", template: id, layers: [{id}...] inspected ids in motion order, params?: per the template, frame?: replaces the template\'s anchor frame}. The server expands it into ordinary operations before validating, so errors report the submitted operation index and name the template. Put applyTemplate before other edits of the same layers, or in its own plan.',
   createCamera:
     "Creates a camera layer {ref, name?, position?: [x,y,z], pointOfInterest?: [x,y,z], zoom?, oneNode?: bool}. Defaults keep the Z=0 plane unchanged: zoom = comp width * 50 / 36, pointOfInterest = [w/2, h/2, 0], position = [w/2, h/2, -zoom]; the host writes all three explicitly. oneNode true makes a one-node camera (auto-orient off) and hides the point of interest, so pointOfInterest with oneNode refuses INVALID_VALUE. Later ops can target the ref with the camera option aliases (zoom, depthOfField, focusDistance, aperture, blurLevel, irisShape, irisRotation, irisRoundness, irisAspectRatio, irisDiffractionFringe, highlightGain, highlightThreshold, highlightSaturation). Depth of field needs depthOfField 1 with focusDistance and aperture.",
   createLight:
@@ -740,7 +753,7 @@ function graphPath(alias: string): string | undefined {
 }
 
 // Capabilities come from the contracts so they never drift from validation.
-function capabilities(): JsonValue {
+function capabilities(templateCount: number): JsonValue {
   const expr = expressionsEnabled();
   return {
     schemaVersion: 1,
@@ -754,7 +767,7 @@ function capabilities(): JsonValue {
       inspectLayers: LIMITS.inspectLayers,
       inspectKeys: LIMITS.inspectKeys
     },
-    templates: 0,
+    templates: templateCount,
     ownerActions: listCoveredOwnerActions().map((action) => ({
       id: action.id,
       version: action.version,
@@ -1143,6 +1156,10 @@ export interface ServerOptions {
   dialogWatch?: DialogWatchOptions;
   /** The user's own skills (tests replace the per-user folder). */
   skills?: SkillPaths;
+  /** Templates (tests inject raw values; the bundled ones load otherwise). */
+  templates?: unknown[];
+  /** Include draft templates (or set MOTION_MCP_TEMPLATE_DRAFTS=1). */
+  templateDrafts?: boolean;
   /**
    * "Ask before applying" (Stage 1, owner-approved option 2B): when defined
    * and begin() returns an ask function, ae_apply_plan and ae_build_scene
@@ -1173,6 +1190,56 @@ export interface ApproveProvider {
 // User skills (Stage 21): offered as one extra tool, only while a skill is on,
 // so a user without skills pays no tokens for it.
 export const READ_SKILL_TOOL = "ae_read_skill";
+// Stage 3 templates: offered as one extra read-only tool, only while at least
+// one template is available, so a server without templates pays no tokens.
+export const LIST_TEMPLATES_TOOL = "ae_list_templates";
+function templateListEntry(template: TemplateFile, withSummary: boolean): JsonValue {
+  return {
+    id: template.id,
+    name: template.name,
+    category: template.category,
+    status: template.status,
+    // The one-line summary for the user appears only on a single-template
+    // reply; the list already carries the description for the AI.
+    ...(withSummary ? { summary: template.summary } : {}),
+    description: template.description,
+    targets: template.targets,
+    anchor: template.anchor,
+    params: template.params.map((param) => ({
+      name: param.name,
+      type: param.type,
+      description: param.description,
+      ...(param.default !== undefined ? { default: param.default } : {}),
+      ...(param.min !== undefined ? { min: param.min } : {}),
+      ...(param.max !== undefined ? { max: param.max } : {}),
+      ...(param.options !== undefined ? { options: Object.keys(param.options) } : {}),
+      ...(param.type === "frames"
+        ? {
+            hint:
+              "frames; " +
+              (typeof param.default === "number" ? "default " + param.default + " s" : "no default")
+          }
+        : {})
+    }))
+  };
+}
+function listTemplatesTool(templates: readonly TemplateFile[]) {
+  return {
+    name: LIST_TEMPLATES_TOOL,
+    description:
+      'Prefer a template over hand-written keys for entrances, exits, loops and layouts. Lists the motion templates applyTemplate can use: id, name, category, status, description, targets, anchor and params (plus the one-line summary when id is given). Frames params are authored in seconds (hint: "frames; default 0.5 s") and the caller passes whole frames at the comp\'s frame rate. Available: ' +
+      templates.map((template) => template.id).join(", ") +
+      ". Read-only; no AE call.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        category: { type: "string", enum: [...TEMPLATE_CATEGORIES] },
+        id: { type: "string", minLength: 1, maxLength: 40 }
+      },
+      additionalProperties: false
+    }
+  };
+}
 function skillTool(skills: { name: string; description: string }[]) {
   return {
     name: READ_SKILL_TOOL,
@@ -1244,6 +1311,19 @@ export function createAeMcpServer(host: PlanHost, options: ServerOptions = {}): 
   // panel's HTTP server come through here.
   host = withDialogWatch(host, options.scanDialogs ?? scanAeDialogs, options.dialogWatch);
   const skillNames = enabledSkills(options.skills).map((skill) => skill.name);
+  // Stage 3: bundled templates, or the test-injected ones, validated on load;
+  // drafts only through the developer switch.
+  const templates = loadTemplates({
+    ...(options.templates === undefined
+      ? {}
+      : {
+          sources: options.templates.map((value, index) => ({
+            file: "injected-" + index + ".json",
+            value
+          }))
+        }),
+    includeDrafts: options.templateDrafts === true || process.env.MOTION_MCP_TEMPLATE_DRAFTS === "1"
+  });
   const server = new Server(
     { name: "motion-mcp", version: VERSION },
     {
@@ -1253,6 +1333,11 @@ export function createAeMcpServer(host: PlanHost, options: ServerOptions = {}): 
         SERVER_INSTRUCTIONS +
         (skillNames.length > 0
           ? `\n- The user's own skills: ${skillNames.join(", ")}. When a request matches one, read it with ${READ_SKILL_TOOL} before planning.`
+          : "") +
+        // Only while a template is available: the advice names a tool that is
+        // not offered otherwise.
+        (templates.length > 0
+          ? `\n- For entrances, exits, loops and layouts prefer applyTemplate (${LIST_TEMPLATES_TOOL}, guide ${TEMPLATES_GUIDE_URI}) over hand-written keys.`
           : "")
     }
   );
@@ -2452,6 +2537,70 @@ export function createAeMcpServer(host: PlanHost, options: ServerOptions = {}): 
     pin: string;
     before: RenderedFrame;
   }
+  // Stage 3: measure only the world boxes templateNeeds asked for, pinned to the
+  // captured session and revision; a change in between is STALE_STATE.
+  async function measureTemplateBoxes(
+    compId: number,
+    context: PlanContext,
+    needs: readonly TemplateNeed[]
+  ): Promise<TemplateMeasures> {
+    const byFrame = new Map<number, number[]>();
+    for (const need of needs) {
+      const ids = byFrame.get(need.frame) ?? [];
+      ids.push(need.layerId);
+      byFrame.set(need.frame, ids);
+    }
+    const measures = new Map<number, Map<number, TemplateMeasure>>();
+    for (const [frame, ids] of byFrame) {
+      for (const chunk of chunks(ids)) {
+        const reply = await read(
+          "inspectLayers",
+          { compId, layerIds: chunk, measureFrame: frame },
+          context.hostSessionId
+        );
+        if (reply.result.revision !== context.revision)
+          throw new MotionAgentError(
+            agentError(
+              "STALE_STATE",
+              "The comp changed while template boxes were measured; inspect again and resubmit the plan."
+            )
+          );
+        const layers = (reply.result.data as { layers: Record<string, JsonValue>[] }).layers;
+        for (const layer of layers) {
+          const world = layer.world;
+          let measure: TemplateMeasure = null;
+          if (world !== null && world !== undefined) {
+            const box = isRecord(world) ? world.box : undefined;
+            const anchor = isRecord(world) ? world.anchor : undefined;
+            if (
+              !Array.isArray(box) ||
+              box.length !== 4 ||
+              !box.every((value) => typeof value === "number") ||
+              !Array.isArray(anchor) ||
+              anchor.length !== 2 ||
+              !anchor.every((value) => typeof value === "number")
+            )
+              throw new MotionAgentError(
+                agentError("PROTOCOL_MISMATCH", "The host returned a malformed world measure.")
+              );
+            measure = {
+              box: box as [number, number, number, number],
+              anchor: anchor as [number, number]
+            };
+          }
+          const id = layer.id as number;
+          let frames = measures.get(id);
+          if (frames === undefined) {
+            frames = new Map();
+            measures.set(id, frames);
+          }
+          frames.set(frame, measure);
+        }
+      }
+    }
+    return measures;
+  }
+
   async function apply(
     plan: unknown,
     dryRun: unknown,
@@ -2480,11 +2629,46 @@ export function createAeMcpServer(host: PlanHost, options: ServerOptions = {}): 
     // plan then carries the fresh revision, which the host still fences.
     let current = plan as EditPlan;
     let notes: string[] = [];
+    // Stage 3: expand template uses once, from the one captured context, then
+    // run the ordinary path on the expanded plan. A plan without applyTemplate
+    // never enters this branch and behaves byte for byte as before.
+    let sources: number[] | undefined;
+    const submitted = plan as EditPlan;
+    if (
+      "compId" in target &&
+      "layers" in context &&
+      current.operations.some((op) => op.op === "applyTemplate")
+    ) {
+      const needs = templateNeeds(current, context, templates);
+      const measures = await measureTemplateBoxes(target.compId, context, needs);
+      const expanded = expandTemplates(current, context, measures, templates);
+      current = expanded.plan;
+      sources = expanded.sources;
+      notes = [...expanded.notes];
+    }
+    // Errors after expansion report the caller's own operation index and name
+    // the template, through the expansion's sources mapping.
+    const remapError = (error: AgentError): AgentError => {
+      if (sources === undefined || error.operationIndex === undefined) return error;
+      const callerIndex = sources[error.operationIndex];
+      if (callerIndex === undefined) return error;
+      const op = submitted.operations[callerIndex];
+      const templateId = op !== undefined && op.op === "applyTemplate" ? op.template : undefined;
+      return {
+        ...error,
+        operationIndex: callerIndex,
+        message:
+          error.message +
+          (templateId === undefined
+            ? ""
+            : ' (from template "' + templateId + '" at operation ' + callerIndex + ")")
+      };
+    };
     if ("compId" in target && before !== undefined) {
       const verdict = seen.check(current, before);
       if (verdict.kind === "refuse") return refusal(verdict.error);
       if (verdict.kind === "current") {
-        notes = verdict.notes;
+        notes = [...notes, ...verdict.notes];
         current = { ...current, target: { ...target, expectRevision: before.revision } };
       }
     }
@@ -2523,10 +2707,17 @@ export function createAeMcpServer(host: PlanHost, options: ServerOptions = {}): 
         ).frame
       };
     }
-    const result = await applyPlan(planHost, current, context, {
-      requestId: randomUUID(),
-      ...(dryRun === undefined ? {} : { dryRun: dryRun as boolean })
-    });
+    let result: ToolResult;
+    try {
+      result = await applyPlan(planHost, current, context, {
+        requestId: randomUUID(),
+        ...(dryRun === undefined ? {} : { dryRun: dryRun as boolean })
+      });
+    } catch (error) {
+      if (error instanceof MotionAgentError && sources !== undefined)
+        throw new MotionAgentError(remapError(error.detail));
+      throw error;
+    }
     // The after render never changes the plan's outcome: a failure only warns,
     // and a plan that failed without changes skips it.
     let proofImage: { data: string; mimeType: string } | undefined;
@@ -2586,17 +2777,17 @@ export function createAeMcpServer(host: PlanHost, options: ServerOptions = {}): 
     }
     if (dryRun !== true && (result.status === "ok" || result.error?.partialChanges === true))
       lastPlan = {
-        intent: (plan as EditPlan).intent,
+        intent: current.intent,
         status: result.status,
         appliedAt: new Date().toISOString(),
         compId: "compId" in target ? target.compId : null,
-        frames: planFrames(plan as EditPlan)
+        frames: planFrames(current)
       };
-    if (dryRun !== true) await rememberApplied(result, plan as EditPlan, before);
+    if (dryRun !== true) await rememberApplied(result, current, before);
     if (result.status === "ok") result.warnings = [...result.warnings, ...notes];
     if (result.status === "ok" && dryRun !== true)
       result.warnings = [...result.warnings, "One Ctrl+Z in After Effects reverts this plan."];
-    if (result.error) result.error = withPlanHint(result.error, plan);
+    if (result.error) result.error = withPlanHint(remapError(result.error), plan);
     return proofImage === undefined
       ? text(result, result.status !== "ok")
       : {
@@ -2640,7 +2831,13 @@ export function createAeMcpServer(host: PlanHost, options: ServerOptions = {}): 
       : [...TOOLS];
   server.setRequestHandler(ListToolsRequestSchema, () => {
     const skills = enabledSkills(options.skills);
-    return { tools: [...aeTools(), ...(skills.length > 0 ? [skillTool(skills)] : [])] };
+    return {
+      tools: [
+        ...aeTools(),
+        ...(skills.length > 0 ? [skillTool(skills)] : []),
+        ...(templates.length > 0 ? [listTemplatesTool(templates)] : [])
+      ]
+    };
   });
   const guides = [
     {
@@ -2768,6 +2965,15 @@ export function createAeMcpServer(host: PlanHost, options: ServerOptions = {}): 
         "Tested builds: glass, card shadow and gradient, a button that fits its label, clicks, camera push, button to next scene, moving cut, connector line, liquid neck, soft background, picture reveals.",
       mimeType: "text/markdown",
       text: recipesGuide
+    },
+    {
+      uri: TEMPLATES_GUIDE_URI,
+      name: "templates",
+      title: "Templates and motion basics",
+      description:
+        "Entrances, exits, loops and layouts from applyTemplate templates (ae_list_templates), and the motion rules for using them.",
+      mimeType: "text/markdown",
+      text: templatesGuide
     }
   ];
   server.setRequestHandler(ListResourcesRequestSchema, () => ({
@@ -2796,8 +3002,9 @@ export function createAeMcpServer(host: PlanHost, options: ServerOptions = {}): 
     // ae_status never queues: while a call runs it reports that call from here
     // (touching the bridge could collide with the running call's next step).
     if (name === "ae_status" && gate.holder() !== undefined) return statusWhileBusy();
-    // Reading a skill never touches After Effects, so it never waits for it.
-    if (name === READ_SKILL_TOOL) return handleTool(request, extra);
+    // Reading a skill or listing templates never touches After Effects, so they
+    // never wait for it.
+    if (name === READ_SKILL_TOOL || name === LIST_TEMPLATES_TOOL) return handleTool(request, extra);
     // Takes the gate; null when acquired, otherwise the refusal to return.
     const acquire = async (): Promise<CallToolResult | null> => {
       if (await gate.acquire(name, extra.signal)) return null;
@@ -2899,7 +3106,7 @@ export function createAeMcpServer(host: PlanHost, options: ServerOptions = {}): 
       }
       if (name === "ae_capabilities") {
         const input = args(raw, ["ops"]);
-        if (input.ops === undefined) return text(capabilities());
+        if (input.ops === undefined) return text(capabilities(templates.length));
         const valid = operationNames(expressionsEnabled());
         if (
           !Array.isArray(input.ops) ||
@@ -2935,6 +3142,36 @@ export function createAeMcpServer(host: PlanHost, options: ServerOptions = {}): 
           );
         }
         return text({ status: "ok", name: input.name, skill });
+      }
+      if (name === LIST_TEMPLATES_TOOL) {
+        const input = args(raw, ["category", "id"]);
+        if (
+          (input.category !== undefined && typeof input.category !== "string") ||
+          (input.id !== undefined &&
+            (typeof input.id !== "string" || input.id.length === 0 || input.id.length > 40))
+        )
+          throw new McpError(ErrorCode.InvalidParams, "Expected optional category and id strings.");
+        let selected = templates;
+        if (typeof input.id === "string") {
+          const found = templates.find((template) => template.id === input.id);
+          if (found === undefined)
+            throw new McpError(
+              ErrorCode.InvalidParams,
+              'Unknown template id "' +
+                input.id +
+                '". Available: ' +
+                (templates.length > 0
+                  ? templates.map((template) => template.id).join(", ")
+                  : "none") +
+                "."
+            );
+          selected = [found];
+        }
+        if (typeof input.category === "string")
+          selected = selected.filter((template) => template.category === input.category);
+        return text({
+          templates: selected.map((template) => templateListEntry(template, input.id !== undefined))
+        });
       }
       if (name === "ae_undo_last") {
         args(raw, []);

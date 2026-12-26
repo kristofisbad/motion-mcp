@@ -1,0 +1,79 @@
+{
+  "template": 1,
+  "id": "circle",
+  "version": 1,
+  "name": "Circle",
+  "category": "layout",
+  "summary": "Evenly around a circle",
+  "description": "Spaces the layers evenly around a circle, clockwise from the top in the given order. The layers stay upright.",
+  "targets": {
+    "type": "any",
+    "min": 3,
+    "max": 100
+  },
+  "anchor": "none",
+  "params": [
+    {
+      "name": "radius",
+      "type": "number",
+      "description": "Circle radius, px in a 1080p comp; scales with the comp size",
+      "default": 320,
+      "min": 1,
+      "max": 10000
+    },
+    {
+      "name": "angle",
+      "type": "number",
+      "description": "Where the first layer sits, degrees clockwise from the top",
+      "default": 0,
+      "min": -360,
+      "max": 360
+    },
+    {
+      "name": "center",
+      "type": "choice",
+      "description": "Where the layout is centred",
+      "default": "comp",
+      "options": {
+        "comp": {
+          "c": 1
+        },
+        "selection": {
+          "c": 0
+        }
+      }
+    }
+  ],
+  "let": [
+    [
+      "u",
+      "min(W, H) / 1080"
+    ],
+    [
+      "mx",
+      "W / 2 * c + gx * (1 - c)"
+    ],
+    [
+      "my",
+      "H / 2 * c + gy * (1 - c)"
+    ],
+    [
+      "a",
+      "(angle - 90 + 360 * i / n) * 3.14159265359 / 180"
+    ]
+  ],
+  "steps": [
+    {
+      "repeat": "targets",
+      "do": [
+        {
+          "op": "place",
+          "layer": "target",
+          "x": "=mx + radius * u * cos(a)",
+          "y": "=my + radius * u * sin(a)"
+        }
+      ]
+    }
+  ],
+  "status": "draft"
+}

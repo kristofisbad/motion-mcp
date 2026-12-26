@@ -13,6 +13,7 @@ import {
   EDIT_PLAN_SCHEMA,
   agentError,
   expressionTextProblem,
+  planProblem,
   type EditPlan,
   type ToolResult
 } from "@motion-mcp/contracts";
@@ -34,6 +35,7 @@ import {
   SCENE_GUIDE_URI,
   RECREATION_GUIDE_URI,
   SELF_CHECK_URI,
+  TEMPLATES_GUIDE_URI,
   SERVER_INSTRUCTIONS,
   TOOLS,
   INSPECT_LAYERS_CHARS
@@ -401,7 +403,8 @@ test("capabilities come from the contracts and need no AE call", async () => {
   const { call } = await connect(ae);
   const capabilities = await call("ae_capabilities");
   assert.equal(capabilities.isError, false);
-  assert.equal(capabilities.data.operations.length, 83);
+  assert.equal(capabilities.data.operations.length, 84);
+  assert.ok(capabilities.data.operations.includes("applyTemplate"));
   assert.ok(capabilities.data.operations.includes("createCamera"));
   assert.ok(capabilities.data.operations.includes("createLight"));
   assert.ok(capabilities.data.operations.includes("importFile"));
@@ -553,7 +556,8 @@ const TOPIC_GUIDES = [
   "layers-and-comps",
   "cameras-and-3d",
   "project-and-assets",
-  "recipes"
+  "recipes",
+  "templates"
 ];
 test("the usage and self-check guides are served as resources and prompts", async () => {
   const { client } = await connect(new FakeAe());
@@ -662,6 +666,29 @@ test("the usage and self-check guides are served as resources and prompts", asyn
         for (const key of keyList) effectParamValue(param, key.value);
       }
     }
+  }
+  const templatesGuide = (
+    (await client.readResource({ uri: TEMPLATES_GUIDE_URI })).contents[0] as { text: string }
+  ).text;
+  assert.match(templatesGuide, /^# Templates and motion basics/);
+  // Every JSON block in the templates guide must pass plan validation; the
+  // helper wraps a block's operations in a plan shape (blocks may also be a
+  // single operation).
+  const guideBlocks = [...templatesGuide.matchAll(/```json\n([\s\S]*?)\n```/g)].map(
+    (match) => match[1]!
+  );
+  assert.ok(guideBlocks.length > 0);
+  for (const block of guideBlocks) {
+    const snippet = JSON.parse(block) as Record<string, unknown>;
+    const operations = Array.isArray(snippet.operations) ? snippet.operations : [snippet];
+    const issue = planProblem({
+      schemaVersion: 1,
+      target: { compId: 12, expectRevision: "r1-fixture" },
+      intent: "Guide block",
+      assumptions: [],
+      operations
+    });
+    assert.equal(issue, undefined, block.slice(0, 120));
   }
   const checkPrompt = await client.getPrompt({ name: "self-check" });
   assert.equal((checkPrompt.messages[0]!.content as { text: string }).text, selfCheck);

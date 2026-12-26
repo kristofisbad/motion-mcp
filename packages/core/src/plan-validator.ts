@@ -748,6 +748,15 @@ export function validatePlan(
   const issue = planProblem(plan, ownerActions);
   if (issue) return issue;
   const typed = plan as EditPlan;
+  // Stage 3: a template use reaches here only when the caller skipped the
+  // server's expansion step; refuse instead of validating it as an edit.
+  const templateIndex = typed.operations.findIndex((op) => op.op === "applyTemplate");
+  if (templateIndex >= 0)
+    return agentError(
+      "UNSUPPORTED",
+      "applyTemplate must be expanded first: apply the plan through ae_apply_plan, which expands templates before validating.",
+      { operationIndex: templateIndex }
+    );
   const gate = expressionsGateProblem(typed);
   if (gate) return gate;
   if ("project" in typed.target !== "project" in inspection)
@@ -1081,6 +1090,8 @@ export function validatePlan(
       // Unreachable: macros were expanded above.
       if (op.op === "stagger" || op.op === "sequenceLayers")
         reject("VALIDATION_FAILED", "Unexpanded macro operation.");
+      // Unreachable: unexpanded template uses were refused above.
+      if (op.op === "applyTemplate") reject("UNSUPPORTED", "Unexpanded applyTemplate operation.");
       if (op.op === "precompose") {
         const moved = new Set(op.layers.map(layerIdentity));
         const targets = op.layers.map(resolve);

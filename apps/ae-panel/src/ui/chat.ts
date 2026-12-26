@@ -85,6 +85,7 @@ const TOOL_LABELS: Record<string, string> = {
   ae_analyze_motion: "Measured the motion style",
   ae_undo_last: "Looked up undo",
   ae_read_skill: "Read skill",
+  ae_list_templates: "List templates",
   ask_comp_settings: "Asked for comp settings"
 };
 // Live status while a tool call is written and while it runs.
@@ -107,6 +108,7 @@ const RUNNING_LABELS: Record<string, [string, string]> = {
   ae_analyze_motion: ["Choosing comps", "Measuring the motion style"],
   ae_undo_last: ["Looking up undo", "Looking up undo"],
   ae_read_skill: ["Reading a skill", "Reading a skill"],
+  ae_list_templates: ["Looking at templates", "Looking at templates"],
   ask_comp_settings: ["Preparing comp choices", "Preparing comp choices"]
 };
 // [id, name] of every accepted Claude model; the menu offers CLAUDE_MODELS.

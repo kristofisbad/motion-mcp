@@ -1,0 +1,155 @@
+{
+  "template": 1,
+  "id": "slide-out",
+  "version": 1,
+  "name": "Slide out",
+  "category": "exit",
+  "summary": "Slides away and fades at the end",
+  "description": "The way out that matches slide-in: a slow start, then the layer leaves at full speed and fades at the end. Ends when the layer ends; give frame to end it earlier.",
+  "targets": {
+    "type": "any",
+    "min": 1,
+    "max": 50
+  },
+  "anchor": "out",
+  "params": [
+    {
+      "name": "to",
+      "type": "choice",
+      "description": "Side the layer leaves to",
+      "default": "above",
+      "options": {
+        "below": {
+          "dx": 0,
+          "dy": 1
+        },
+        "above": {
+          "dx": 0,
+          "dy": -1
+        },
+        "left": {
+          "dx": -1,
+          "dy": 0
+        },
+        "right": {
+          "dx": 1,
+          "dy": 0
+        }
+      }
+    },
+    {
+      "name": "distance",
+      "type": "number",
+      "description": "Travel, px in a 1080p comp; scales with the comp size",
+      "default": 70,
+      "min": 1,
+      "max": 2000
+    },
+    {
+      "name": "duration",
+      "type": "frames",
+      "description": "Slide time",
+      "default": 0.267,
+      "min": 0.1,
+      "max": 3
+    },
+    {
+      "name": "fade",
+      "type": "frames",
+      "description": "Fade time",
+      "default": 0.133,
+      "min": 0.03,
+      "max": 2
+    },
+    {
+      "name": "stagger",
+      "type": "frames",
+      "description": "Gap between one layer and the next",
+      "default": 0.067,
+      "min": 0,
+      "max": 2
+    }
+  ],
+  "let": [
+    [
+      "u",
+      "min(W, H) / 1080"
+    ],
+    [
+      "e",
+      "t - 1 - (n - 1 - i) * stagger"
+    ]
+  ],
+  "steps": [
+    {
+      "repeat": "targets",
+      "do": [
+        {
+          "op": "setKeyframes",
+          "layer": "target",
+          "property": "position",
+          "keys": [
+            {
+              "frame": "=e - duration",
+              "value": [
+                "=x",
+                "=y"
+              ],
+              "ease": "custom",
+              "incoming": [
+                {
+                  "speed": 0,
+                  "influence": 0.1
+                }
+              ],
+              "outgoing": [
+                {
+                  "speed": 0,
+                  "influence": 90
+                }
+              ]
+            },
+            {
+              "frame": "=e",
+              "value": [
+                "=x + dx * distance * u",
+                "=y + dy * distance * u"
+              ],
+              "ease": "custom",
+              "incoming": [
+                {
+                  "speed": 0,
+                  "influence": 0.1
+                }
+              ],
+              "outgoing": [
+                {
+                  "speed": 0,
+                  "influence": 90
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "op": "setKeyframes",
+          "layer": "target",
+          "property": "opacity",
+          "keys": [
+            {
+              "frame": "=e - fade",
+              "value": "=o",
+              "ease": "ease"
+            },
+            {
+              "frame": "=e",
+              "value": 0,
+              "ease": "ease"
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "status": "draft"
+}

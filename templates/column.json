@@ -1,0 +1,67 @@
+{
+  "template": 1,
+  "id": "column",
+  "version": 1,
+  "name": "Column",
+  "category": "layout",
+  "summary": "Under each other, equal gaps",
+  "description": "Puts the layers under each other with equal space between them, centred horizontally, in the given order.",
+  "targets": {
+    "type": "any",
+    "min": 2,
+    "max": 100
+  },
+  "anchor": "none",
+  "params": [
+    {
+      "name": "gap",
+      "type": "number",
+      "description": "Space between layers, px in a 1080p comp; scales with the comp size",
+      "default": 32,
+      "min": -2000,
+      "max": 4000
+    },
+    {
+      "name": "center",
+      "type": "choice",
+      "description": "Where the layout is centred",
+      "default": "comp",
+      "options": {
+        "comp": {
+          "c": 1
+        },
+        "selection": {
+          "c": 0
+        }
+      }
+    }
+  ],
+  "let": [
+    [
+      "u",
+      "min(W, H) / 1080"
+    ],
+    [
+      "mx",
+      "W / 2 * c + gx * (1 - c)"
+    ],
+    [
+      "my",
+      "H / 2 * c + gy * (1 - c)"
+    ]
+  ],
+  "steps": [
+    {
+      "repeat": "targets",
+      "do": [
+        {
+          "op": "place",
+          "layer": "target",
+          "x": "=mx",
+          "y": "=my - (sumh + gap * u * (n - 1)) / 2 + beforeh + gap * u * i + h / 2"
+        }
+      ]
+    }
+  ],
+  "status": "draft"
+}

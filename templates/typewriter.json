@@ -1,0 +1,71 @@
+{
+  "template": 1,
+  "id": "typewriter",
+  "version": 1,
+  "name": "Typewriter",
+  "category": "text",
+  "summary": "Types the text letter by letter",
+  "description": "Reveals text letter by letter at an even pace, for prompts, search fields, code and chat messages. Several text layers type one after another. Set duration by length: about 0.04 s per letter.",
+  "targets": {
+    "type": "text",
+    "min": 1,
+    "max": 10
+  },
+  "anchor": "in",
+  "params": [
+    {
+      "name": "duration",
+      "type": "frames",
+      "description": "Time to type one layer",
+      "default": 0.8,
+      "min": 0.1,
+      "max": 20
+    },
+    {
+      "name": "gap",
+      "type": "frames",
+      "description": "Pause before the next layer starts",
+      "default": 0.2,
+      "min": 0,
+      "max": 5
+    }
+  ],
+  "let": [
+    [
+      "s",
+      "t + i * (duration + gap)"
+    ]
+  ],
+  "steps": [
+    {
+      "repeat": "targets",
+      "do": [
+        {
+          "op": "addTextAnimator",
+          "layer": "target",
+          "name": "Typewriter",
+          "properties": {
+            "opacity": 0
+          },
+          "selector": {
+            "basedOn": "characters",
+            "shape": "square",
+            "start": [
+              {
+                "frame": "=s",
+                "value": 0,
+                "ease": "linear"
+              },
+              {
+                "frame": "=s + duration",
+                "value": 100,
+                "ease": "linear"
+              }
+            ]
+          }
+        }
+      ]
+    }
+  ],
+  "status": "draft"
+}

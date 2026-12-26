@@ -1,0 +1,48 @@
+{
+  "template": 1,
+  "id": "float-rig",
+  "version": 1,
+  "name": "Float rig",
+  "category": "rig",
+  "summary": "A slider rig that floats the layer",
+  "description": "Create a control null with a Slider Control and drive the target's Position with an expression, so the user animates floating by hand on the slider (0-100, 50 is rest). Needs expressions enabled; not for layers whose Position is keyed, separated or already expression-driven.",
+  "targets": { "type": "any", "min": 1, "max": 1 },
+  "anchor": "in",
+  "params": [
+    {
+      "name": "height",
+      "type": "number",
+      "description": "Travel in pixels from rest to each slider end.",
+      "default": 40,
+      "min": 0,
+      "max": 1000
+    }
+  ],
+  "let": [],
+  "steps": [
+    {
+      "repeat": "targets",
+      "do": [
+        {
+          "op": "createNull",
+          "ref": "floatControl{{uid}}",
+          "name": "Float Control {{uid}}",
+          "position": ["=x", "=y - 100"]
+        },
+        {
+          "op": "addEffect",
+          "layer": { "ref": "floatControl{{uid}}" },
+          "effect": "ADBE Slider Control",
+          "name": "Float {{uid}}"
+        },
+        {
+          "op": "setExpression",
+          "layer": "target",
+          "property": "position",
+          "expression": "value + [0, (layer(\"Float Control {{uid}}\").effect(\"Float {{uid}}\")(1).value - 50) / 50 * {{height}}]"
+        }
+      ]
+    }
+  ],
+  "status": "draft"
+}

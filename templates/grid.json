@@ -1,0 +1,91 @@
+{
+  "template": 1,
+  "id": "grid",
+  "version": 1,
+  "name": "Grid",
+  "category": "layout",
+  "summary": "Rows and columns, equal cells",
+  "description": "Arranges the layers in a centred grid, left to right and top to bottom in the given order. Cells are as large as the largest layer; the last row stays left-aligned.",
+  "targets": {
+    "type": "any",
+    "min": 2,
+    "max": 100
+  },
+  "anchor": "none",
+  "params": [
+    {
+      "name": "columns",
+      "type": "number",
+      "description": "Number of columns; 0 picks a near-square grid",
+      "default": 0,
+      "min": 0,
+      "max": 50
+    },
+    {
+      "name": "gap",
+      "type": "number",
+      "description": "Space between layers, px in a 1080p comp; scales with the comp size",
+      "default": 40,
+      "min": -2000,
+      "max": 4000
+    },
+    {
+      "name": "center",
+      "type": "choice",
+      "description": "Where the layout is centred",
+      "default": "comp",
+      "options": {
+        "comp": {
+          "c": 1
+        },
+        "selection": {
+          "c": 0
+        }
+      }
+    }
+  ],
+  "let": [
+    [
+      "u",
+      "min(W, H) / 1080"
+    ],
+    [
+      "mx",
+      "W / 2 * c + gx * (1 - c)"
+    ],
+    [
+      "my",
+      "H / 2 * c + gy * (1 - c)"
+    ],
+    [
+      "cols",
+      "min(n, columns + (1 - min(columns, 1)) * ceil(sqrt(n)))"
+    ],
+    [
+      "rows",
+      "ceil(n / cols)"
+    ],
+    [
+      "cw",
+      "maxw + gap * u"
+    ],
+    [
+      "chh",
+      "maxh + gap * u"
+    ]
+  ],
+  "steps": [
+    {
+      "repeat": "targets",
+      "do": [
+        {
+          "op": "place",
+          "layer": "target",
+          "x": "=mx + (mod(i, cols) - (cols - 1) / 2) * cw",
+          "y": "=my + (floor(i / cols) - (rows - 1) / 2) * chh"
+        }
+      ]
+    }
+  ],
+  "status": "draft"
+}

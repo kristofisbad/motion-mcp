@@ -27,6 +27,17 @@ function wholeFrame(seconds: number, context: PlanContext): number | undefined {
 // checks pass. The expanded plan is what validation, compilation and result
 // indices refer to.
 export function expandPlan(plan: EditPlan, context: PlanContext): PlanExpansion {
+  // Stage 3: template uses expand in the server (they need measured boxes);
+  // reaching the macro expander with one is a caller bug, refused not crashed.
+  const templateIndex = plan.operations.findIndex((op) => op.op === "applyTemplate");
+  if (templateIndex >= 0)
+    throw new MotionAgentError(
+      agentError(
+        "UNSUPPORTED",
+        "applyTemplate must be expanded first: apply the plan through ae_apply_plan, which expands templates before validating.",
+        { operationIndex: templateIndex }
+      )
+    );
   if (!plan.operations.some((op) => (MACRO_OPERATIONS as readonly string[]).includes(op.op)))
     return { plan, notes: [] };
   // Context layers are in stack order (index 1 first).

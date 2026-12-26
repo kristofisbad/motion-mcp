@@ -1,0 +1,271 @@
+{
+  "template": 1,
+  "id": "lower-third",
+  "version": 1,
+  "name": "Lower third",
+  "category": "text",
+  "summary": "Name bar behind one or two texts",
+  "description": "Builds a name bar behind one or two text layers that are already in place (name first, then title), then brings the bar and the texts in. Put the texts where they should rest before applying.",
+  "targets": {
+    "type": "text",
+    "min": 1,
+    "max": 2
+  },
+  "anchor": "in",
+  "params": [
+    {
+      "name": "color",
+      "type": "color",
+      "description": "Bar color",
+      "default": "#17191F"
+    },
+    {
+      "name": "padding",
+      "type": "number",
+      "description": "Space around the text, px in a 1080p comp; scales with the comp size",
+      "default": 28,
+      "min": 0,
+      "max": 300
+    },
+    {
+      "name": "roundness",
+      "type": "number",
+      "description": "Corner radius, px in a 1080p comp; scales with the comp size",
+      "default": 14,
+      "min": 0,
+      "max": 300
+    },
+    {
+      "name": "duration",
+      "type": "frames",
+      "description": "Time per part",
+      "default": 0.467,
+      "min": 0.1,
+      "max": 3
+    }
+  ],
+  "let": [
+    [
+      "u",
+      "min(W, H) / 1080"
+    ],
+    [
+      "bw",
+      "gw + padding * 2.6 * u"
+    ],
+    [
+      "bh",
+      "gh + padding * 2 * u"
+    ],
+    [
+      "s",
+      "t + round(duration * 0.55) + i * round(fps * 0.067)"
+    ],
+    [
+      "f",
+      "min(duration, round(fps * 0.133))"
+    ]
+  ],
+  "steps": [
+    {
+      "do": [
+        {
+          "op": "createShape",
+          "ref": "bar{{uid}}",
+          "name": "Lower third bar",
+          "shape": "rect",
+          "size": [
+            "=bw",
+            "=bh"
+          ],
+          "roundness": "=roundness * u",
+          "fill": "{{color}}",
+          "position": [
+            "=gx",
+            "=gy"
+          ]
+        },
+        {
+          "op": "setProperty",
+          "layer": {
+            "ref": "bar{{uid}}"
+          },
+          "property": "anchorPoint",
+          "value": [
+            "=0 - bw / 2",
+            0
+          ]
+        },
+        {
+          "op": "setProperty",
+          "layer": {
+            "ref": "bar{{uid}}"
+          },
+          "property": "position",
+          "value": [
+            "=gx - bw / 2",
+            "=gy"
+          ]
+        },
+        {
+          "op": "setOrder",
+          "layer": {
+            "ref": "bar{{uid}}"
+          },
+          "index": "=lowest + 1"
+        },
+        {
+          "op": "setKeyframes",
+          "layer": {
+            "ref": "bar{{uid}}"
+          },
+          "property": "scale",
+          "keys": [
+            {
+              "frame": "=first",
+              "value": [
+                0,
+                100
+              ],
+              "ease": "custom",
+              "incoming": [
+                {
+                  "speed": 0,
+                  "influence": 90
+                },
+                {
+                  "speed": 0,
+                  "influence": 90
+                },
+                {
+                  "speed": 0,
+                  "influence": 90
+                }
+              ],
+              "outgoing": [
+                {
+                  "speed": 0,
+                  "influence": 0.1
+                },
+                {
+                  "speed": 0,
+                  "influence": 0.1
+                },
+                {
+                  "speed": 0,
+                  "influence": 0.1
+                }
+              ]
+            },
+            {
+              "frame": "=first + duration",
+              "value": [
+                100,
+                100
+              ],
+              "ease": "custom",
+              "incoming": [
+                {
+                  "speed": 0,
+                  "influence": 90
+                },
+                {
+                  "speed": 0,
+                  "influence": 90
+                },
+                {
+                  "speed": 0,
+                  "influence": 90
+                }
+              ],
+              "outgoing": [
+                {
+                  "speed": 0,
+                  "influence": 0.1
+                },
+                {
+                  "speed": 0,
+                  "influence": 0.1
+                },
+                {
+                  "speed": 0,
+                  "influence": 0.1
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "repeat": "targets",
+      "do": [
+        {
+          "op": "setKeyframes",
+          "layer": "target",
+          "property": "position",
+          "keys": [
+            {
+              "frame": "=s",
+              "value": [
+                "=x - 30 * u",
+                "=y"
+              ],
+              "ease": "custom",
+              "incoming": [
+                {
+                  "speed": 0,
+                  "influence": 90
+                }
+              ],
+              "outgoing": [
+                {
+                  "speed": 0,
+                  "influence": 0.1
+                }
+              ]
+            },
+            {
+              "frame": "=s + duration",
+              "value": [
+                "=x",
+                "=y"
+              ],
+              "ease": "custom",
+              "incoming": [
+                {
+                  "speed": 0,
+                  "influence": 90
+                }
+              ],
+              "outgoing": [
+                {
+                  "speed": 0,
+                  "influence": 0.1
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "op": "setKeyframes",
+          "layer": "target",
+          "property": "opacity",
+          "keys": [
+            {
+              "frame": "=s",
+              "value": 0,
+              "ease": "ease"
+            },
+            {
+              "frame": "=s + f",
+              "value": "=o",
+              "ease": "ease"
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "status": "draft"
+}

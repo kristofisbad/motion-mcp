@@ -1,0 +1,64 @@
+{
+  "template": 1,
+  "id": "fade-out",
+  "version": 1,
+  "name": "Fade out",
+  "category": "exit",
+  "summary": "A plain fade at the end",
+  "description": "A plain fade at the end, for backgrounds, body text and anything that should leave without drawing attention. Ends when the layer ends; give frame to end it earlier.",
+  "targets": {
+    "type": "any",
+    "min": 1,
+    "max": 50
+  },
+  "anchor": "out",
+  "params": [
+    {
+      "name": "duration",
+      "type": "frames",
+      "description": "Fade time",
+      "default": 0.3,
+      "min": 0.03,
+      "max": 3
+    },
+    {
+      "name": "stagger",
+      "type": "frames",
+      "description": "Gap between one layer and the next",
+      "default": 0.067,
+      "min": 0,
+      "max": 2
+    }
+  ],
+  "let": [
+    [
+      "e",
+      "t - 1 - (n - 1 - i) * stagger"
+    ]
+  ],
+  "steps": [
+    {
+      "repeat": "targets",
+      "do": [
+        {
+          "op": "setKeyframes",
+          "layer": "target",
+          "property": "opacity",
+          "keys": [
+            {
+              "frame": "=e - duration",
+              "value": "=o",
+              "ease": "ease"
+            },
+            {
+              "frame": "=e",
+              "value": 0,
+              "ease": "ease"
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "status": "draft"
+}

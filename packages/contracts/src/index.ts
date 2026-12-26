@@ -9,6 +9,8 @@ export * from "./scene";
 export * from "./signature";
 export * from "./expression";
 export * from "./presets";
+export * from "./template-formula";
+export * from "./template";
 
 export const SCHEMA_VERSION = 1;
 // Mutations require the session-pinned protocol; refuse older read-only bridges.

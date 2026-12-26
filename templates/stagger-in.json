@@ -1,0 +1,218 @@
+{
+  "template": 1,
+  "id": "stagger-in",
+  "version": 1,
+  "name": "Stagger in",
+  "category": "entrance",
+  "summary": "Cards or icons one after another",
+  "description": "A group of cards, icons or list rows arriving one after another, each rising and growing slightly. Give the layers in reading order. For a single layer use slide-in or scale-in.",
+  "targets": {
+    "type": "any",
+    "min": 2,
+    "max": 50
+  },
+  "anchor": "in",
+  "params": [
+    {
+      "name": "distance",
+      "type": "number",
+      "description": "Rise, px in a 1080p comp; scales with the comp size",
+      "default": 60,
+      "min": 0,
+      "max": 2000
+    },
+    {
+      "name": "start",
+      "type": "number",
+      "description": "Starting size, % of the final size",
+      "default": 92,
+      "min": 1,
+      "max": 100
+    },
+    {
+      "name": "duration",
+      "type": "frames",
+      "description": "Time per layer",
+      "default": 0.4,
+      "min": 0.1,
+      "max": 3
+    },
+    {
+      "name": "fade",
+      "type": "frames",
+      "description": "Fade time",
+      "default": 0.133,
+      "min": 0.03,
+      "max": 2
+    },
+    {
+      "name": "stagger",
+      "type": "frames",
+      "description": "Gap between one layer and the next",
+      "default": 0.067,
+      "min": 0.01,
+      "max": 2
+    }
+  ],
+  "let": [
+    [
+      "u",
+      "min(W, H) / 1080"
+    ],
+    [
+      "s",
+      "t + i * stagger"
+    ]
+  ],
+  "steps": [
+    {
+      "repeat": "targets",
+      "do": [
+        {
+          "op": "setKeyframes",
+          "layer": "target",
+          "property": "position",
+          "keys": [
+            {
+              "frame": "=s",
+              "value": [
+                "=x",
+                "=y + distance * u"
+              ],
+              "ease": "custom",
+              "incoming": [
+                {
+                  "speed": 0,
+                  "influence": 90
+                }
+              ],
+              "outgoing": [
+                {
+                  "speed": 0,
+                  "influence": 0.1
+                }
+              ]
+            },
+            {
+              "frame": "=s + duration",
+              "value": [
+                "=x",
+                "=y"
+              ],
+              "ease": "custom",
+              "incoming": [
+                {
+                  "speed": 0,
+                  "influence": 90
+                }
+              ],
+              "outgoing": [
+                {
+                  "speed": 0,
+                  "influence": 0.1
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "op": "setKeyframes",
+          "layer": "target",
+          "property": "scale",
+          "keys": [
+            {
+              "frame": "=s",
+              "value": [
+                "=sx * start / 100",
+                "=sy * start / 100"
+              ],
+              "ease": "custom",
+              "incoming": [
+                {
+                  "speed": 0,
+                  "influence": 90
+                },
+                {
+                  "speed": 0,
+                  "influence": 90
+                },
+                {
+                  "speed": 0,
+                  "influence": 90
+                }
+              ],
+              "outgoing": [
+                {
+                  "speed": 0,
+                  "influence": 0.1
+                },
+                {
+                  "speed": 0,
+                  "influence": 0.1
+                },
+                {
+                  "speed": 0,
+                  "influence": 0.1
+                }
+              ]
+            },
+            {
+              "frame": "=s + duration",
+              "value": [
+                "=sx",
+                "=sy"
+              ],
+              "ease": "custom",
+              "incoming": [
+                {
+                  "speed": 0,
+                  "influence": 90
+                },
+                {
+                  "speed": 0,
+                  "influence": 90
+                },
+                {
+                  "speed": 0,
+                  "influence": 90
+                }
+              ],
+              "outgoing": [
+                {
+                  "speed": 0,
+                  "influence": 0.1
+                },
+                {
+                  "speed": 0,
+                  "influence": 0.1
+                },
+                {
+                  "speed": 0,
+                  "influence": 0.1
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "op": "setKeyframes",
+          "layer": "target",
+          "property": "opacity",
+          "keys": [
+            {
+              "frame": "=s",
+              "value": 0,
+              "ease": "ease"
+            },
+            {
+              "frame": "=s + fade",
+              "value": "=o",
+              "ease": "ease"
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "status": "draft"
+}

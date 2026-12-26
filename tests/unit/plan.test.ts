@@ -831,7 +831,8 @@ test("schema exposes only current operations and shares alias/ease/budget data",
   assert.deepEqual(
     [...new Set(operations.items.oneOf.map((entry) => entry.properties.op.const))],
     // Paint additions are batch forms compiled from setFill/setStroke group targets;
-    // macros exist only in plans and expand into ordinary batch operations.
+    // macros and template uses exist only in plans and expand into ordinary
+    // batch operations.
     [
       ...Object.keys(BATCH_CONTRACT.operations).filter(
         (op) =>
@@ -843,7 +844,8 @@ test("schema exposes only current operations and shares alias/ease/budget data",
           op !== "addGradientFill" &&
           op !== "addGradientStroke"
       ),
-      ...MACRO_OPERATIONS
+      ...MACRO_OPERATIONS,
+      "applyTemplate"
     ]
   );
   assert.equal(validateEditPlan(editPlan(planContext())), true);

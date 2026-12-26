@@ -1,0 +1,70 @@
+{
+  "template": 1,
+  "id": "spin-loop",
+  "version": 1,
+  "name": "Spin loop",
+  "category": "loop",
+  "summary": "Turns at a steady speed",
+  "description": "Turns a layer at a steady speed for as long as it is visible: spinners, loaders, dials, badges. The layer must turn around its own centre.",
+  "targets": {
+    "type": "any",
+    "min": 1,
+    "max": 20
+  },
+  "anchor": "in",
+  "params": [
+    {
+      "name": "speed",
+      "type": "number",
+      "description": "Degrees per second",
+      "default": 90,
+      "min": 1,
+      "max": 3600
+    },
+    {
+      "name": "turn",
+      "type": "choice",
+      "description": "Direction",
+      "default": "clockwise",
+      "options": {
+        "clockwise": {
+          "sign": 1
+        },
+        "counterclockwise": {
+          "sign": -1
+        }
+      }
+    }
+  ],
+  "let": [
+    [
+      "e",
+      "out - 1"
+    ]
+  ],
+  "steps": [
+    {
+      "repeat": "targets",
+      "do": [
+        {
+          "op": "setKeyframes",
+          "layer": "target",
+          "property": "rotation",
+          "keys": [
+            {
+              "frame": "=t",
+              "value": "=r",
+              "ease": "linear"
+            },
+            {
+              "frame": "=e",
+              "value": "=r + sign * speed * (e - t) / fps",
+              "ease": "linear"
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "status": "draft"
+}

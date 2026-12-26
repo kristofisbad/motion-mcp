@@ -1,0 +1,219 @@
+{
+  "template": 1,
+  "id": "pop-in",
+  "version": 1,
+  "name": "Pop in",
+  "category": "entrance",
+  "summary": "Grows past its size, settles back",
+  "description": "A playful entrance that grows past its size and settles back. Use it for one thing that clicks into place: an icon, badge, button or checkmark. Not for body text or many layers at once.",
+  "targets": {
+    "type": "any",
+    "min": 1,
+    "max": 20
+  },
+  "anchor": "in",
+  "params": [
+    {
+      "name": "start",
+      "type": "number",
+      "description": "Starting size, % of the final size",
+      "default": 78,
+      "min": 0,
+      "max": 99
+    },
+    {
+      "name": "overshoot",
+      "type": "number",
+      "description": "How far it grows past its size, %",
+      "default": 5,
+      "min": 1,
+      "max": 40
+    },
+    {
+      "name": "rise",
+      "type": "frames",
+      "description": "Time to the largest size",
+      "default": 0.267,
+      "min": 0.07,
+      "max": 2
+    },
+    {
+      "name": "settle",
+      "type": "frames",
+      "description": "Time to settle back",
+      "default": 0.2,
+      "min": 0.07,
+      "max": 2
+    },
+    {
+      "name": "fade",
+      "type": "frames",
+      "description": "Fade time",
+      "default": 0.133,
+      "min": 0.03,
+      "max": 2
+    },
+    {
+      "name": "stagger",
+      "type": "frames",
+      "description": "Gap between one layer and the next",
+      "default": 0.067,
+      "min": 0,
+      "max": 2
+    }
+  ],
+  "let": [
+    [
+      "s",
+      "t + i * stagger"
+    ],
+    [
+      "a",
+      "start / 100"
+    ],
+    [
+      "b",
+      "1 + overshoot / 100"
+    ]
+  ],
+  "steps": [
+    {
+      "repeat": "targets",
+      "do": [
+        {
+          "op": "setKeyframes",
+          "layer": "target",
+          "property": "scale",
+          "keys": [
+            {
+              "frame": "=s",
+              "value": [
+                "=sx * a",
+                "=sy * a"
+              ],
+              "ease": "custom",
+              "incoming": [
+                {
+                  "speed": 0,
+                  "influence": 90
+                },
+                {
+                  "speed": 0,
+                  "influence": 90
+                },
+                {
+                  "speed": 0,
+                  "influence": 90
+                }
+              ],
+              "outgoing": [
+                {
+                  "speed": 0,
+                  "influence": 0.1
+                },
+                {
+                  "speed": 0,
+                  "influence": 0.1
+                },
+                {
+                  "speed": 0,
+                  "influence": 0.1
+                }
+              ]
+            },
+            {
+              "frame": "=s + rise",
+              "value": [
+                "=sx * b",
+                "=sy * b"
+              ],
+              "ease": "custom",
+              "incoming": [
+                {
+                  "speed": 0,
+                  "influence": 100
+                },
+                {
+                  "speed": 0,
+                  "influence": 100
+                },
+                {
+                  "speed": 0,
+                  "influence": 100
+                }
+              ],
+              "outgoing": [
+                {
+                  "speed": 0,
+                  "influence": 66
+                },
+                {
+                  "speed": 0,
+                  "influence": 66
+                },
+                {
+                  "speed": 0,
+                  "influence": 66
+                }
+              ]
+            },
+            {
+              "frame": "=s + rise + settle",
+              "value": [
+                "=sx",
+                "=sy"
+              ],
+              "ease": "custom",
+              "incoming": [
+                {
+                  "speed": 0,
+                  "influence": 66
+                },
+                {
+                  "speed": 0,
+                  "influence": 66
+                },
+                {
+                  "speed": 0,
+                  "influence": 66
+                }
+              ],
+              "outgoing": [
+                {
+                  "speed": 0,
+                  "influence": 0.1
+                },
+                {
+                  "speed": 0,
+                  "influence": 0.1
+                },
+                {
+                  "speed": 0,
+                  "influence": 0.1
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "op": "setKeyframes",
+          "layer": "target",
+          "property": "opacity",
+          "keys": [
+            {
+              "frame": "=s",
+              "value": 0,
+              "ease": "ease"
+            },
+            {
+              "frame": "=s + fade",
+              "value": "=o",
+              "ease": "ease"
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "status": "draft"
+}

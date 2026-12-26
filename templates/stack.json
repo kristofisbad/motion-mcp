@@ -1,0 +1,93 @@
+{
+  "template": 1,
+  "id": "stack",
+  "version": 1,
+  "name": "Stack",
+  "category": "layout",
+  "summary": "Piled like a deck of cards",
+  "description": "Piles the layers like a deck of cards: the first layer is in front, each next one sits a little further up behind it and is slightly smaller. Changes size and layer order.",
+  "targets": {
+    "type": "any",
+    "min": 2,
+    "max": 20
+  },
+  "anchor": "none",
+  "params": [
+    {
+      "name": "offset",
+      "type": "number",
+      "description": "Step between cards, px in a 1080p comp; scales with the comp size",
+      "default": 28,
+      "min": -1000,
+      "max": 1000
+    },
+    {
+      "name": "shrink",
+      "type": "number",
+      "description": "How much smaller each next card is, %",
+      "default": 5,
+      "min": 0,
+      "max": 30
+    },
+    {
+      "name": "center",
+      "type": "choice",
+      "description": "Where the layout is centred",
+      "default": "comp",
+      "options": {
+        "comp": {
+          "c": 1
+        },
+        "selection": {
+          "c": 0
+        }
+      }
+    }
+  ],
+  "let": [
+    [
+      "u",
+      "min(W, H) / 1080"
+    ],
+    [
+      "mx",
+      "W / 2 * c + gx * (1 - c)"
+    ],
+    [
+      "my",
+      "H / 2 * c + gy * (1 - c)"
+    ],
+    [
+      "k",
+      "max(0.05, 1 - shrink * i / 100)"
+    ]
+  ],
+  "steps": [
+    {
+      "repeat": "targets",
+      "do": [
+        {
+          "op": "setProperty",
+          "layer": "target",
+          "property": "scale",
+          "value": [
+            "=sx * k",
+            "=sy * k"
+          ]
+        },
+        {
+          "op": "place",
+          "layer": "target",
+          "x": "=mx",
+          "y": "=my - offset * u * i - h * (1 - k) / 2"
+        },
+        {
+          "op": "setOrder",
+          "layer": "target",
+          "index": "=topmost + i"
+        }
+      ]
+    }
+  ],
+  "status": "draft"
+}

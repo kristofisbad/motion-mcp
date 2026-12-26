@@ -1,0 +1,159 @@
+{
+  "template": 1,
+  "id": "scale-in",
+  "version": 1,
+  "name": "Scale in",
+  "category": "entrance",
+  "summary": "Calm, grows a little while fading",
+  "description": "A calm entrance: the layer grows a little into its final size while fading in. Good for images, screens, panels and logos that should not move sideways.",
+  "targets": {
+    "type": "any",
+    "min": 1,
+    "max": 50
+  },
+  "anchor": "in",
+  "params": [
+    {
+      "name": "start",
+      "type": "number",
+      "description": "Starting size, % of the final size",
+      "default": 90,
+      "min": 0,
+      "max": 200
+    },
+    {
+      "name": "duration",
+      "type": "frames",
+      "description": "Scale time",
+      "default": 0.4,
+      "min": 0.1,
+      "max": 3
+    },
+    {
+      "name": "fade",
+      "type": "frames",
+      "description": "Fade time",
+      "default": 0.133,
+      "min": 0.03,
+      "max": 2
+    },
+    {
+      "name": "stagger",
+      "type": "frames",
+      "description": "Gap between one layer and the next",
+      "default": 0.067,
+      "min": 0,
+      "max": 2
+    }
+  ],
+  "let": [
+    [
+      "s",
+      "t + i * stagger"
+    ]
+  ],
+  "steps": [
+    {
+      "repeat": "targets",
+      "do": [
+        {
+          "op": "setKeyframes",
+          "layer": "target",
+          "property": "scale",
+          "keys": [
+            {
+              "frame": "=s",
+              "value": [
+                "=sx * start / 100",
+                "=sy * start / 100"
+              ],
+              "ease": "custom",
+              "incoming": [
+                {
+                  "speed": 0,
+                  "influence": 90
+                },
+                {
+                  "speed": 0,
+                  "influence": 90
+                },
+                {
+                  "speed": 0,
+                  "influence": 90
+                }
+              ],
+              "outgoing": [
+                {
+                  "speed": 0,
+                  "influence": 0.1
+                },
+                {
+                  "speed": 0,
+                  "influence": 0.1
+                },
+                {
+                  "speed": 0,
+                  "influence": 0.1
+                }
+              ]
+            },
+            {
+              "frame": "=s + duration",
+              "value": [
+                "=sx",
+                "=sy"
+              ],
+              "ease": "custom",
+              "incoming": [
+                {
+                  "speed": 0,
+                  "influence": 90
+                },
+                {
+                  "speed": 0,
+                  "influence": 90
+                },
+                {
+                  "speed": 0,
+                  "influence": 90
+                }
+              ],
+              "outgoing": [
+                {
+                  "speed": 0,
+                  "influence": 0.1
+                },
+                {
+                  "speed": 0,
+                  "influence": 0.1
+                },
+                {
+                  "speed": 0,
+                  "influence": 0.1
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "op": "setKeyframes",
+          "layer": "target",
+          "property": "opacity",
+          "keys": [
+            {
+              "frame": "=s",
+              "value": 0,
+              "ease": "ease"
+            },
+            {
+              "frame": "=s + fade",
+              "value": "=o",
+              "ease": "ease"
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "status": "draft"
+}

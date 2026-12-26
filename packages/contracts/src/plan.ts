@@ -84,6 +84,7 @@ import {
   type OutputCycleStop
 } from "./presets";
 import { EXPRESSION_CONTRACT } from "./expression";
+import { TEMPLATE_ID_PATTERN, TEMPLATE_LIMITS } from "./template";
 import {
   OWNER_ACTIONS,
   findOwnerAction,
@@ -588,6 +589,15 @@ export type PlanOperation =
   // Macro: the first layer in order keeps its visible in-point; each next one
   // moves whole (keys included) to start stepFrames after the previous one.
   | { op: "stagger"; layers: { id: number }[]; stepFrames: number; order: StaggerOrder }
+  // Stage 3 (PLAN 4.1): a template use. The core expands it into ordinary
+  // operations before validation, so an unexpanded one never reaches the host.
+  | {
+      op: "applyTemplate";
+      template: string;
+      layers: { id: number }[];
+      params?: Record<string, number | boolean | string>;
+      frame?: number;
+    }
   // Stage 9b effects (operations contract). effect: catalog matchName or exact display name.
   | {
       op: "addEffect";
@@ -1329,8 +1339,8 @@ export function planOperations(
   ownerActions: readonly OwnerAction[] = OWNER_ACTIONS
 ): BatchOperation[] {
   return plan.operations.map((op): BatchOperation => {
-    if (op.op === "stagger" || op.op === "sequenceLayers")
-      throw new Error("Expand macro operations before compiling.");
+    if (op.op === "stagger" || op.op === "sequenceLayers" || op.op === "applyTemplate")
+      throw new Error("Expand macro and template operations before compiling.");
     if (op.op === "ownerAction") {
       const action = findOwnerAction(op.action, ownerActions);
       return {
@@ -2029,6 +2039,7 @@ export function planProblem(
       setCompSettings: ["patch"],
       precompose: ["layers", "ref"],
       stagger: ["layers", "stepFrames", "order"],
+      applyTemplate: ["template", "layers"],
       sequenceLayers: ["layers"],
       setTimeRemap: ["layer", "enabled"],
       freezeFrame: ["layer", "frame"],
@@ -2237,7 +2248,13 @@ export function planProblem(
                                                                                     ? [
                                                                                         "expressions"
                                                                                       ]
-                                                                                    : ["name"];
+                                                                                    : op.op ===
+                                                                                        "applyTemplate"
+                                                                                      ? [
+                                                                                          "params",
+                                                                                          "frame"
+                                                                                        ]
+                                                                                      : ["name"];
     const optionalFields =
       creation ||
       op.op === "addEffect" ||
@@ -2267,7 +2284,8 @@ export function planProblem(
       op.op === "replaceFootage" ||
       op.op === "convertToShapes" ||
       op.op === "rename" ||
-      op.op === "renameItem"
+      op.op === "renameItem" ||
+      op.op === "applyTemplate"
         ? optional
         : [];
     if (!own(fields, op.op) || !exact(op, ["op", ...fields[op.op]!], optionalFields))
@@ -3029,6 +3047,53 @@ export function planProblem(
       if (typeof op.order !== "string" || !(STAGGER_ORDERS as readonly string[]).includes(op.order))
         return issue("INVALID_VALUE", "Unknown stagger order.", index);
     }
+    if (op.op === "applyTemplate") {
+      if (typeof op.template !== "string" || !TEMPLATE_ID_PATTERN.test(op.template))
+        return issue(
+          "INVALID_VALUE",
+          'applyTemplate template is an id like "slide-in" (see ae_list_templates).',
+          index
+        );
+      if (
+        !Array.isArray(op.layers) ||
+        op.layers.length > LIMITS.inspectLayers ||
+        !op.layers.every(
+          (layer) =>
+            record(layer) &&
+            exact(layer, ["id"]) &&
+            Number.isSafeInteger(layer.id) &&
+            (layer.id as number) >= 1
+        ) ||
+        new Set(op.layers.map((layer) => (layer as { id: number }).id)).size !== op.layers.length
+      )
+        return issue(
+          "INVALID_VALUE",
+          "applyTemplate layers are unique inspected layer IDs of the target comp.",
+          index
+        );
+      if (
+        own(op, "params") &&
+        (!record(op.params) ||
+          Object.keys(op.params).length > TEMPLATE_LIMITS.params ||
+          !Object.values(op.params).every(
+            (value) =>
+              typeof value === "number" || typeof value === "boolean" || typeof value === "string"
+          ))
+      )
+        return issue(
+          "INVALID_VALUE",
+          "applyTemplate params are an object of at most " +
+            TEMPLATE_LIMITS.params +
+            " numbers, booleans or strings.",
+          index
+        );
+      if (own(op, "frame") && (!Number.isSafeInteger(op.frame) || (op.frame as number) < 0))
+        return issue(
+          "INVALID_VALUE",
+          "applyTemplate frame is a non-negative integer comp frame.",
+          index
+        );
+    }
     if (op.op === "precompose" && own(op, "moveAttributes")) {
       if (typeof op.moveAttributes !== "boolean")
         return issue("INVALID_VALUE", "precompose moveAttributes must be a boolean.", index);
@@ -3383,10 +3448,13 @@ export function planProblem(
     }
   }
   const plan = value as unknown as EditPlan;
-  // Macros are checked above; the batch check covers the ordinary operations
-  // and reports their original plan indices.
+  // Macros and template uses are checked above and expand before validation;
+  // the batch check covers the ordinary operations and reports their original
+  // plan indices.
   const indices = plan.operations.flatMap((op, index) =>
-    (MACRO_OPERATIONS as readonly string[]).includes(op.op) ? [] : [index]
+    (MACRO_OPERATIONS as readonly string[]).includes(op.op) || op.op === "applyTemplate"
+      ? []
+      : [index]
   );
   const ordinary = indices.map((index) => plan.operations[index]!);
   if (plan.operations.length > PLAN_LIMITS.operations)
@@ -5110,6 +5178,26 @@ const operationSchemas = [
       }
     },
     ["overlapFrames", "startFrame"]
+  ),
+  // Stage 3 (PLAN 4.1): a template use, expanded by the core before validation.
+  objectSchema(
+    {
+      op: { const: "applyTemplate" },
+      template: { type: "string", pattern: TEMPLATE_ID_PATTERN.source },
+      layers: {
+        type: "array",
+        minItems: 0,
+        maxItems: 1000, // LIMITS.inspectLayers (not yet initialized here)
+        items: targetSchema.oneOf[0]
+      },
+      params: {
+        type: "object",
+        maxProperties: TEMPLATE_LIMITS.params,
+        additionalProperties: { type: ["number", "boolean", "string"] }
+      },
+      frame: { type: "integer", minimum: 0, maximum: Number.MAX_SAFE_INTEGER }
+    },
+    ["params", "frame"]
   )
 ];
 
@@ -5146,6 +5234,7 @@ export const EDIT_PLAN_SCHEMA = objectSchema({
 export const DETAIL_OPERATIONS = [
   "setBlendMode",
   "setLayerStyle",
+  "applyTemplate",
   "createCamera",
   "createLight",
   "addMask",

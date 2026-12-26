@@ -1,0 +1,67 @@
+{
+  "template": 1,
+  "id": "row",
+  "version": 1,
+  "name": "Row",
+  "category": "layout",
+  "summary": "Side by side, equal gaps",
+  "description": "Puts the layers side by side with equal space between them, centred vertically on one line, in the given order.",
+  "targets": {
+    "type": "any",
+    "min": 2,
+    "max": 100
+  },
+  "anchor": "none",
+  "params": [
+    {
+      "name": "gap",
+      "type": "number",
+      "description": "Space between layers, px in a 1080p comp; scales with the comp size",
+      "default": 40,
+      "min": -2000,
+      "max": 4000
+    },
+    {
+      "name": "center",
+      "type": "choice",
+      "description": "Where the layout is centred",
+      "default": "comp",
+      "options": {
+        "comp": {
+          "c": 1
+        },
+        "selection": {
+          "c": 0
+        }
+      }
+    }
+  ],
+  "let": [
+    [
+      "u",
+      "min(W, H) / 1080"
+    ],
+    [
+      "mx",
+      "W / 2 * c + gx * (1 - c)"
+    ],
+    [
+      "my",
+      "H / 2 * c + gy * (1 - c)"
+    ]
+  ],
+  "steps": [
+    {
+      "repeat": "targets",
+      "do": [
+        {
+          "op": "place",
+          "layer": "target",
+          "x": "=mx - (sumw + gap * u * (n - 1)) / 2 + beforew + gap * u * i + w / 2",
+          "y": "=my"
+        }
+      ]
+    }
+  ],
+  "status": "draft"
+}

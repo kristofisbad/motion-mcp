@@ -14,3 +14,5 @@ apps/ae-panel/jsx/owner-actions/
 apps/ae-panel/ffx/
 # Licence texts are copied verbatim from node_modules LICENSE files
 THIRD_PARTY_NOTICES.md
+# Bundled template JSON is generated and kept byte for byte
+templates/*.json

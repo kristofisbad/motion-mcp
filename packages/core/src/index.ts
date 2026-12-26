@@ -51,6 +51,15 @@ export {
 } from "./colorama-preset";
 export { compilePlan, type CompiledPlan } from "./plan-compiler";
 export { expandPlan, type PlanExpansion } from "./plan-expander";
+export {
+  expandTemplates,
+  templateNeeds,
+  type TemplateExpansion,
+  type TemplateMeasure,
+  type TemplateMeasures,
+  type TemplateNeed
+} from "./template-expander";
+export { loadTemplates, type LoadTemplatesOptions, type TemplateSource } from "./template-store";
 export { explainComp } from "./explain";
 export {
   buildScene,
