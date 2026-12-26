@@ -87,3 +87,28 @@ track mattes and layer parameters of effects follow only when that layer is in
 the same `layers` list, so list them together. The result's `data.copiedLayers`
 maps each `sourceId` to its new `layerId` and names every dropped link and
 failing expression. Inside one comp use `duplicate`.
+
+## Export a video
+
+`ae_export_video` renders a comp to an MP4 in the background through Adobe's own
+renderer (aerender); After Effects stays usable while it runs.
+
+- Needs: a saved project with no unsaved changes (the export reads the saved
+  file; ask the user to press Ctrl+S, never save it yourself), a comp name
+  without `'` or `"` that is unique in the project (the renderer finds comps by
+  name only), and Windows with After Effects installed.
+- `action: "start"` (default): optional `compId` (the active comp otherwise),
+  `quality` `small|standard|high` (H.264 at 5/15/40 Mbps, default `standard`),
+  `fromFrame`/`toFrame` (default the whole comp, never the work area), and
+  `path` (a `.mp4` file name or an existing folder; default an `Exports` folder
+  beside the `.aep`). A taken file name gets a number; nothing is overwritten.
+  The reply names the folder — tell the user where the file will appear.
+- Progress: `action: "status"` returns state, framesDone, percent and
+  remainingSeconds. Do not poll in a loop: pass `waitSeconds` (1-50) to wait
+  for the end in one call, and ask again only when the user asks or a turn
+  needs the file.
+- `action: "cancel"` stops the render. Status and cancel work while After
+  Effects is busy or closed.
+- One export runs at a time on the whole computer; a start during another
+  render is refused. A finished export can carry warnings about missing fonts
+  or footage, or about render settings that are not Best/Full.

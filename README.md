@@ -27,6 +27,7 @@ panel loads in After Effects 2024 or newer. A macOS installer is available.
   react to a moving driver).
 - Save an animation you made as a template, approve it in the panel, and let
   the AI use it on other layers.
+- Export a comp to an MP4 in the background, with progress and cancel.
 - Check its own motion: jumps, jitter, reading time and overlapping text.
 
 No AI image or video generation: everything is native After Effects content.
@@ -89,6 +90,23 @@ ask.
 
 **Cancel plan** stops a running plan before its next operation; what already
 ran stays in the plan's single undo step.
+
+### Exporting a video
+
+Ask for it in your own words: "export this comp", "export frames 0 to 100 in
+high quality", "how far is the export?", "cancel the export". The MP4 renders in
+the background through Adobe's own renderer, and After Effects stays usable.
+
+- Save your project first (Ctrl+S). The export reads the saved file, so it stops
+  and tells you when there are unsaved changes; it never saves for you.
+- Files go to an `Exports` folder next to the project, or to a folder you name.
+  A taken name gets a number: nothing is overwritten.
+- Quality is small (5 Mbps), standard (15) or high (40). The whole comp is
+  exported, not only the work area, unless you ask for a frame range.
+- One export runs at a time. The comp's name must be unique in the project and
+  have no apostrophe or quotation mark, which Adobe's renderer cannot handle.
+- Windows only, with After Effects in English for now: the built-in MP4 presets
+  have other names in other languages.
 
 ### AI-written expressions (off by default)
 
@@ -157,6 +175,7 @@ Tools: `ae_status`, `ae_capabilities`, `ae_list_comps`, `ae_list_items`,
 `ae_analyze_motion` (your own timing and eases, measured from your comps),
 `ae_build_scene`, `ae_list_fonts`, `ae_list_effects`,
 `ae_describe_effect`, `ae_list_templates`, `ae_save_template`,
+`ae_export_video` (start, progress, cancel),
 `ae_apply_plan` (with `dryRun`) and `ae_undo_last`
 (explains the manual Ctrl+Z; it never runs Undo). The server also offers the
 [guides](guides/) as MCP resources and prompts.

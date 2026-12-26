@@ -109,6 +109,7 @@ function KeyframeEase(speed, influence) { this.speed = speed; this.influence = i
 var comp = new CompItem();
 comp.id = 12; comp.name = "Test comp"; comp.width = 3840; comp.height = 2160;
 comp.frameRate = 30; comp.frameDuration = 1 / 30; comp.duration = 2; comp.time = 0; comp.pixelAspect = 1; comp.usedIn = [];
+comp.displayStartTime = 0;
 comp.bgColor = [0.1, 0.2, 0.3]; comp.saveFrameToPng = function (time, file) { renders.push({ time: time, path: file.fsName }); };
 comp.markerProperty = null;
 // Stage 17 item 3 (D24): comp settings with write tracking like AE's CompItem.

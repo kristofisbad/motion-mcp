@@ -47,7 +47,7 @@ Read `motion-mcp://guides/<name>` before you write that kind of plan.
 | Re-ease, shift keys, motion paths, markers and beats, remap, speed                     | `keys-and-timing`     |
 | Background, comp settings, blend, parent, align, precompose, `recolor`                 | `layers-and-comps`    |
 | 3D layers, card flips, cameras, lights, shadows, depth of field                        | `cameras-and-3d`      |
-| Folders, import, file swaps, placing comps, copying between comps                      | `project-and-assets`  |
+| Folders, import, file swaps, placing comps, copying between comps, exporting a video   | `project-and-assets`  |
 | Effects, adjustment layers, glow, shadow, layer styles                                 | `effects`             |
 | Glass, eased letters, click, moving cut, button to scene, camera push, soft background | `recipes`             |
 | Motion basics, using the user's templates, and saving an animation as one              | `templates`           |

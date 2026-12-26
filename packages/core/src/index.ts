@@ -10,6 +10,32 @@ export {
   type DialogWatchOptions
 } from "./dialog-watch";
 export { USER_DATA_FOLDER, userDataDir, userPaths, type UserPaths } from "./user-paths";
+export {
+  DEFAULT_EXPORT_QUALITY,
+  EXPORT_QUALITIES,
+  EXPORT_TEMPLATES,
+  aerenderArguments,
+  createVideoExporter,
+  defaultVideoExportDeps,
+  exportFileName,
+  numberedPath,
+  parseRenderLog,
+  sharedVideoExporter,
+  validateDestination,
+  type AerenderRequest,
+  type ExportDestination,
+  type ExportFs,
+  type ExportJobState,
+  type ExportProcessInfo,
+  type ExportQuality,
+  type ExportSpawn,
+  type ExportStartRequest,
+  type ExportStartResult,
+  type ExportStatus,
+  type RenderLogInfo,
+  type VideoExporter,
+  type VideoExportDeps
+} from "./video-export";
 export { callHost, hostScript, type CepHost } from "./host-call";
 export { validatePlan } from "./plan-validator";
 export { resolvedPlanProblem } from "./plan-effects";

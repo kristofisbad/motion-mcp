@@ -19,6 +19,7 @@ import {
   TemplateLibraryError,
   createAuditLog,
   readLibraryTemplate,
+  sharedVideoExporter,
   startBridge,
   userPaths,
   type BridgeHandle
@@ -51,6 +52,8 @@ let ownedHttp: McpHttpHandle | undefined;
 let ownedHttpToken: string | undefined;
 let ownedHttpClient: AeBridgeClient | undefined;
 let startingHttp: Promise<McpHttpStartup> | undefined;
+const EXPORT_WATCH_MS = 15_000;
+let exportWatch: ReturnType<typeof setInterval> | undefined;
 
 // The development installer writes pairing.json into the extension folder,
 // and that file wins. A released panel ships without one: its token lives in
@@ -229,6 +232,17 @@ export async function ensureMcpHttp(pairing: Pairing): Promise<McpHttpStartup> {
       ownedHttp = handle;
       ownedHttpToken = pairing.token;
       ownedHttpClient = client;
+      // A render outlives the server process that started it (panel reload, an
+      // outside client that closed). The panel looks for one now and then, so
+      // its video is delivered without anyone asking.
+      const watchExport = (): void =>
+        void sharedVideoExporter()
+          .resume()
+          .catch(() => undefined);
+      watchExport();
+      if (exportWatch !== undefined) clearInterval(exportWatch);
+      exportWatch = setInterval(watchExport, EXPORT_WATCH_MS);
+      (exportWatch as { unref?: () => void }).unref?.();
       return { state: "STARTED" as const, port: handle.port };
     })
     .catch((error: unknown) => {
@@ -250,6 +264,8 @@ export async function shutdownMcpHttp(): Promise<void> {
   ownedHttp = undefined;
   ownedHttpToken = undefined;
   ownedHttpClient = undefined;
+  if (exportWatch !== undefined) clearInterval(exportWatch);
+  exportWatch = undefined;
   if (active?.isListening()) await active.close();
   if (client !== undefined) await client.close();
 }

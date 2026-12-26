@@ -268,6 +268,24 @@ export interface ProjectContext {
   revision: string;
   project: { itemCount: number; activeItemId: number | null };
 }
+
+// Video export (0.10): what aerender needs, read-only. projectPath is null
+// while the project was never saved; sameNameComps counts comps with exactly
+// this name (aerender finds comps by name only, so 1 means unique).
+export interface ExportInfoReply {
+  projectPath: string | null;
+  unsavedChanges: boolean;
+  comp: {
+    id: number;
+    name: string;
+    width: number;
+    height: number;
+    frameRate: number;
+    durationFrames: number;
+  };
+  displayStartFrame: number;
+  sameNameComps: number;
+}
 export function projectContextProblem(value: unknown): AgentError | undefined {
   if (
     !isPlainJson(value) ||

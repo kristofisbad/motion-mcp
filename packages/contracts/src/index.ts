@@ -116,6 +116,9 @@ export const HOST_CONTRACT = {
     status: { mutates: false, params: {} },
     inspectProject: { mutates: false, params: {} },
     inspectComp: { mutates: false, params: { compId: { type: "id" } } },
+    // Video export (0.10): the saved project path, unsaved changes and the
+    // comp facts aerender needs. Read-only; compId optional like inspectComp.
+    exportInfo: { mutates: false, params: { compId: { type: "id" } } },
     inspectLayers: {
       mutates: false,
       params: {
@@ -241,6 +244,7 @@ export interface HostParams {
   status: Record<string, never>;
   inspectProject: Record<string, never>;
   inspectComp: { compId?: number };
+  exportInfo: { compId?: number };
   inspectLayers: {
     compId?: number;
     layerIds?: number[];

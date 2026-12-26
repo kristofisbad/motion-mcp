@@ -1791,6 +1791,8 @@ export interface FakeComp {
   shutterPhase?: number;
   // Comp time indicator in seconds (panelContext); 0 when unset.
   time?: number;
+  // Display start time in seconds (exportInfo); 0 when unset.
+  displayStartTime?: number;
   // Comp markers in time order; absent means none.
   markers?: FakeMarker[];
   layers: FakeLayer[];
@@ -2743,6 +2745,9 @@ export class FakeAe implements PlanHost {
     "VIDEOCOPILOT OpticalFlares"
   ]);
   projectOpen = true;
+  // Video export (0.10): the saved project file and its dirty flag.
+  projectFilePath: string | null = "C:\\work\\project.aep";
+  projectDirty = false;
   activeCompId: number | undefined = 12;
   hostSessionId = "fake_session_1";
   undoGroups = 0;
@@ -8134,7 +8139,26 @@ export class FakeAe implements PlanHost {
             },
             layers: comp.layers.map((layer) => this.layerData(layer, comp))
           };
-        else if (request.method === "explainLayers") {
+        else if (request.method === "exportInfo") {
+          // Video export (0.10): the same facts the ES3 host reports.
+          const name = comp.name ?? "Fake comp";
+          data = {
+            projectPath: this.projectFilePath,
+            unsavedChanges: this.projectDirty,
+            comp: {
+              id: comp.id,
+              name,
+              width: comp.width,
+              height: comp.height,
+              frameRate: comp.frameRate,
+              durationFrames: Math.round(comp.durationSeconds / comp.frameDuration)
+            },
+            displayStartFrame: Math.round((comp.displayStartTime ?? 0) / comp.frameDuration),
+            sameNameComps: [...this.comps.values()].filter(
+              (other) => (other.name ?? "Fake comp") === name
+            ).length
+          };
+        } else if (request.method === "explainLayers") {
           const offset = request.params.offset ?? 0,
             limit = request.params.limit ?? LIMITS.explainPage;
           data = {

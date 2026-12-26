@@ -36,6 +36,7 @@ import {
   templateProblem,
   type AgentError,
   type EditPlan,
+  type ExportInfoReply,
   type HostMethod,
   type PreviewOverride,
   previewOverridesProblem,
@@ -72,13 +73,20 @@ import {
 } from "@motion-mcp/visual";
 import {
   AE_NOT_CONNECTED_HINT,
+  DEFAULT_EXPORT_QUALITY,
+  EXPORT_QUALITIES,
   MISMATCH_HINT,
   MotionAgentError,
   isDialogError,
   scanAeDialogs,
+  sharedVideoExporter,
   withDialogWatch,
   type AeDialog,
   type DialogWatchOptions,
+  type ExportQuality,
+  type ExportStartRequest,
+  type ExportStatus,
+  type VideoExporter,
   enabledSkills,
   expressionsEnabled,
   readSkill,
@@ -775,6 +783,24 @@ export const TOOLS = [
       required: ["layers", "name", "category", "summary", "description"],
       additionalProperties: false
     }
+  },
+  {
+    name: "ae_export_video",
+    description:
+      "Export a comp to an MP4 in the background through Adobe's renderer (aerender); After Effects stays usable. action start (default): compId, quality small|standard|high (default standard), fromFrame/toFrame (default the whole comp, never the work area), path (a .mp4 file or an existing folder; default an Exports folder beside the project). Refuses unsaved projects, duplicate comp names and names with ' or \". action status: progress, percent, remainingSeconds; waitSeconds 1-50 waits for the end. action cancel stops the render. status and cancel work while AE is busy or closed.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        action: { type: "string", enum: ["start", "status", "cancel"] },
+        compId: idSchema,
+        quality: { type: "string", enum: [...EXPORT_QUALITIES] },
+        fromFrame: { type: "integer", minimum: 0 },
+        toFrame: { type: "integer", minimum: 0 },
+        path: { type: "string", minLength: 1, maxLength: 500 },
+        waitSeconds: { type: "integer", minimum: 1, maximum: 50 }
+      },
+      additionalProperties: false
+    }
   }
 ] as const;
 
@@ -1093,6 +1119,13 @@ function args(value: unknown, allowed: string[]): Record<string, unknown> {
     throw new McpError(ErrorCode.InvalidParams, "Unexpected tool arguments.");
   return input;
 }
+// The ae_export_video action for gate routing: only start touches AE, so only
+// it takes the tool gate. Anything unrecognized routes as start and fails the
+// argument validation in call() there.
+function exportActionOf(raw: unknown): "start" | "status" | "cancel" {
+  if (isRecord(raw) && (raw.action === "status" || raw.action === "cancel")) return raw.action;
+  return "start";
+}
 
 // image: false writes each frame's PNG under <tmpdir>/motion-mcp-renders/ so a
 // client whose model takes no images can still measure it. Names are generated
@@ -1225,6 +1258,12 @@ export interface ServerOptions {
    * stays byte-identical.
    */
   approve?: ApproveProvider;
+  /**
+   * The background video exporter (0.10). Tests inject a fake; otherwise the
+   * real one is created lazily and shared per process, so every server in the
+   * process watches the same computer-wide job through its state file.
+   */
+  exporter?: VideoExporter;
 }
 /** What the owner is asked to approve: one plan's or scene's summary. */
 export interface ApprovalRequest {
@@ -1251,6 +1290,9 @@ export const READ_SKILL_TOOL = "ae_read_skill";
 export const LIST_TEMPLATES_TOOL = "ae_list_templates";
 // Saving a template is always offered: it is how the user's library grows.
 export const SAVE_TEMPLATE_TOOL = "ae_save_template";
+// Background video export (0.10): always offered; start needs AE, status and
+// cancel answer from the exporter's state file while AE is busy or closed.
+export const EXPORT_VIDEO_TOOL = "ae_export_video";
 function templateListEntry(template: TemplateFile, withSummary: boolean): JsonValue {
   return {
     id: template.id,
@@ -1420,6 +1462,9 @@ export function createAeMcpServer(host: PlanHost, options: ServerOptions = {}): 
   // Tool calls run one at a time. A call that cannot start within busyWaitMs gets
   // AE_BUSY instead of queueing behind a long render.
   const gate = options.toolGate ?? createToolGate();
+  // Lazy: a server whose client never exports never builds the real exporter.
+  let exporter: VideoExporter | undefined = options.exporter;
+  const getExporter = (): VideoExporter => (exporter ??= sharedVideoExporter());
   const busyRefusal = (): MotionAgentError => {
     const current = gate.holder();
     const seconds = Math.floor((Date.now() - (current?.since ?? Date.now())) / 1000);
@@ -1797,6 +1842,110 @@ export function createAeMcpServer(host: PlanHost, options: ServerOptions = {}): 
       warnings: measured.warnings,
       next: 'The user previews and approves it in the panel: "⋯" > Templates.'
     });
+  }
+  // ae_export_video start (0.10): host status + exportInfo under the tool gate
+  // (the dispatch holds it), every refusal BEFORE any render, then the
+  // exporter. The project is never saved for the user.
+  async function exportStart(input: Record<string, unknown>): Promise<CallToolResult> {
+    const compId = input.compId as number | undefined;
+    const statusReply = await read("status", {});
+    const statusData = statusReply.result.data as Record<string, unknown>;
+    if (statusData.projectOpen !== true)
+      throw new MotionAgentError(
+        agentError("NO_PROJECT", "Open a project in After Effects, then export.")
+      );
+    const infoReply = await read("exportInfo", compId === undefined ? {} : { compId });
+    const info = infoReply.result.data as unknown as ExportInfoReply;
+    if (typeof info.projectPath !== "string" || info.projectPath === "")
+      throw new MotionAgentError(
+        agentError("INVALID_VALUE", "Save the project once (Ctrl+S), then export.", {
+          hint: "The export reads the saved file; this tool never saves the project."
+        })
+      );
+    if (info.unsavedChanges === true)
+      throw new MotionAgentError(
+        agentError(
+          "INVALID_VALUE",
+          "The project has unsaved changes and the export reads the saved file. Ask the user to press Ctrl+S, then export again.",
+          { hint: "Never save the project for the user; ask them to press Ctrl+S." }
+        )
+      );
+    const comp = info.comp;
+    if (
+      typeof comp?.name !== "string" ||
+      typeof comp.durationFrames !== "number" ||
+      typeof info.displayStartFrame !== "number" ||
+      typeof info.sameNameComps !== "number"
+    )
+      throw new MotionAgentError(
+        agentError("PROTOCOL_MISMATCH", "The export info missed the comp settings.")
+      );
+    if (info.sameNameComps > 1)
+      throw new MotionAgentError(
+        agentError(
+          "INVALID_VALUE",
+          'Another comp has the same name ("' +
+            comp.name +
+            "\"); Adobe's renderer finds comps by name only. Rename one of them, then export again."
+        )
+      );
+    if (comp.name.includes("'") || comp.name.includes('"'))
+      throw new MotionAgentError(
+        agentError(
+          "INVALID_VALUE",
+          "The comp name contains an apostrophe or quote, which Adobe's renderer cannot find. Rename the comp, then export again."
+        )
+      );
+    // Default range: the whole comp, never the work area.
+    const fromFrame = (input.fromFrame as number | undefined) ?? 0;
+    const toFrame = (input.toFrame as number | undefined) ?? comp.durationFrames - 1;
+    if (fromFrame > toFrame || toFrame > comp.durationFrames - 1)
+      throw new MotionAgentError(
+        agentError(
+          "INVALID_VALUE",
+          "Frames must stay inside the comp (0-" +
+            (comp.durationFrames - 1) +
+            ") and fromFrame must not exceed toFrame."
+        )
+      );
+    const request: ExportStartRequest = {
+      compName: comp.name,
+      projectPath: info.projectPath,
+      installPath: typeof statusData.installPath === "string" ? statusData.installPath : null,
+      quality: (input.quality as ExportQuality | undefined) ?? DEFAULT_EXPORT_QUALITY,
+      fromFrame,
+      toFrame,
+      displayStartFrame: info.displayStartFrame,
+      ...(input.path === undefined ? {} : { destination: input.path as string })
+    };
+    const started = await getExporter().start(request);
+    return text({
+      state: started.state,
+      comp: started.comp,
+      totalFrames: started.totalFrames,
+      folder: started.folder,
+      note:
+        "The export runs in the background through Adobe's renderer; After Effects stays usable. Tell the user the MP4 will appear in " +
+        started.folder +
+        " (a taken name gets a number; nothing is overwritten). Check progress with ae_export_video action status; stop it with action cancel."
+    });
+  }
+  // status waits (waitSeconds) without the gate and without the host; it
+  // returns early when the job ends and honours the abort signal.
+  async function exportStatus(
+    waitSeconds: number | undefined,
+    signal: AbortSignal
+  ): Promise<CallToolResult> {
+    const exporter = getExporter();
+    let current: ExportStatus = await exporter.status();
+    if (waitSeconds !== undefined && current.state === "running") {
+      const deadline = Date.now() + waitSeconds * 1000;
+      while (current.state === "running" && Date.now() < deadline && !signal.aborted) {
+        await new Promise((resolve) => setTimeout(resolve, 1000));
+        current = await exporter.status();
+      }
+    }
+    return text(current);
   }
   function undoLast(): CallToolResult {
     return text({
@@ -3170,6 +3319,10 @@ export function createAeMcpServer(host: PlanHost, options: ServerOptions = {}): 
     // Reading a skill or listing templates never touches After Effects, so they
     // never wait for it.
     if (name === READ_SKILL_TOOL || name === LIST_TEMPLATES_TOOL) return handleTool(request, extra);
+    // ae_export_video status/cancel never call the host either: they answer
+    // from the exporter's state file while AE is busy or closed.
+    if (name === EXPORT_VIDEO_TOOL && exportActionOf(request.params.arguments) !== "start")
+      return handleTool(request, extra);
     // Takes the gate; null when acquired, otherwise the refusal to return.
     const acquire = async (): Promise<CallToolResult | null> => {
       if (await gate.acquire(name, extra.signal)) return null;
@@ -3790,6 +3943,62 @@ export function createAeMcpServer(host: PlanHost, options: ServerOptions = {}): 
           input.proofFrame as number | undefined,
           cancellable(host, signal)
         );
+      }
+      if (name === EXPORT_VIDEO_TOOL) {
+        const input = args(raw, [
+          "action",
+          "compId",
+          "quality",
+          "fromFrame",
+          "toFrame",
+          "path",
+          "waitSeconds"
+        ]);
+        const action = input.action === undefined ? "start" : input.action;
+        if (action !== "start" && action !== "status" && action !== "cancel")
+          throw new McpError(ErrorCode.InvalidParams, "action must be start, status or cancel.");
+        // Fields that do not belong to the action are InvalidParams.
+        const startOnly =
+          input.compId !== undefined ||
+          input.quality !== undefined ||
+          input.fromFrame !== undefined ||
+          input.toFrame !== undefined ||
+          input.path !== undefined;
+        const frame = (value: unknown): boolean =>
+          value === undefined || (Number.isSafeInteger(value) && (value as number) >= 0);
+        if (action === "start") {
+          if (
+            (input.compId !== undefined && !isPositiveId(input.compId)) ||
+            (input.quality !== undefined &&
+              !EXPORT_QUALITIES.includes(input.quality as ExportQuality)) ||
+            !frame(input.fromFrame) ||
+            !frame(input.toFrame) ||
+            (input.path !== undefined &&
+              (typeof input.path !== "string" ||
+                input.path.length < 1 ||
+                input.path.length > 500)) ||
+            input.waitSeconds !== undefined
+          )
+            throw new McpError(
+              ErrorCode.InvalidParams,
+              "start takes compId, quality (small|standard|high), fromFrame, toFrame and path (a .mp4 file or a folder); waitSeconds belongs to status."
+            );
+          return await exportStart(input);
+        }
+        if (action === "status") {
+          if (
+            startOnly ||
+            (input.waitSeconds !== undefined &&
+              (!Number.isSafeInteger(input.waitSeconds) ||
+                (input.waitSeconds as number) < 1 ||
+                (input.waitSeconds as number) > 50))
+          )
+            throw new McpError(ErrorCode.InvalidParams, "status takes waitSeconds (1-50) only.");
+          return await exportStatus(input.waitSeconds as number | undefined, signal);
+        }
+        if (startOnly || input.waitSeconds !== undefined)
+          throw new McpError(ErrorCode.InvalidParams, "cancel takes no fields.");
+        return text(await getExporter().cancel());
       }
       throw new McpError(ErrorCode.InvalidParams, "Unknown tool: " + name);
     } catch (error) {

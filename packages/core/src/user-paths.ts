@@ -23,6 +23,8 @@ export interface UserPaths {
   codexWorkdir: string;
   sessionsDir: string;
   auditDir: string;
+  /** Background video export state (job file, locks); one job per computer. */
+  exportsDir: string;
 }
 
 export function userDataDir(
@@ -52,6 +54,7 @@ export function userPaths(dir: string = userDataDir()): UserPaths {
     codexHome: path.join(dir, "codex"),
     codexWorkdir: path.join(dir, "codex-workdir"),
     sessionsDir: path.join(dir, "api-sessions"),
-    auditDir: path.join(dir, "logs", "audit")
+    auditDir: path.join(dir, "logs", "audit"),
+    exportsDir: path.join(dir, "exports")
   };
 }

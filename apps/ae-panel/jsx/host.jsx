@@ -1824,6 +1824,38 @@
     if (typeof comp.pixelAspect === "number") summary.pixelAspect = comp.pixelAspect;
     return { comp: summary, layers: layers };
   }
+  // Video export (0.10): what aerender needs, read-only; compId optional like
+  // inspectComp (the active comp). sameNameComps counts the comps with exactly
+  // this name: aerender finds comps by name only, so 1 means unique.
+  function exportInfo(params) {
+    var comp = getComp(params.compId),
+      p = project(),
+      same = 0,
+      i,
+      item;
+    for (i = 1; i <= p.numItems; i += 1) {
+      item = p.item(i);
+      if (item instanceof CompItem && item.name === comp.name) same += 1;
+    }
+    return {
+      projectPath: p.file ? p.file.fsName : null,
+      unsavedChanges: !!p.dirty,
+      comp: {
+        id: comp.id,
+        name: comp.name,
+        width: comp.width,
+        height: comp.height,
+        frameRate: comp.frameRate,
+        durationFrames: Math.round(comp.duration / comp.frameDuration)
+      },
+      // Minimal stubs omit displayStartTime; AE always reports it.
+      displayStartFrame:
+        typeof comp.displayStartTime === "number"
+          ? Math.round(comp.displayStartTime / comp.frameDuration)
+          : 0,
+      sameNameComps: same
+    };
+  }
   function inspectLayers(params) {
     var comp = getComp(params.compId),
       layers = [],
@@ -3356,6 +3388,7 @@
       if (request.method === "status") data = status();
       else if (request.method === "inspectProject") data = inspectProject();
       else if (request.method === "inspectComp") data = inspectComp(request.params);
+      else if (request.method === "exportInfo") data = exportInfo(request.params);
       else if (request.method === "inspectLayers") data = inspectLayers(request.params);
       else if (request.method === "listFonts") data = listFonts(request.params);
       else if (request.method === "explainLayers") data = explainLayers(request.params);

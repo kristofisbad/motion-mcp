@@ -93,6 +93,7 @@ const TOOL_LABELS: Record<string, string> = {
   ae_read_skill: "Read skill",
   ae_list_templates: "List templates",
   ae_save_template: "Save template",
+  ae_export_video: "Export video",
   ask_comp_settings: "Asked for comp settings"
 };
 // Live status while a tool call is written and while it runs.
@@ -117,6 +118,7 @@ const RUNNING_LABELS: Record<string, [string, string]> = {
   ae_read_skill: ["Reading a skill", "Reading a skill"],
   ae_list_templates: ["Looking at templates", "Looking at templates"],
   ae_save_template: ["Saving the template", "Saving the template"],
+  ae_export_video: ["Starting the export", "Exporting the video"],
   ask_comp_settings: ["Preparing comp choices", "Preparing comp choices"]
 };
 // [id, name] of every accepted Claude model; the menu offers CLAUDE_MODELS.

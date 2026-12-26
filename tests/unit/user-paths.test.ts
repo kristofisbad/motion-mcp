@@ -42,7 +42,8 @@ test("userPaths uses the folder's own separator and includes settingsFile and in
     codexHome: "C:\\d\\ae-motion-agent\\codex",
     codexWorkdir: "C:\\d\\ae-motion-agent\\codex-workdir",
     sessionsDir: "C:\\d\\ae-motion-agent\\api-sessions",
-    auditDir: "C:\\d\\ae-motion-agent\\logs\\audit"
+    auditDir: "C:\\d\\ae-motion-agent\\logs\\audit",
+    exportsDir: "C:\\d\\ae-motion-agent\\exports"
   });
   assert.equal(userPaths("/u/ae-motion-agent").settingsFile, "/u/ae-motion-agent/settings.json");
   assert.equal(
