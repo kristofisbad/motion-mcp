@@ -46,9 +46,14 @@ No AI image or video generation: everything is native After Effects content.
      `/key`). Anthropic, OpenAI, Mistral, Google Gemini, DeepSeek, xAI, Groq,
      OpenRouter, Ollama, LM Studio and other OpenAI-compatible servers work.
      Requests are billed to that key.
-   - **Claude subscription:** if Claude Code is installed on the same
-     computer, the panel finds it and offers **Claude plan** under
-     **⋯ → Account**.
+   - **Claude plan:** runs the Claude Code installed on the same computer. If
+     it is missing, **⋯ → Account → Claude plan** shows the install command and
+     a **Check again** button.
+   - **ChatGPT plan:** runs OpenAI's Codex app the same way. Install it from
+     **⋯ → Account → ChatGPT plan**, then press **Sign in**: Codex opens its own
+     sign-in page in your browser. The panel keeps this Codex apart from any
+     other Codex you use, and it can only use the After Effects tools. Tested
+     with Codex 0.155.1, but not yet with a chat on a paid ChatGPT plan.
 
 The key and your settings are stored in your user data folder
 (`%APPDATA%\ae-motion-agent` on Windows,

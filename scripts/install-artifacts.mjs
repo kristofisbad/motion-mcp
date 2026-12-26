@@ -28,7 +28,13 @@ export async function installPanel({
   const wslPath = (value) => typeof value === "string" && /^\/[^\0\r\n]*$/.test(value);
   if (
     agent !== null &&
-    !(wslPath(agent.claude) && wslPath(agent.mcpConfig) && wslPath(agent.workdir))
+    !(
+      wslPath(agent.workdir) &&
+      // Claude Code, Codex or both.
+      (agent.claude !== undefined || agent.codex !== undefined) &&
+      (agent.claude === undefined || (wslPath(agent.claude) && wslPath(agent.mcpConfig))) &&
+      (agent.codex === undefined || (wslPath(agent.codex) && wslPath(agent.codexHome)))
+    )
   )
     throw new Error("Invalid panel agent configuration.");
   for (const file of files)
@@ -97,8 +103,10 @@ export async function installPanel({
         join(staging, "agent.json"),
         JSON.stringify({
           schemaVersion: 1,
-          claude: agent.claude,
-          mcpConfig: agent.mcpConfig,
+          ...(agent.claude === undefined
+            ? {}
+            : { claude: agent.claude, mcpConfig: agent.mcpConfig }),
+          ...(agent.codex === undefined ? {} : { codex: agent.codex, codexHome: agent.codexHome }),
           workdir: agent.workdir,
           model: null
         }) + "\n"

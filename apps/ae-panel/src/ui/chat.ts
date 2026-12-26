@@ -59,6 +59,8 @@ export interface ChatOptions {
   storage?: Pick<Storage, "getItem" | "setItem"> | undefined;
   isMcpHttpReady?: (() => boolean) | undefined;
   isBridgeReady?: (() => boolean) | undefined;
+  // Opens a URL in the user's own browser (Codex's sign-in page).
+  openUrl?: ((url: string) => void) | undefined;
 }
 export interface Chat {
   // Connection result from the bridge status line ("ok", "error" or "idle").
@@ -123,6 +125,7 @@ const MAX_INSTRUCTIONS_CHARS = 4000;
 const SEARCH_FROM = 8;
 const BACKENDS: [string, string][] = [
   ["subscription", "Claude plan"],
+  ["chatgpt", "ChatGPT plan"],
   ["api", "API key"]
 ];
 const INSPECT_TOOLS = new Set([
@@ -139,6 +142,8 @@ const INSPECT_TOOLS = new Set([
 ]);
 const LONG_LABEL = "New chat (long chat: each message costs more)";
 const MODEL_KEY = "ae-motion-agent.model";
+// The ChatGPT backend's model is remembered apart from the Claude one.
+const CODEX_MODEL_KEY = "ae-motion-agent.codexModel";
 const EFFORT_KEY = "ae-motion-agent.effort";
 const BACKEND_KEY = "ae-motion-agent.backend";
 // The API-key model is remembered per provider (Stage 18).
@@ -623,6 +628,21 @@ export function startChat(
     if (error) appendInfo(list, "Could not list models: " + maskKeyError(error, ""));
     else if (ordered.length === 0) appendInfo(list, "No model configured");
   }
+  // One row per Codex model with its own name, the default first; loading,
+  // error and empty states are one disabled row, like the API list.
+  function appendCodexModels(list: Item, locked: boolean): void {
+    if (codexModelList === null) {
+      ensureCodexModels();
+      appendInfo(list, codexModelsLoading ? "Loading models…" : "No model configured");
+      return;
+    }
+    const { models, error } = codexModelList;
+    const standard = models.find((model) => model.isDefault);
+    const ordered = standard ? [standard, ...models.filter((model) => model !== standard)] : models;
+    for (const model of ordered) modelRow(list, model.id, model.name, locked);
+    if (error) appendInfo(list, "Could not list models: " + error);
+    else if (ordered.length === 0) appendInfo(list, "No model configured");
+  }
   function readKeyStatusSafe(): RunnerModule.KeyStatus {
     if (runner?.readKeyStatus) return runner.readKeyStatus();
     return {
@@ -662,12 +682,27 @@ export function startChat(
     refill(panel, fill);
     if (failure !== null) panel.appendChild(make("p", "menu-note warn", failure));
   }
-  // WSL Claude Code runs its MCP server outside the panel and cannot ask.
+  // How the panel runs Codex for this configuration, when it can at all.
+  function codexModeOf(): "native" | "wsl" | null {
+    const mode = runner?.codexMode;
+    if (!mode || agentConfig === null) return null;
+    return mode(agentConfig);
+  }
+  // The current backend runs in WSL: its MCP server sits outside the panel and
+  // cannot ask before applying.
   function wslSubscription(): boolean {
-    if ((agent?.backend ?? "subscription") !== "subscription") return false;
-    if (agentConfig === null) return false;
+    const backend = agent?.backend ?? "subscription";
+    if (backend === "api" || agentConfig === null) return false;
+    if (backend === "chatgpt") return codexModeOf() === "wsl";
     if (typeof agentConfig.nativeClaude === "string" && agentConfig.nativeClaude) return false;
     return runner?.hasSubscriptionBackend?.(agentConfig) === true;
+  }
+  // What the disabled Ask row says it needs.
+  function wslNote(): string {
+    if (!wslSubscription()) return "";
+    return (agent?.backend ?? "subscription") === "chatgpt"
+      ? "Needs Codex on Windows"
+      : "Needs Claude Code on Windows";
   }
   function readSkillsSafe(): ReturnType<(typeof RunnerModule)["readSkills"]> {
     return runner?.readSkills ? runner.readSkills() : [];
@@ -681,20 +716,42 @@ export function startChat(
   }
   function currentProvider(): string | null {
     const backend = agent?.backend ?? "subscription";
+    if (backend === "chatgpt") return "chatgpt";
     if (backend !== "api") return "subscription";
     return modelList?.provider ?? readKeyStatusSafe().provider ?? "anthropic";
   }
   function currentThinkingLevels(): readonly ThinkingLevel[] {
     const backend = agent?.backend ?? "subscription";
+    if (backend === "chatgpt") return codexThinkingLevels();
     const provider = currentProvider();
     const model = agent?.model ?? reported;
     if (backend === "api" && !readKeyStatusSafe().hasKey) return [];
     return thinkingLevelsForModel(provider, model, readModelCapsSafe());
   }
+  // The ChatGPT backend's levels are the chosen model's efforts (the default
+  // model's when none is chosen); nothing is known until the list has loaded.
+  function codexThinkingLevels(): readonly ThinkingLevel[] {
+    const list = codexModelList;
+    if (list === null || list.error) return [];
+    const chosen = agent?.model ?? reported;
+    const entry =
+      list.models.find((model) => model.id === chosen) ??
+      list.models.find((model) => model.isDefault) ??
+      null;
+    if (entry === null) return [];
+    return entry.efforts.filter((effort): effort is ThinkingLevel =>
+      (ALL_THINKING_LEVELS as readonly string[]).includes(effort)
+    );
+  }
   function modelDisplayName(): string {
     const backend = agent?.backend ?? "subscription";
     if (backend === "api" && !readKeyStatusSafe().hasKey) return "No key";
     const model = agent?.model ?? reported;
+    if (backend === "chatgpt") {
+      // The list's own names, else the short id; "Default" before either.
+      const entry = codexModelList?.models.find((item) => item.id === model);
+      return entry ? entry.name : model === null ? "Default" : shortModelId(model);
+    }
     const is = ([id]: [string, string]): boolean => model !== null && model.startsWith(id);
     // An earlier model is not in the menu: its full name says it is still in use.
     const earlier = EARLIER_CLAUDE_MODELS.find(is);
@@ -971,7 +1028,9 @@ export function startChat(
   function openModelMenu(panel: Item): void {
     openPage = "model";
     const locked = !agent || agent.busy;
-    const api = (agent?.backend ?? "subscription") === "api";
+    const backend = agent?.backend ?? "subscription";
+    const api = backend === "api";
+    const chatgpt = backend === "chatgpt";
     if (api && !readKeyStatusSafe().hasKey) {
       const add = drillRow("Add an API key", "");
       add.addEventListener("click", (event) => {
@@ -983,11 +1042,13 @@ export function startChat(
     }
     const list = make("div", "models");
     if (api) appendApiModels(list, locked);
+    else if (chatgpt) appendCodexModels(list, locked);
     else appendClaudeModels(list, locked);
     if (list.children.length > SEARCH_FROM) panel.appendChild(modelSearch(list));
     panel.appendChild(list);
     // Without a model (the list is loading or failed) nothing is known yet.
     if (api && (agent?.model ?? reported) === null) return;
+    if (chatgpt && (codexModelList === null || codexModelList.error)) return;
     panel.appendChild(rule());
     appendThinking(panel, locked);
   }
@@ -1087,7 +1148,7 @@ export function startChat(
         "Ask before applying",
         !wslSubscription() && readAskSafe(),
         () => saveSwitch(panel, openMoreMenu, () => saveAskSafe(!readAskSafe())),
-        wslSubscription() ? "Needs Claude Code on Windows" : ""
+        wslNote()
       )
     );
     const expressions = readExpressionsSafe();
@@ -1135,43 +1196,160 @@ export function startChat(
     });
   }
   function accountName(): string {
-    if ((agent?.backend ?? "subscription") !== "api") return "Claude plan";
+    const backend = agent?.backend ?? "subscription";
+    if (backend === "chatgpt") return "ChatGPT plan";
+    if (backend !== "api") return "Claude plan";
     const status = readKeyStatusSafe();
     return status.hasKey && status.label ? status.label + " key" : "API key";
   }
-  function openAccountPage(panel: Item): void {
+  // ---- The Account page (Stage 2): Claude plan, ChatGPT plan, API key.
+  // The last ChatGPT account answer, kept on screen while a fresh read runs.
+  // A sign-in or sign-out invalidates reads still in flight (generation), so a
+  // stale answer cannot overwrite the newer state.
+  let codexAccountCache: RunnerModule.CodexAccount | null = null;
+  let codexAccountGeneration = 0;
+  let codexAccountRead: {
+    promise: Promise<RunnerModule.CodexAccount | null>;
+    generation: number;
+  } | null = null;
+  function invalidateCodexAccount(): void {
+    codexAccountGeneration++;
+    codexAccountRead = null;
+  }
+  function refreshCodexAccount(): Promise<RunnerModule.CodexAccount | null> {
+    const read = runner?.codexAccount;
+    if (!read || agentConfig === null || codexModeOf() === null)
+      return Promise.resolve(codexAccountCache);
+    if (codexAccountRead !== null && codexAccountRead.generation === codexAccountGeneration)
+      return codexAccountRead.promise;
+    const generation = codexAccountGeneration;
+    const mine = read(agentConfig).then(
+      (account) => {
+        if (generation === codexAccountGeneration) codexAccountCache = account;
+        return account;
+      },
+      (error: unknown) => {
+        const failed: RunnerModule.CodexAccount = {
+          signedIn: false,
+          plan: null,
+          error: error instanceof Error ? error.message : "Could not read the account."
+        };
+        if (generation === codexAccountGeneration) codexAccountCache = failed;
+        return failed;
+      }
+    );
+    codexAccountRead = { promise: mine, generation };
+    void mine.then(() => {
+      if (codexAccountRead?.promise === mine) codexAccountRead = null;
+    });
+    return mine;
+  }
+  function codexSignedIn(): boolean {
+    const account = codexAccountCache;
+    return (
+      codexModeOf() !== null && account !== null && account.signedIn && account.error === undefined
+    );
+  }
+  // The ChatGPT row's second line and whether it shows as a warning.
+  function codexAbout(): { text: string; warn: boolean } {
+    if (codexModeOf() === null) return { text: "Not installed", warn: false };
+    const account = codexAccountCache;
+    if (account === null) return { text: "Checking…", warn: false };
+    if (account.error) return { text: account.error, warn: true };
+    if (!account.signedIn) return { text: "Not signed in", warn: false };
+    return {
+      text: account.plan ? capitalized(account.plan) + ", through Codex" : "Through Codex",
+      warn: false
+    };
+  }
+  function capitalized(text: string): string {
+    return text.charAt(0).toUpperCase() + text.slice(1);
+  }
+  function openAccountPage(panel: Item, refresh = true): void {
+    const pageToken = menuToken;
+    const here = (): boolean => open?.panel === panel && menuToken === pageToken;
     const locked = !agent || agent.busy;
-    const api = (agent?.backend ?? "subscription") === "api";
-    const available =
+    const backend = agent?.backend ?? "subscription";
+    const claudeAvailable =
       agentConfig !== null && runner !== null && runner.hasSubscriptionBackend(agentConfig);
+    const codexInstalled = codexModeOf() !== null;
+    const signedIn = codexSignedIn();
+    const about = codexAbout();
     panel.appendChild(backRow("Account", () => openSubmenu(panel, openMoreMenu)));
-    const row = (label: string, about: string, on: boolean, disabled: boolean): Item => {
+    // One row per account: the chosen one carries the tick, a row that opens
+    // a page the caret of a drill row, a row that switches directly no icon.
+    const row = (
+      label: string,
+      aboutText: string,
+      on: boolean,
+      options: { warn?: boolean; page?: boolean; disabled?: boolean } = {}
+    ): HTMLButtonElement => {
       const node = make("button", "item") as HTMLButtonElement;
       node.type = "button";
-      node.appendChild(words(label, about));
-      panel.appendChild(radio(node, on, disabled));
+      node.appendChild(words(label, aboutText, options.warn ?? false));
+      if (on) {
+        node.setAttribute("role", "menuitemradio");
+        node.setAttribute("aria-checked", "true");
+        node.classList.add("on");
+        node.insertAdjacentHTML("beforeend", icon("check"));
+      } else if (options.page) {
+        node.setAttribute("role", "menuitem");
+        node.classList.add("drill");
+        node.insertAdjacentHTML("beforeend", icon("caret"));
+      } else {
+        node.setAttribute("role", "menuitemradio");
+        node.setAttribute("aria-checked", "false");
+      }
+      node.disabled = options.disabled ?? false;
+      panel.appendChild(node);
       return node;
     };
-    const claude = agentConfig?.nativeClaude ? "on this computer" : "in WSL";
-    row(
+    const claude = row(
       "Claude plan",
-      available ? "Through Claude Code " + claude : "Claude Code was not found",
-      !api,
-      locked || !available
-    ).addEventListener("click", (event) => {
+      claudeAvailable ? "Through Claude Code" : "Not installed",
+      backend === "subscription",
+      { page: !claudeAvailable, disabled: claudeAvailable && locked }
+    );
+    claude.addEventListener("click", (event) => {
       event.stopPropagation();
-      if (locked || !available) return;
+      // Pages stay reachable while a reply runs; switching does not.
+      if (!claudeAvailable) {
+        openSubmenu(panel, openClaudeInstallPage);
+        return;
+      }
+      if (locked) return;
       setBackend("subscription");
-      refill(panel, openAccountPage);
+      refill(panel, (page) => openAccountPage(page, false));
+    });
+    const chatgpt = row("ChatGPT plan", about.text, backend === "chatgpt", {
+      warn: about.warn,
+      page: !codexInstalled || !signedIn,
+      disabled: codexInstalled && signedIn && locked
+    });
+    chatgpt.addEventListener("click", (event) => {
+      event.stopPropagation();
+      if (!codexInstalled) {
+        openSubmenu(panel, openCodexInstallPage);
+        return;
+      }
+      if (!signedIn) {
+        openSubmenu(panel, openSignInPage);
+        return;
+      }
+      if (locked) return;
+      setBackend("chatgpt");
+      refill(panel, (page) => openAccountPage(page, false));
     });
     const status = readKeyStatusSafe();
+    const api = backend === "api";
     // The key page stays reachable while a reply runs; its controls are locked.
-    row(
+    const key = row(
       "API key",
       (status.hasKey && status.label) || "Any provider, paid per use",
       api,
-      locked && !api
-    ).addEventListener("click", (event) => {
+      { page: !api, disabled: locked && !api }
+    );
+    key.addEventListener("click", (event) => {
       event.stopPropagation();
       if (locked && !api) return;
       setBackend("api");
@@ -1180,6 +1358,216 @@ export function startChat(
       else openSubmenu(panel, openKeyPage);
     });
     panel.appendChild(make("p", "menu-note", "Switching starts a new chat."));
+    if (signedIn) {
+      const actions = make("div", "menu-row actions page-actions");
+      const signOut = make("button", "pill", "Sign out of ChatGPT") as HTMLButtonElement;
+      signOut.type = "button";
+      // Signing out of the running ChatGPT chat would switch the backend,
+      // which stays locked while a reply runs.
+      signOut.disabled = locked && backend === "chatgpt";
+      signOut.addEventListener("click", (event) => {
+        event.stopPropagation();
+        const logout = runner?.codexLogout;
+        if (signOut.disabled || !logout || agentConfig === null) return;
+        signOut.disabled = true;
+        void logout(agentConfig).then((result) => {
+          if (!result.ok) {
+            signOut.disabled = false;
+            flash(result.error ?? "Could not sign out of ChatGPT.");
+            return;
+          }
+          invalidateCodexAccount();
+          codexAccountCache = { signedIn: false, plan: null };
+          // The model list is loaded once per sign-in.
+          codexModelList = null;
+          if ((agent?.backend ?? "subscription") === "chatgpt")
+            setBackend(claudeAvailable ? "subscription" : "api");
+          if (here()) refill(panel, (page) => openAccountPage(page, false));
+        });
+      });
+      actions.appendChild(signOut);
+      panel.appendChild(actions);
+    }
+    // The account is read when the page opens; the last answer stays meanwhile.
+    if (refresh && codexInstalled) {
+      void refreshCodexAccount().then(() => {
+        if (here()) refill(panel, (page) => openAccountPage(page, false));
+      });
+    }
+  }
+  // ---- Install pages (Stage 2): the command to paste, Copy and Check again.
+  // The shell the panel's own OS uses; CEP Node reports the platform.
+  function shellName(): string {
+    try {
+      const proc = requireNode("process") as { platform?: string } | undefined;
+      return proc?.platform === "darwin" ? "Terminal" : "PowerShell";
+    } catch {
+      return "PowerShell";
+    }
+  }
+  function openClaudeInstallPage(panel: Item): void {
+    openInstallPage(panel, "claude");
+  }
+  function openCodexInstallPage(panel: Item): void {
+    openInstallPage(panel, "codex");
+  }
+  function openInstallPage(panel: Item, kind: "claude" | "codex"): void {
+    const pageToken = menuToken;
+    const here = (): boolean => open?.panel === panel && menuToken === pageToken;
+    const claude = kind === "claude";
+    const terminal = shellName() === "Terminal";
+    const shell = terminal ? "Terminal" : "PowerShell";
+    const command = claude
+      ? terminal
+        ? "curl -fsSL https://claude.ai/install.sh | bash"
+        : "irm https://claude.ai/install.ps1 | iex"
+      : terminal
+        ? "curl -fsSL https://chatgpt.com/codex/install.sh | sh"
+        : 'powershell -ExecutionPolicy ByPass -c "irm https://chatgpt.com/codex/install.ps1 | iex"';
+    panel.appendChild(
+      backRow(claude ? "Claude plan" : "ChatGPT plan", () => openSubmenu(panel, openAccountPage))
+    );
+    // Both instructions are rendered; a narrow panel shows the short one.
+    panel.appendChild(installText(claude, shell, false));
+    panel.appendChild(installText(claude, shell, true));
+    panel.appendChild(make("div", "command wide-only", command));
+    const actions = make("div", "menu-row actions page-actions");
+    const copyBtn = make("button", "pill white", "Copy") as HTMLButtonElement;
+    copyBtn.type = "button";
+    copyBtn.addEventListener("click", (event) => {
+      event.stopPropagation();
+      // A hidden textarea and execCommand: CEP's Chromium has no async clipboard.
+      const area = make("textarea") as HTMLTextAreaElement;
+      area.value = command;
+      area.style.position = "fixed";
+      area.style.opacity = "0";
+      panel.appendChild(area);
+      area.select?.();
+      document.execCommand?.("copy");
+      area.remove();
+      copyBtn.textContent = "Copied";
+      const timer = setTimeout(() => {
+        copyBtn.textContent = "Copy";
+      }, 2000);
+      (timer as unknown as { unref?: () => void }).unref?.();
+    });
+    const notFound = make("p", "menu-note", "Not found yet.");
+    notFound.hidden = true;
+    const checkBtn = make("button", "pill", "Check again") as HTMLButtonElement;
+    checkBtn.type = "button";
+    checkBtn.addEventListener("click", (event) => {
+      event.stopPropagation();
+      const found = claude
+        ? (runner?.detectNativeClaude?.() ?? null)
+        : (runner?.detectNativeCodex?.() ?? null);
+      if (found === null) {
+        notFound.hidden = false;
+        return;
+      }
+      if (agentConfig !== null)
+        agentConfig = claude
+          ? { ...agentConfig, nativeClaude: found }
+          : { ...agentConfig, nativeCodex: found };
+      agent?.addDetected?.(claude ? { nativeClaude: found } : { nativeCodex: found });
+      if (claude) {
+        openSubmenu(panel, openAccountPage);
+        return;
+      }
+      // Codex: the sign-in page, or the Account page when already signed in.
+      void refreshCodexAccount().then(() => {
+        if (!here()) return;
+        if (codexSignedIn()) openSubmenu(panel, openAccountPage);
+        else openSubmenu(panel, openSignInPage);
+      });
+    });
+    actions.appendChild(copyBtn);
+    actions.appendChild(checkBtn);
+    panel.appendChild(actions);
+    panel.appendChild(notFound);
+  }
+  // The install page's instruction; "claude" stays bold as in the mock-up.
+  function installText(claude: boolean, shell: string, narrow: boolean): Item {
+    const node = make("p", narrow ? "page-text narrow-only" : "page-text wide-only");
+    const add = (text: string): void => {
+      node.appendChild(make("span", "", text));
+    };
+    if (claude) {
+      add("Needs Claude Code. ");
+      add((narrow ? "Copy the command into " : "Paste this in ") + shell + ", then run ");
+      node.appendChild(make("b", "", "claude"));
+      add(narrow ? " once to sign in." : " once to sign in:");
+    } else {
+      add("Needs Codex, OpenAI's free app. ");
+      add(narrow ? "Copy the command into " + shell + "." : "Paste this in " + shell + ":");
+    }
+    return node;
+  }
+  // ---- The ChatGPT sign-in page (Stage 2): Codex owns the browser login. A
+  // login still waiting keeps running when its page is left or the menu closes;
+  // opening the page again shows the waiting state.
+  let pendingLogin: RunnerModule.CodexLogin | null = null;
+  let loginError: string | null = null;
+  function openSignInPage(panel: Item): void {
+    openPage = "signin";
+    // A live check, not the token of the render that started the login:
+    // clicking Sign in re-renders this page into its waiting state.
+    const onPage = (): boolean => open?.panel === panel && openPage === "signin";
+    panel.appendChild(backRow("ChatGPT plan", () => openSubmenu(panel, openAccountPage)));
+    if (pendingLogin !== null) {
+      panel.appendChild(make("p", "page-text", "Continue in your browser."));
+      const actions = make("div", "menu-row actions page-actions");
+      const cancelBtn = make("button", "pill", "Cancel") as HTMLButtonElement;
+      cancelBtn.type = "button";
+      cancelBtn.addEventListener("click", (event) => {
+        event.stopPropagation();
+        pendingLogin?.cancel();
+        pendingLogin = null;
+        if (onPage()) openSubmenu(panel, openSignInPage);
+      });
+      actions.appendChild(cancelBtn);
+      panel.appendChild(actions);
+      return;
+    }
+    panel.appendChild(make("p", "page-text", "Uses your own ChatGPT account through Codex."));
+    if (loginError !== null) panel.appendChild(make("p", "menu-note warn", loginError));
+    const actions = make("div", "menu-row actions page-actions");
+    const signInBtn = make("button", "pill white", "Sign in") as HTMLButtonElement;
+    signInBtn.type = "button";
+    signInBtn.disabled = !runner?.codexLogin || agentConfig === null;
+    signInBtn.addEventListener("click", (event) => {
+      event.stopPropagation();
+      const start = runner?.codexLogin;
+      if (!start || agentConfig === null || pendingLogin !== null) return;
+      loginError = null;
+      const login = start(agentConfig, options.openUrl ?? (() => undefined));
+      pendingLogin = login;
+      if (onPage()) openSubmenu(panel, openSignInPage);
+      void login.done.then(
+        (result) => {
+          if (pendingLogin === login) pendingLogin = null;
+          if (result.ok) {
+            // Remember the sign-in; the next account read names the plan.
+            invalidateCodexAccount();
+            codexAccountCache = { signedIn: true, plan: null };
+            codexModelList = null;
+            loginError = null;
+            if (!(agent?.busy ?? false)) setBackend("chatgpt");
+            if (onPage()) openSubmenu(panel, openAccountPage);
+          } else {
+            // No reason: the user cancelled, which is not a failure.
+            loginError = result.error ?? null;
+            if (onPage()) openSubmenu(panel, openSignInPage);
+          }
+        },
+        () => {
+          if (pendingLogin === login) pendingLogin = null;
+          loginError = "Could not sign in.";
+          if (onPage()) openSubmenu(panel, openSignInPage);
+        }
+      );
+    });
+    actions.appendChild(signInBtn);
+    panel.appendChild(actions);
   }
   function openKeyPage(panel: Item): void {
     const pageToken = menuToken;
@@ -2149,11 +2537,16 @@ export function startChat(
   // per session and again after a switch to the API key backend.
   let modelList: RunnerModule.ModelList | null = null;
   let modelsLoading = false;
+  // The ChatGPT model list (Stage 2): loaded once per sign-in, never for
+  // another backend.
+  let codexModelList: RunnerModule.CodexModelList | null = null;
+  let codexModelsLoading = false;
   function refreshOpenModelMenu(): void {
+    const backend = agent?.backend ?? "subscription";
     if (
       open?.panel === el.popup &&
       openPage === "model" &&
-      (agent?.backend ?? "subscription") === "api"
+      (backend === "api" || backend === "chatgpt")
     ) {
       refill(el.popup, openModelMenu);
     }
@@ -2190,6 +2583,32 @@ export function startChat(
   function apiProvider(): string | null {
     return modelList?.provider ?? readKeyStatusSafe().provider;
   }
+  // The remembered ChatGPT model, while it still looks like a model id.
+  function storedCodexModel(): string | null {
+    const saved = storedAny(CODEX_MODEL_KEY);
+    return saved !== null && validModelId(saved) ? saved : null;
+  }
+  function ensureCodexModels(): void {
+    if (codexModelList !== null || codexModelsLoading) return;
+    const list = runner?.codexModels;
+    if (!list || agentConfig === null) return;
+    if ((agent?.backend ?? "subscription") !== "chatgpt") return;
+    codexModelsLoading = true;
+    list(agentConfig)
+      .then((result) => {
+        codexModelsLoading = false;
+        codexModelList = result;
+        applyStoredCodexModel();
+        showModel();
+        refreshOpenModelMenu();
+      })
+      .catch(() => {
+        codexModelsLoading = false;
+        codexModelList = { models: [], error: "Could not list the models." };
+        showModel();
+        refreshOpenModelMenu();
+      });
+  }
   // The remembered API model for a provider. Only a list that loaded can say the
   // provider no longer has it (Anthropic: whether it still accepts it).
   function storedApiModel(provider: string): string | null {
@@ -2214,6 +2633,28 @@ export function startChat(
       applyModelAfterTurn = true;
     }
     if (modelList !== null) reconcileEffort();
+  }
+  // The remembered ChatGPT model applies before the list arrives; once the
+  // list has loaded, an unknown one is dropped for the default model.
+  function applyStoredCodexModel(): void {
+    if ((agent?.backend ?? "subscription") !== "chatgpt") return;
+    const saved = storedCodexModel();
+    const list = codexModelList;
+    let next = saved;
+    if (list !== null && !list.error) {
+      const known = saved !== null && list.models.some((model) => model.id === saved);
+      if (!known) next = list.models.find((model) => model.isDefault)?.id ?? null;
+    }
+    if (next !== (agent?.model ?? null)) {
+      try {
+        agent?.setModel(next);
+      } catch {
+        // Busy: the choice stays remembered and applies next time.
+      }
+    }
+    // Only a dropped choice is forgotten; the default is not remembered.
+    if (next !== saved && saved !== null) remember(CODEX_MODEL_KEY, next);
+    reconcileEffort();
   }
   // Other providers' ids on the pill: the part after the last "/", cut short.
   function shortModelId(id: string): string {
@@ -2304,16 +2745,30 @@ export function startChat(
       config = { schemaVersion: 1, model: null };
     }
     const nativeClaude = runner!.detectNativeClaude?.() ?? null;
+    const nativeCodex = runner!.detectNativeCodex?.() ?? null;
     agentConfig = {
       ...config,
       extensionPath,
-      ...(nativeClaude ? { nativeClaude } : {})
+      ...(nativeClaude ? { nativeClaude } : {}),
+      ...(nativeCodex ? { nativeCodex } : {})
     };
     const subscriptionAvailable = runner!.hasSubscriptionBackend(agentConfig);
     const model = stored(MODEL_KEY, MODELS),
       effort = stored(EFFORT_KEY, EFFORTS),
-      backend = stored(BACKEND_KEY, BACKENDS);
-    const api = !subscriptionAvailable || backend === "api";
+      // stored() only answers with an id of BACKENDS.
+      remembered = stored(BACKEND_KEY, BACKENDS) as RunnerModule.Backend | null;
+    // A remembered plan whose client is missing falls back like today; the
+    // ChatGPT plan needs Codex.
+    const backend: RunnerModule.Backend | null =
+      remembered === "chatgpt" && codexModeOf() === null
+        ? null
+        : remembered === "subscription" && !subscriptionAvailable
+          ? null
+          : remembered;
+    const active: RunnerModule.Backend =
+      backend ?? (subscriptionAvailable ? "subscription" : "api");
+    const api = active === "api";
+    const chatgpt = active === "chatgpt";
     // The API backend starts on the remembered (or default) model of the
     // current provider, also before its list has arrived.
     const provider = api ? apiProvider() : null;
@@ -2321,13 +2776,15 @@ export function startChat(
       provider !== null
         ? (storedApiModel(provider) ?? modelList?.defaultModel ?? undefined)
         : undefined;
+    const codexModel = chatgpt ? storedCodexModel() : null;
     agent = runner!.createAgent(
       {
         ...agentConfig,
         ...(model === null ? {} : { model }),
         ...(effort === null ? {} : { effort }),
-        ...(api ? { backend: "api" as const } : {}),
-        ...(apiModel == null ? {} : { apiModel })
+        ...(active === "subscription" ? {} : { backend: active }),
+        ...(apiModel == null ? {} : { apiModel }),
+        ...(codexModel === null ? {} : { codexModel })
       },
       (event) => {
         if (mine !== generation) return;
@@ -2347,9 +2804,17 @@ export function startChat(
     if (!api || modelList !== null) reconcileEffort();
     showModel();
     syncStartScreen();
-    ensureModels();
+    if (api) ensureModels();
+    else if (chatgpt) ensureCodexModels();
   }
   function reconcileEffort(): void {
+    // The ChatGPT levels come from the model list: there is nothing to
+    // reconcile against until it has loaded without an error.
+    if (
+      (agent?.backend ?? "subscription") === "chatgpt" &&
+      (codexModelList === null || codexModelList.error)
+    )
+      return;
     const levels = currentThinkingLevels();
     const current = agent?.effort ?? null;
     if (current !== null && !levels.includes(current as ThinkingLevel)) {
@@ -2364,10 +2829,12 @@ export function startChat(
   function setModel(model: string): void {
     try {
       agent?.setModel(model);
-      if ((agent?.backend ?? "subscription") === "api") {
+      const backend = agent?.backend ?? "subscription";
+      if (backend === "api") {
         const provider = apiProvider();
         if (provider !== null) remember(API_MODEL_KEY + provider, model);
-      } else remember(MODEL_KEY, model);
+      } else if (backend === "chatgpt") remember(CODEX_MODEL_KEY, model);
+      else remember(MODEL_KEY, model);
       reconcileEffort();
     } catch (error) {
       flash(error instanceof Error ? error.message : "Could not change the model.");
@@ -2388,7 +2855,7 @@ export function startChat(
   function setBackend(backend: string, freshList = false): void {
     if (backend === (agent?.backend ?? "subscription")) return;
     try {
-      agent?.setBackend(backend as "subscription" | "api");
+      agent?.setBackend(backend as RunnerModule.Backend);
       remember(BACKEND_KEY, backend);
     } catch (error) {
       flash(error instanceof Error ? error.message : "Could not switch the account.");
@@ -2400,7 +2867,12 @@ export function startChat(
     // (npm run panel:api-key) or the last attempt failed.
     if (backend === "api" && !modelsLoading && !freshList) modelList = null;
     if (backend === "api") applyStoredApiModel();
-    else reconcileEffort();
+    else if (backend === "chatgpt") {
+      // A list that failed is asked for again on the next switch.
+      if (codexModelList?.error) codexModelList = null;
+      applyStoredCodexModel();
+      ensureCodexModels();
+    } else reconcileEffort();
     showModel();
     syncStartScreen();
     if (backend === "api") ensureModels();
@@ -2507,8 +2979,7 @@ export function startChat(
     },
     {
       cmd: "/ask",
-      hint: () =>
-        wslSubscription() ? "Needs Claude Code on Windows" : readAskSafe() ? "On" : "Off",
+      hint: () => wslNote() || (readAskSafe() ? "On" : "Off"),
       run: () => {
         if (wslSubscription()) return;
         try {

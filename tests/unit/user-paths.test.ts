@@ -38,6 +38,8 @@ test("userPaths uses the folder's own separator and includes settingsFile and in
     modelCapsFile: "C:\\d\\ae-motion-agent\\model-caps.json",
     skillsDir: "C:\\d\\ae-motion-agent\\skills",
     claudeWorkdir: "C:\\d\\ae-motion-agent\\claude-workdir",
+    codexHome: "C:\\d\\ae-motion-agent\\codex",
+    codexWorkdir: "C:\\d\\ae-motion-agent\\codex-workdir",
     sessionsDir: "C:\\d\\ae-motion-agent\\api-sessions",
     auditDir: "C:\\d\\ae-motion-agent\\logs\\audit"
   });
@@ -48,6 +50,8 @@ test("userPaths uses the folder's own separator and includes settingsFile and in
   );
   assert.equal(userPaths("/u/ae-motion-agent").modelCapsFile, "/u/ae-motion-agent/model-caps.json");
   assert.equal(userPaths("/u/ae-motion-agent").claudeWorkdir, "/u/ae-motion-agent/claude-workdir");
+  assert.equal(userPaths("/u/ae-motion-agent").codexHome, "/u/ae-motion-agent/codex");
+  assert.equal(userPaths("/u/ae-motion-agent").codexWorkdir, "/u/ae-motion-agent/codex-workdir");
   assert.equal(userPaths("/u/ae-motion-agent").auditDir, "/u/ae-motion-agent/logs/audit");
   assert.equal(settingsFile(), userPaths().settingsFile);
   assert.equal(settingsFile("C:\\d\\ae-motion-agent"), "C:\\d\\ae-motion-agent\\settings.json");

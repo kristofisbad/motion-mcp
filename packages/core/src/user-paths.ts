@@ -1,8 +1,9 @@
 // Per-user data folder for the standalone panel (Stage 19, D38): the API key
 // file, chat sessions and the audit log of in-panel agents and the loopback
-// MCP endpoint. Never inside the repository or the extension folder, so a
-// panel update or uninstall keeps them. The folder name is the stored
-// identifier kept by the rename (D36).
+// MCP endpoint. Stage 2 adds the panel's private Codex home and workdir, so
+// the user's own ~/.codex stays untouched. Never inside the repository or the
+// extension folder, so a panel update or uninstall keeps them. The folder name
+// is the stored identifier kept by the rename (D36).
 import { homedir } from "node:os";
 import { posix, win32 } from "node:path";
 
@@ -17,6 +18,8 @@ export interface UserPaths {
   modelCapsFile: string;
   skillsDir: string;
   claudeWorkdir: string;
+  codexHome: string;
+  codexWorkdir: string;
   sessionsDir: string;
   auditDir: string;
 }
@@ -44,6 +47,8 @@ export function userPaths(dir: string = userDataDir()): UserPaths {
     modelCapsFile: path.join(dir, "model-caps.json"),
     skillsDir: path.join(dir, "skills"),
     claudeWorkdir: path.join(dir, "claude-workdir"),
+    codexHome: path.join(dir, "codex"),
+    codexWorkdir: path.join(dir, "codex-workdir"),
     sessionsDir: path.join(dir, "api-sessions"),
     auditDir: path.join(dir, "logs", "audit")
   };

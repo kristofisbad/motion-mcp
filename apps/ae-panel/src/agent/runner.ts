@@ -56,6 +56,20 @@ import {
   readUserInstructions,
   writeUserInstructions
 } from "./instructions";
+import {
+  codexAccount as codexAccountOf,
+  codexLogin as codexLoginOf,
+  codexLogout as codexLogoutOf,
+  codexMode,
+  codexModels as codexModelsOf,
+  codexServer,
+  CODEX_CLIENT_VERSION,
+  type CodexAccount,
+  type CodexLogin,
+  type CodexModelList
+} from "./codex-backend";
+import { codexChild } from "./codex-child";
+import { detectNativeCodex } from "./codex-detect";
 import { readModelCaps } from "./model-caps";
 import {
   ALL_THINKING_LEVELS,
@@ -67,11 +81,16 @@ import {
 export {
   PROVIDERS,
   buildNativeMcpConfig,
+  codexMode,
   detectNativeClaude,
+  detectNativeCodex,
   isValidNativeClaudePath,
   normalizeBaseUrl,
   prepareNativeClaudeFiles,
   validKey,
+  type CodexAccount,
+  type CodexLogin,
+  type CodexModelList,
   type CompChoiceMatch,
   type DetectOptions,
   type NativePrepFs,
@@ -102,6 +121,13 @@ export interface AgentConfig {
   claude?: string;
   mcpConfig?: string;
   workdir?: string;
+  // Codex for the ChatGPT backend (Stage 2): the detected native binary
+  // (never stored in agent.json), or the WSL paths written by the installer.
+  nativeCodex?: string;
+  codex?: string;
+  codexHome?: string;
+  // The ChatGPT backend's chosen model, chosen in the panel like apiModel.
+  codexModel?: string | null;
   model: string | null;
   // API-key backend's chosen model (Stage 18): any valid model id, kept apart
   // from the subscription model so switching backends keeps each choice.
@@ -115,7 +141,8 @@ export interface AgentConfig {
   // Chosen in the panel, never stored in agent.json.
   backend?: Backend;
 }
-export type Backend = "subscription" | "api";
+// subscription: Claude Code; chatgpt: Codex; api: the in-panel API-key agent.
+export type Backend = "subscription" | "chatgpt" | "api";
 export type AgentEvent =
   // model: the model Claude Code reports for the session, when it does;
   // provider: the key file's provider id (system/init), when it sends one.
@@ -231,9 +258,11 @@ export function readAgentConfig(extensionPath: string): AgentConfig {
   const path = (value: unknown) => typeof value === "string" && /^\/[^\0\r\n]*$/.test(value);
   if (
     raw.schemaVersion !== 1 ||
-    !path(raw.claude) ||
-    !path(raw.mcpConfig) ||
     !path(raw.workdir) ||
+    // Claude Code, Codex or both.
+    (raw.claude === undefined && raw.codex === undefined) ||
+    (raw.claude !== undefined && !(path(raw.claude) && path(raw.mcpConfig))) ||
+    (raw.codex !== undefined && !(path(raw.codex) && path(raw.codexHome))) ||
     !(
       raw.model === null ||
       (typeof raw.model === "string" && /^[a-z0-9.-]{1,64}$/.test(raw.model))
@@ -248,7 +277,9 @@ export function readAgentConfig(extensionPath: string): AgentConfig {
     raw.backend !== undefined ||
     // Like backend: chosen in the panel, never read from agent.json.
     raw.apiModel !== undefined ||
-    raw.nativeClaude !== undefined
+    raw.codexModel !== undefined ||
+    raw.nativeClaude !== undefined ||
+    raw.nativeCodex !== undefined
   )
     throw new Error(
       "The panel agent is not configured (agent.json is invalid). Reinstall the panel."
@@ -267,6 +298,37 @@ export function subscriptionMode(config: AgentConfig): SubscriptionMode {
 }
 export function hasSubscriptionBackend(config: AgentConfig): boolean {
   return subscriptionMode(config) !== null;
+}
+// The Account page's ChatGPT rows (Stage 2). Each call runs a short-lived
+// Codex of its own; signing in or out restarts a running ChatGPT chat.
+const spawnNode = nodeSpawn as unknown as Spawn;
+export function codexAccount(config: AgentConfig, spawn: Spawn = spawnNode): Promise<CodexAccount> {
+  return codexAccountOf(config, spawn);
+}
+export function codexModels(
+  config: AgentConfig,
+  spawn: Spawn = spawnNode
+): Promise<CodexModelList> {
+  return codexModelsOf(config, spawn);
+}
+export function codexLogin(
+  config: AgentConfig,
+  openUrl: (url: string) => void,
+  spawn: Spawn = spawnNode
+): CodexLogin {
+  const login = codexLoginOf(config, openUrl, spawn);
+  void login.done.then((result) => {
+    if (result.ok) notifyConfigChange("chatgpt");
+  });
+  return login;
+}
+export async function codexLogout(
+  config: AgentConfig,
+  spawn: Spawn = spawnNode
+): Promise<{ ok: boolean; error?: string }> {
+  const result = await codexLogoutOf(config, spawn);
+  if (result.ok) notifyConfigChange("chatgpt");
+  return result;
 }
 function claudeCommonArgs(
   config: AgentConfig,
@@ -370,7 +432,7 @@ export function readKeyStatus(keyFile: string = userPaths().keyFile): KeyStatus 
     return { hasKey: false, provider: null, label: null, baseUrl: null, model: null };
   }
 }
-type ConfigChangeKind = "key" | "instructions" | "expressions";
+type ConfigChangeKind = "key" | "chatgpt" | "instructions" | "expressions";
 const configChangeListeners = new Set<(kind: ConfigChangeKind) => void>();
 function notifyConfigChange(kind: ConfigChangeKind): void {
   for (const listener of configChangeListeners) listener(kind);
@@ -671,6 +733,9 @@ export interface Agent {
   setEffort(effort: string | null): void;
   // A new backend cannot read the other's conversation: it starts a new one.
   setBackend(backend: Backend): void;
+  // A client installed while the panel is open (Check again): it becomes
+  // available without touching the running conversation.
+  addDetected(found: { nativeClaude?: string; nativeCodex?: string }): void;
   cancel(): void;
   dispose(): void;
 }
@@ -880,6 +945,7 @@ export function createAgent(
   }
   const onConfigChange = (kind: ConfigChangeKind): void => {
     if (kind === "key" && activeBackend() !== "api") return;
+    if (kind === "chatgpt" && activeBackend() !== "chatgpt") return;
     if (busy) {
       pendingRestart = true;
       return;
@@ -887,6 +953,15 @@ export function createAgent(
     if (child !== null) restartWith(config);
   };
   configChangeListeners.add(onConfigChange);
+  // Native clients reach After Effects through the panel's own MCP endpoint.
+  function endpointToken(): string {
+    if (!nativeOptions?.isMcpHttpReady?.())
+      throw new Error(
+        "The panel's local MCP endpoint is not running (port 38423 may be in use). Switch to the API key backend or close the other app."
+      );
+    const readToken = nativeOptions.readToken ?? ((ext: string) => readPairing(ext).token);
+    return readToken(config.extensionPath ?? "");
+  }
   function start(): ChildProcessWithoutNullStreams {
     const userInstructions = readUserInstructions();
     startedSkills = skillSet();
@@ -901,18 +976,28 @@ export function createAgent(
         ...(userInstructions ? { userInstructions } : {}),
         ...(nativeOptions?.resolveComp ? { resolveComp: nativeOptions.resolveComp } : {})
       });
+    } else if (activeBackend() === "chatgpt") {
+      const server = codexServer(config, spawn, {
+        ...(codexMode(config) === "native" ? { token: endpointToken() } : {}),
+        ...(nativeOptions?.userDataDir ? { userDataDir: nativeOptions.userDataDir } : {}),
+        ...(nativeOptions?.fs ? { fs: nativeOptions.fs } : {})
+      });
+      const appended = formatUserInstructions(userInstructions);
+      process = codexChild({
+        spawnServer: server.spawnServer,
+        version: CODEX_CLIENT_VERSION,
+        model: config.codexModel ?? null,
+        effort: config.effort ?? null,
+        resume: sessionId,
+        instructions: PANEL_PROMPT + (appended ? "\n\n" + appended : ""),
+        workdir: server.workdir
+      });
     } else if (subscriptionMode(config) === "native") {
-      if (!nativeOptions?.isMcpHttpReady?.()) {
-        throw new Error(
-          "The panel's local MCP endpoint is not running (port 38423 may be in use). Switch to the API key backend or close the other app."
-        );
-      }
-      const readToken = nativeOptions.readToken ?? ((ext: string) => readPairing(ext).token);
-      const token = readToken(config.extensionPath ?? "");
+      const token = endpointToken();
       const { workdir, mcpConfig } = prepareNativeClaudeFiles({
-        ...(nativeOptions.userDataDir ? { userDataDir: nativeOptions.userDataDir } : {}),
+        ...(nativeOptions?.userDataDir ? { userDataDir: nativeOptions.userDataDir } : {}),
         token,
-        ...(nativeOptions.fs ? { fs: nativeOptions.fs } : {})
+        ...(nativeOptions?.fs ? { fs: nativeOptions.fs } : {})
       });
       process = spawn(
         config.nativeClaude!,
@@ -978,6 +1063,11 @@ export function createAgent(
     });
     return process;
   }
+  const currentModel = (): string | null => {
+    const backend = activeBackend();
+    if (backend === "api") return config.apiModel ?? null;
+    return backend === "chatgpt" ? (config.codexModel ?? null) : config.model;
+  };
   return {
     get busy() {
       return busy;
@@ -986,7 +1076,7 @@ export function createAgent(
       return sessionId;
     },
     get model() {
-      return activeBackend() === "api" ? (config.apiModel ?? null) : config.model;
+      return currentModel();
     },
     get effort() {
       return config.effort ?? null;
@@ -1014,13 +1104,12 @@ export function createAgent(
     },
     setModel(model: string | null) {
       const backend = activeBackend();
-      const current = backend === "api" ? (config.apiModel ?? null) : config.model;
-      if (model === current) return;
-      if (backend === "api") {
+      if (model === currentModel()) return;
+      if (backend !== "subscription") {
         // Any model id the provider accepts (the model-id rule of
         // scripts/api-providers.mjs), not only the four Claude models.
         if (model !== null && !validModelId(model)) throw new Error("Unknown model.");
-        restartWith({ ...config, apiModel: model });
+        restartWith({ ...config, [backend === "api" ? "apiModel" : "codexModel"]: model });
       } else {
         if (model !== null && !knownClaudeModel(model)) throw new Error("Unknown model.");
         restartWith({ ...config, model });
@@ -1036,9 +1125,19 @@ export function createAgent(
       if (backend === activeBackend()) return;
       if (backend === "subscription" && !hasSubscriptionBackend(config))
         throw new Error("Claude Code subscription is not configured.");
+      if (backend === "chatgpt" && codexMode(config) === null)
+        throw new Error("Codex was not found.");
       restartWith({ ...config, backend });
       sessionId = null;
       usageContext = 0;
+    },
+    addDetected(found) {
+      const backend = activeBackend();
+      const next = { ...config, backend };
+      if (found.nativeClaude && !hasSubscriptionBackend(config))
+        next.nativeClaude = found.nativeClaude;
+      if (found.nativeCodex && codexMode(config) === null) next.nativeCodex = found.nativeCodex;
+      config = next;
     },
     // Stops the current turn; a plan already sent to AE still completes there.
     cancel() {

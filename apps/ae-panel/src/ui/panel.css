@@ -524,6 +524,35 @@ textarea:disabled {
 .menu-note.warn {
   color: var(--warn);
 }
+/* Install and sign-in pages: the explanation and the command box. */
+.page-text {
+  margin: 0;
+  padding: 2px 8px 8px;
+  color: #d6d9e0;
+}
+/* Their buttons line up with the text above. */
+.page-actions {
+  padding-left: 8px;
+}
+/* A title that needs two lines wraps beside the back button, not under it. */
+.back + .menu-title:last-child {
+  flex: 1;
+  min-width: 0;
+}
+.command {
+  margin: 0 8px 8px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--field);
+  color: #d6d9e0;
+  font-family: Consolas, monospace;
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+/* Below 170 px the command box gives way to the short instruction. */
+.narrow-only {
+  display: none;
+}
 .confirm-text {
   color: var(--dim);
   font-size: 12px;
@@ -934,6 +963,13 @@ main {
   background: #fff;
   color: #111;
 }
+/* The white pill of the install and sign-in pages. */
+.pill.white,
+.pill.white:hover:not(:disabled) {
+  background: #fff;
+  color: #111;
+  font-weight: 600;
+}
 /* A declined plan is not an error: dim, like a finished step. */
 .step.declined .s,
 .step.declined .s .icon {
@@ -1047,6 +1083,13 @@ main {
   }
   #comp-button > svg:first-child,
   #settings-button > svg:first-child {
+    display: block;
+  }
+  /* The install pages drop the command box for the short instruction. */
+  .wide-only {
+    display: none;
+  }
+  .narrow-only {
     display: block;
   }
 }

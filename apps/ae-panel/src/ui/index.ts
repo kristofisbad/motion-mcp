@@ -31,6 +31,9 @@ declare global {
           types: string[]
         ): { err: number; data: string[] };
       };
+      util?: {
+        openURLInDefaultBrowser(url: string): void;
+      };
     };
   }
 }
@@ -318,6 +321,8 @@ try {
     storage,
     isMcpHttpReady: () => mcpHttpReady,
     isBridgeReady: () => bridge?.ownsBridge() === true,
+    // Codex's sign-in page opens in the user's own browser.
+    openUrl: (url) => window.cep?.util?.openURLInDefaultBrowser(url),
     host: {
       async listComps() {
         const data = (await readHost("listComps", { limit: LIMITS.compPage })) as {

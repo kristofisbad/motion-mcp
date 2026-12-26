@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { test } from "node:test";
+import { mock, test } from "node:test";
 import type { AgentEvent, ModelList } from "../../apps/ae-panel/src/agent/runner";
 import type { ChatHost, CompEntry, PanelContext } from "../../apps/ae-panel/src/ui/chat";
 
@@ -162,7 +162,31 @@ const DEFAULT_LIST: ModelList = {
   defaultModel: "mistral-large-latest",
   images: true
 };
-function fakeRunner(subscription = true, models?: ModelList | (() => Promise<ModelList>)) {
+interface CodexFakeModel {
+  id: string;
+  name: string;
+  efforts: string[];
+  defaultEffort: string | null;
+  isDefault: boolean;
+}
+interface CodexFake {
+  // "native" detects a binary at startup; "wsl" reads the WSL fields of agent.json.
+  mode?: "native" | "wsl";
+  account?: () => Promise<{ signedIn: boolean; plan: string | null; error?: string }>;
+  models?: () => Promise<{ models: CodexFakeModel[]; error?: string }>;
+  login?: (openUrl: (url: string) => void) => {
+    done: Promise<{ ok: boolean; error?: string }>;
+    cancel: () => void;
+  };
+  logout?: () => Promise<{ ok: boolean; error?: string }>;
+  // What Check again finds; defaults to the startup detection answer.
+  detect?: () => string | null;
+}
+function fakeRunner(
+  subscription = true,
+  models?: ModelList | (() => Promise<ModelList>),
+  codex?: CodexFake
+) {
   const state = {
     backends: [] as string[],
     subscription,
@@ -172,10 +196,16 @@ function fakeRunner(subscription = true, models?: ModelList | (() => Promise<Mod
       effort?: string | null;
       backend?: string;
       apiModel?: string | null;
+      codexModel?: string | null;
     }[],
     models: [] as (string | null)[],
     efforts: [] as (string | null)[],
     listModelsCalls: 0,
+    accountCalls: 0,
+    codexModelCalls: 0,
+    logins: [] as { openUrl: (url: string) => void; cancelled: boolean }[],
+    logouts: 0,
+    detected: [] as { nativeClaude?: string; nativeCodex?: string }[],
     cancelled: 0,
     disposed: 0,
     busy: false,
@@ -201,7 +231,13 @@ function fakeRunner(subscription = true, models?: ModelList | (() => Promise<Mod
         claude: "/home/u/.local/bin/claude",
         mcpConfig: "/home/u/.cache/ae-motion-agent/agent/mcp.json",
         workdir: "/home/u/.cache/ae-motion-agent/agent",
-        model: null
+        model: null,
+        ...(codex?.mode === "wsl"
+          ? {
+              codex: "/home/u/.local/bin/codex",
+              codexHome: "/home/u/.cache/ae-motion-agent/codex"
+            }
+          : {})
       };
     },
     hasSubscriptionBackend: (cfg: { claude?: string }) => typeof cfg.claude === "string",
@@ -229,6 +265,7 @@ function fakeRunner(subscription = true, models?: ModelList | (() => Promise<Mod
         effort?: string | null;
         backend?: string;
         apiModel?: string | null;
+        codexModel?: string | null;
       },
       onEvent: (event: AgentEvent) => void
     ) => {
@@ -236,6 +273,7 @@ function fakeRunner(subscription = true, models?: ModelList | (() => Promise<Mod
       state.emit = onEvent;
       let model = config.model,
         apiModel = config.apiModel ?? null,
+        codexModel = config.codexModel ?? null,
         effort = config.effort ?? null,
         backend = config.backend ?? (state.subscription ? "subscription" : "api");
       return {
@@ -250,7 +288,7 @@ function fakeRunner(subscription = true, models?: ModelList | (() => Promise<Mod
           return state.busy;
         },
         get model() {
-          return backend === "api" ? apiModel : model;
+          return backend === "api" ? apiModel : backend === "chatgpt" ? codexModel : model;
         },
         get effort() {
           return effort;
@@ -265,8 +303,12 @@ function fakeRunner(subscription = true, models?: ModelList | (() => Promise<Mod
         },
         setModel(next: string | null) {
           if (backend === "api") apiModel = next;
+          else if (backend === "chatgpt") codexModel = next;
           else model = next;
           state.models.push(next);
+        },
+        addDetected(found: { nativeClaude?: string; nativeCodex?: string }) {
+          state.detected.push(found);
         },
         cancel() {
           state.cancelled++;
@@ -275,7 +317,47 @@ function fakeRunner(subscription = true, models?: ModelList | (() => Promise<Mod
           state.disposed++;
         }
       };
-    }
+    },
+    ...(codex
+      ? {
+          codexMode: (cfg: { nativeCodex?: string; codex?: string }) =>
+            typeof cfg.nativeCodex === "string" && cfg.nativeCodex
+              ? "native"
+              : codex.mode === "wsl" && typeof cfg.codex === "string"
+                ? "wsl"
+                : null,
+          detectNativeCodex: () =>
+            codex.detect?.() ??
+            (codex.mode === "native" ? "C:\\Users\\me\\.local\\bin\\codex.exe" : null),
+          codexAccount: () => {
+            state.accountCalls++;
+            return codex.account?.() ?? Promise.resolve({ signedIn: false, plan: null });
+          },
+          codexModels: () => {
+            state.codexModelCalls++;
+            return codex.models?.() ?? Promise.resolve({ models: [] });
+          },
+          codexLogin: (_cfg: unknown, openUrl: (url: string) => void) => {
+            const entry = { openUrl, cancelled: false };
+            state.logins.push(entry);
+            const login = codex.login?.(openUrl) ?? {
+              done: Promise.resolve({ ok: true }),
+              cancel: () => {}
+            };
+            return {
+              done: login.done,
+              cancel: () => {
+                entry.cancelled = true;
+                login.cancel();
+              }
+            };
+          },
+          codexLogout: () => {
+            state.logouts++;
+            return codex.logout?.() ?? Promise.resolve({ ok: true });
+          }
+        }
+      : {})
   };
   return { module, state };
 }
@@ -696,11 +778,16 @@ test("without agent.json the panel runs on the API key backend with subscription
   openMore(page.elements, "Account");
   assert.deepEqual(
     menuItems(account()).map((button) => button.textContent + ":" + button.disabled),
-    ["Claude planClaude Code was not found:true", "API keyMistral:false"]
+    ["Claude planNot installed:false", "ChatGPT planNot installed:false", "API keyMistral:false"]
   );
   assert.equal(rowOf(account(), "API key").getAttribute("aria-checked"), "true");
+  // Not installed opens the install page instead of switching.
   rowOf(account(), "Claude plan").click();
   assert.deepEqual(standalone.state.backends, []);
+  assert.match(account().textContent, /Needs Claude Code\. Paste this in PowerShell/);
+  assert.match(account().textContent, /irm https:\/\/claude\.ai\/install\.ps1 \| iex/);
+  back(account());
+  assert.match(account().textContent, /Switching starts a new chat/);
 
   const { module, state } = fakeRunner(true);
   const { map, storage } = storageOf();
@@ -1468,8 +1555,12 @@ test("corrupt or unreadable agent.json falls back to API-key-only mode", async (
   assert.equal(elements.send!.disabled, false);
   assert.equal(state.configs[0]!.backend, "api");
   const account = openMore(elements, "Account");
-  assert.equal(rowOf(account, "Claude plan").disabled, true);
+  // Not installed is offered, not disabled: a click opens the install page.
+  assert.equal(rowOf(account, "Claude plan").disabled, false);
   assert.equal(rowOf(account, "API key").disabled, false);
+  rowOf(account, "Claude plan").click();
+  assert.match(account.textContent, /Needs Claude Code/);
+  assert.deepEqual(state.backends, []);
 });
 
 test("slash commands filter, navigate with keyboard, open pages/levels, and send unknown text", async () => {
@@ -1992,7 +2083,7 @@ test("removing API key on a visible thread disables sending and blocks submit", 
   assert.equal(state.sent.length, 1);
 });
 
-test("native Claude Code enables Subscription without agent.json and names where it runs", async () => {
+test("native Claude Code enables the Claude plan without agent.json", async () => {
   const { module } = fakeRunner(false, MISTRAL_LIST);
   let capturedReady: (() => boolean) | undefined;
   const nativeRunner = {
@@ -2024,17 +2115,17 @@ test("native Claude Code enables Subscription without agent.json and names where
 
   assert.equal(capturedReady?.(), true);
   const where = (page: Elements) => rowOf(openMore(page, "Account"), "Claude plan").textContent;
-  assert.match(where(elements), /Through Claude Code on this computer/);
+  assert.equal(where(elements), "Claude planThrough Claude Code");
   // Native Claude Code can ask before applying.
   back(elements["more-menu"]!);
   assert.equal(rowOf(elements["more-menu"]!, "Ask before applying").disabled, false);
 
-  // WSL-only config says so.
+  // A WSL-only config shows the same row.
   const wsl = fakeRunner(true, MISTRAL_LIST);
   const wslSetup = setup();
   startChat(() => wsl.module, "C:/ext", { host: fakeHost().host });
   await tick();
-  assert.match(where(wslSetup.elements), /Through Claude Code in WSL/);
+  assert.equal(where(wslSetup.elements), "Claude planThrough Claude Code");
 });
 
 function findAll(root: Node, predicate: (node: Node) => boolean): Node[] {
@@ -3303,4 +3394,620 @@ test("files dropped outside the composer never reach the browser", async () => {
   const page = readFileSync("apps/ae-panel/src/ui/index.ts", "utf8");
   const at = page.indexOf("blockFileDrops(window)");
   assert.ok(at > 0 && at < page.indexOf("startChat(requireNode"));
+});
+
+// ---- Stage 2: the Account page, the install pages and the ChatGPT sign-in.
+
+const CODEX_MODEL_LIST = {
+  models: [
+    {
+      id: "gpt-5.1-codex",
+      name: "GPT 5.1 Codex",
+      efforts: ["low", "medium", "high"],
+      defaultEffort: "medium",
+      isDefault: true
+    },
+    {
+      id: "gpt-5.1-codex-mini",
+      name: "GPT 5.1 Codex Mini",
+      efforts: ["low", "high"],
+      defaultEffort: "low",
+      isDefault: false
+    },
+    { id: "codex-plain", name: "Plain", efforts: [], defaultEffort: null, isDefault: false }
+  ]
+};
+const buttonWithText = (root: Node, text: string) =>
+  findAll(root, (node) => node.tag === "button" && node.textContent === text)[0];
+
+test("the Account page shows every ChatGPT row state and switches when signed in", async () => {
+  const { startChat } = await import("../../apps/ae-panel/src/ui/chat");
+  // Not installed: the row opens the Codex install page.
+  {
+    const { module, state } = fakeRunner(true);
+    const { elements } = setup();
+    startChat(() => module, "C:/ext", { host: fakeHost().host });
+    const menu = openMore(elements, "Account");
+    assert.equal(rowOf(menu, "ChatGPT plan").textContent, "ChatGPT planNot installed");
+    rowOf(menu, "ChatGPT plan").click();
+    assert.deepEqual(state.backends, []);
+    assert.match(menu.textContent, /Needs Codex, OpenAI's free app\. Paste this in PowerShell:/);
+  }
+  // Installed, first open: "Checking…", then the read answer replaces it.
+  {
+    const { module, state } = fakeRunner(true, undefined, {
+      mode: "native",
+      account: () => Promise.resolve({ signedIn: false, plan: null })
+    });
+    const { elements } = setup();
+    startChat(() => module, "C:/ext", { host: fakeHost().host });
+    const menu = openMore(elements, "Account");
+    assert.equal(rowOf(menu, "ChatGPT plan").textContent, "ChatGPT planChecking…");
+    await tick();
+    assert.equal(rowOf(menu, "ChatGPT plan").textContent, "ChatGPT planNot signed in");
+    assert.equal(state.accountCalls, 1);
+    // Not signed in: a click opens the sign-in page.
+    rowOf(menu, "ChatGPT plan").click();
+    assert.match(menu.textContent, /Uses your own ChatGPT account through Codex\./);
+  }
+  // Signed in with a known plan: capitalised, and a click switches the backend.
+  {
+    const { module, state } = fakeRunner(true, undefined, {
+      mode: "native",
+      account: () => Promise.resolve({ signedIn: true, plan: "plus" })
+    });
+    const { map, storage } = storageOf();
+    const { elements } = setup();
+    startChat(() => module, "C:/ext", { host: fakeHost().host, storage });
+    const menu = openMore(elements, "Account");
+    await tick();
+    assert.equal(rowOf(menu, "ChatGPT plan").textContent, "ChatGPT planPlus, through Codex");
+    rowOf(menu, "ChatGPT plan").click();
+    assert.deepEqual(state.backends, ["chatgpt"]);
+    assert.equal(map.get("ae-motion-agent.backend"), "chatgpt");
+    // Signed in shows the sign-out pill.
+    assert.ok(buttonWithText(menu, "Sign out of ChatGPT"));
+  }
+  // Signed in with an unknown plan: just "Through Codex".
+  {
+    const { module } = fakeRunner(true, undefined, {
+      mode: "native",
+      account: () => Promise.resolve({ signedIn: true, plan: null })
+    });
+    const { elements } = setup();
+    startChat(() => module, "C:/ext", { host: fakeHost().host });
+    const menu = openMore(elements, "Account");
+    await tick();
+    assert.equal(rowOf(menu, "ChatGPT plan").textContent, "ChatGPT planThrough Codex");
+  }
+  // An error shows as the row's warning and a click opens the sign-in page.
+  {
+    const { module, state } = fakeRunner(true, undefined, {
+      mode: "native",
+      account: () => Promise.resolve({ signedIn: false, plan: null, error: "Codex stopped." })
+    });
+    const { elements } = setup();
+    startChat(() => module, "C:/ext", { host: fakeHost().host });
+    const menu = openMore(elements, "Account");
+    await tick();
+    const row = rowOf(menu, "ChatGPT plan");
+    assert.equal(row.textContent, "ChatGPT planCodex stopped.");
+    assert.match(row.querySelector(".about")!.className, /warn/);
+    row.click();
+    assert.deepEqual(state.backends, []);
+    assert.match(menu.textContent, /Uses your own ChatGPT account through Codex\./);
+  }
+});
+
+test("the Claude install page copies the command and Check again finds Claude Code", async () => {
+  const { startChat } = await import("../../apps/ae-panel/src/ui/chat");
+  const { module, state } = fakeRunner(false);
+  let found: string | null = null;
+  const runner = {
+    ...module,
+    detectNativeClaude: () => found,
+    hasSubscriptionBackend: (cfg: { nativeClaude?: string; claude?: string }) =>
+      typeof cfg.nativeClaude === "string" || typeof cfg.claude === "string"
+  };
+  const { elements } = setup();
+  const copied: string[] = [];
+  (globalThis.document as unknown as { execCommand?: (command: string) => boolean }).execCommand = (
+    command
+  ) => {
+    copied.push(command);
+    return true;
+  };
+  startChat(() => runner, "C:/ext", { host: fakeHost().host });
+  const menu = openMore(elements, "Account");
+  rowOf(menu, "Claude plan").click();
+  // Both instruction texts are rendered; CSS shows one per width.
+  assert.match(
+    menu.textContent,
+    /Needs Claude Code\. Paste this in PowerShell, then run claude once to sign in:/
+  );
+  assert.match(
+    menu.textContent,
+    /Needs Claude Code\. Copy the command into PowerShell, then run claude once to sign in\./
+  );
+  assert.match(menu.textContent, /irm https:\/\/claude\.ai\/install\.ps1 \| iex/);
+  // Copy puts the command on the clipboard and says so for 2 s.
+  mock.timers.enable({ apis: ["setTimeout"] });
+  try {
+    const copy = buttonWithText(menu, "Copy")!;
+    copy.click();
+    assert.equal(copied.length, 1);
+    assert.equal(copy.textContent, "Copied");
+    mock.timers.tick(2000);
+    assert.equal(copy.textContent, "Copy");
+  } finally {
+    mock.timers.reset();
+  }
+  // Check again finds nothing yet.
+  const check = buttonWithText(menu, "Check again")!;
+  check.click();
+  const note = findAll(menu, (node) => node.textContent === "Not found yet.")[0]!;
+  assert.equal(note.hidden, false);
+  assert.deepEqual(state.detected, []);
+  // Found: the agent learns it and the Account page offers the plan.
+  found = "C:\\Users\\me\\.local\\bin\\claude.exe";
+  check.click();
+  assert.deepEqual(state.detected, [{ nativeClaude: "C:\\Users\\me\\.local\\bin\\claude.exe" }]);
+  assert.equal(rowOf(menu, "Claude plan").textContent, "Claude planThrough Claude Code");
+  assert.match(menu.textContent, /Switching starts a new chat/);
+});
+
+test("the Codex install page and Check again route to sign-in or the Account page", async () => {
+  const { startChat } = await import("../../apps/ae-panel/src/ui/chat");
+  for (const signedIn of [false, true]) {
+    let found: string | null = null;
+    const { module, state } = fakeRunner(true, undefined, {
+      account: () => Promise.resolve({ signedIn, plan: signedIn ? "plus" : null }),
+      detect: () => found
+    });
+    const { elements } = setup();
+    startChat(() => module, "C:/ext", { host: fakeHost().host });
+    const menu = openMore(elements, "Account");
+    rowOf(menu, "ChatGPT plan").click();
+    assert.match(menu.textContent, /Needs Codex, OpenAI's free app\. Paste this in PowerShell:/);
+    assert.match(
+      menu.textContent,
+      /powershell -ExecutionPolicy ByPass -c "irm https:\/\/chatgpt\.com\/codex\/install\.ps1 \| iex"/
+    );
+    assert.match(menu.textContent, /Copy the command into PowerShell\./);
+    const check = buttonWithText(menu, "Check again")!;
+    check.click();
+    assert.equal(findAll(menu, (node) => node.textContent === "Not found yet.")[0]!.hidden, false);
+    found = "C:\\Users\\me\\.local\\bin\\codex.exe";
+    check.click();
+    await tick();
+    await tick();
+    assert.deepEqual(state.detected, [{ nativeCodex: "C:\\Users\\me\\.local\\bin\\codex.exe" }]);
+    if (signedIn) {
+      assert.match(menu.textContent, /Switching starts a new chat/);
+      assert.match(menu.textContent, /Plus, through Codex/);
+    } else {
+      assert.match(menu.textContent, /Uses your own ChatGPT account through Codex\./);
+    }
+  }
+});
+
+test("on macOS the install pages name Terminal and the curl commands", async () => {
+  const { startChat } = await import("../../apps/ae-panel/src/ui/chat");
+  const { module } = fakeRunner(false);
+  const { elements } = setup();
+  startChat((name: string) => (name === "process" ? { platform: "darwin" } : module), "C:/ext", {
+    host: fakeHost().host
+  });
+  const menu = openMore(elements, "Account");
+  rowOf(menu, "Claude plan").click();
+  assert.match(menu.textContent, /Paste this in Terminal, then run claude once to sign in:/);
+  assert.match(menu.textContent, /curl -fsSL https:\/\/claude\.ai\/install\.sh \| bash/);
+  back(menu);
+  rowOf(menu, "ChatGPT plan").click();
+  assert.match(menu.textContent, /Needs Codex, OpenAI's free app\. Paste this in Terminal:/);
+  assert.match(menu.textContent, /curl -fsSL https:\/\/chatgpt\.com\/codex\/install\.sh \| sh/);
+});
+
+test("the ChatGPT sign-in page waits, cancels, reopens and finishes", async () => {
+  const { startChat } = await import("../../apps/ae-panel/src/ui/chat");
+  let signedIn = false;
+  let resolveLogin: (result: { ok: boolean; error?: string }) => void = () => {};
+  const { module, state } = fakeRunner(true, undefined, {
+    mode: "native",
+    account: () => Promise.resolve({ signedIn, plan: signedIn ? "plus" : null }),
+    login: (openUrl) => {
+      openUrl("https://chatgpt.com/codex/sign-in");
+      return {
+        done: new Promise<{ ok: boolean; error?: string }>((resolve) => {
+          resolveLogin = resolve;
+        }),
+        // As codex-account.ts: a cancelled login settles without a reason.
+        cancel: () => resolveLogin({ ok: false })
+      };
+    }
+  });
+  const opened: string[] = [];
+  const { elements } = setup();
+  startChat(() => module, "C:/ext", {
+    host: fakeHost().host,
+    openUrl: (url) => opened.push(url)
+  });
+  const menu = openMore(elements, "Account");
+  await tick();
+  rowOf(menu, "ChatGPT plan").click();
+  assert.match(menu.textContent, /Uses your own ChatGPT account through Codex\./);
+  buttonWithText(menu, "Sign in")!.click();
+  assert.deepEqual(opened, ["https://chatgpt.com/codex/sign-in"]);
+  // The waiting state replaces the button.
+  assert.match(menu.textContent, /Continue in your browser\./);
+  assert.ok(buttonWithText(menu, "Cancel"));
+  // Leaving the page does not cancel; opening it again shows the waiting state.
+  back(menu);
+  rowOf(menu, "ChatGPT plan").click();
+  assert.match(menu.textContent, /Continue in your browser\./);
+  assert.equal(state.logins[0]!.cancelled, false);
+  // Cancel returns to the sign-in offer.
+  buttonWithText(menu, "Cancel")!.click();
+  assert.equal(state.logins[0]!.cancelled, true);
+  assert.match(menu.textContent, /Uses your own ChatGPT account through Codex\./);
+  await tick();
+  assert.doesNotMatch(menu.textContent, /Could not sign in/);
+  // Sign in again and succeed: the backend switches and the Account page shows.
+  buttonWithText(menu, "Sign in")!.click();
+  signedIn = true;
+  resolveLogin({ ok: true });
+  await tick();
+  await tick();
+  assert.deepEqual(state.backends, ["chatgpt"]);
+  assert.match(menu.textContent, /Switching starts a new chat/);
+  assert.equal(rowOf(menu, "ChatGPT plan").textContent, "ChatGPT planPlus, through Codex");
+});
+
+test("a ChatGPT model list that failed is asked for again on the next switch", async () => {
+  const { startChat } = await import("../../apps/ae-panel/src/ui/chat");
+  const { module, state } = fakeRunner(true, undefined, {
+    mode: "native",
+    account: () => Promise.resolve({ signedIn: true, plan: "plus" }),
+    models: () => Promise.resolve({ models: [], error: "Codex stopped." })
+  });
+  const { elements } = setup();
+  startChat(() => module, "C:/ext", { host: fakeHost().host });
+  const menu = openMore(elements, "Account");
+  await tick();
+  rowOf(menu, "ChatGPT plan").click();
+  await tick();
+  assert.equal(state.codexModelCalls, 1);
+  rowOf(menu, "Claude plan").click();
+  await tick();
+  rowOf(menu, "ChatGPT plan").click();
+  await tick();
+  assert.equal(state.codexModelCalls, 2);
+});
+
+test("a failed ChatGPT sign-in shows the error on the sign-in page", async () => {
+  const { startChat } = await import("../../apps/ae-panel/src/ui/chat");
+  let resolveLogin: (result: { ok: boolean; error?: string }) => void = () => {};
+  const { module, state } = fakeRunner(true, undefined, {
+    mode: "native",
+    account: () => Promise.resolve({ signedIn: false, plan: null }),
+    login: () => ({
+      done: new Promise<{ ok: boolean; error?: string }>((resolve) => {
+        resolveLogin = resolve;
+      }),
+      cancel: () => {}
+    })
+  });
+  const { elements } = setup();
+  startChat(() => module, "C:/ext", { host: fakeHost().host });
+  const menu = openMore(elements, "Account");
+  await tick();
+  rowOf(menu, "ChatGPT plan").click();
+  buttonWithText(menu, "Sign in")!.click();
+  resolveLogin({ ok: false, error: "Codex stopped." });
+  await tick();
+  assert.deepEqual(state.backends, []);
+  const warn = findAll(menu, (node) => node.className === "menu-note warn")[0]!;
+  assert.equal(warn.textContent, "Codex stopped.");
+  assert.match(menu.textContent, /Uses your own ChatGPT account through Codex\./);
+});
+
+test("a ChatGPT sign-in during a reply remembers the account but does not switch", async () => {
+  const { startChat } = await import("../../apps/ae-panel/src/ui/chat");
+  let resolveLogin: (result: { ok: boolean; error?: string }) => void = () => {};
+  const { module, state } = fakeRunner(true, undefined, {
+    mode: "native",
+    account: () => Promise.resolve({ signedIn: false, plan: null }),
+    login: () => ({
+      done: new Promise<{ ok: boolean; error?: string }>((resolve) => {
+        resolveLogin = resolve;
+      }),
+      cancel: () => {}
+    })
+  });
+  const { elements } = setup();
+  startChat(() => module, "C:/ext", { host: fakeHost().host });
+  elements.prompt!.value = "go";
+  elements.composer!.listeners.get("submit")!({ preventDefault() {} });
+  assert.equal(state.busy, true);
+  const menu = openMore(elements, "Account");
+  await tick();
+  rowOf(menu, "ChatGPT plan").click();
+  buttonWithText(menu, "Sign in")!.click();
+  resolveLogin({ ok: true });
+  await tick();
+  assert.deepEqual(state.backends, [], "a running reply blocks the switch");
+});
+
+test("signing out of ChatGPT leaves an active ChatGPT chat for the Claude plan", async () => {
+  const { startChat } = await import("../../apps/ae-panel/src/ui/chat");
+  const { module, state } = fakeRunner(true, undefined, {
+    mode: "native",
+    account: () => Promise.resolve({ signedIn: true, plan: "plus" })
+  });
+  const { map, storage } = storageOf([["ae-motion-agent.backend", "chatgpt"]]);
+  const { elements } = setup();
+  startChat(() => module, "C:/ext", { host: fakeHost().host, storage });
+  assert.equal(state.configs[0]!.backend, "chatgpt");
+  // No key icon and no start-screen key form on this backend.
+  assert.equal(elements["settings-key"]!.hidden, true);
+  assert.equal(elements.send!.disabled, false);
+  assert.equal(rowOf(openMore(elements), "Account").textContent, "AccountChatGPT plan");
+  const menu = openMore(elements, "Account");
+  await tick();
+  buttonWithText(menu, "Sign out of ChatGPT")!.click();
+  await tick();
+  await tick();
+  assert.equal(state.logouts, 1);
+  assert.deepEqual(state.backends, ["subscription"]);
+  assert.equal(map.get("ae-motion-agent.backend"), "subscription");
+  assert.equal(buttonWithText(menu, "Sign out of ChatGPT"), undefined);
+});
+
+test("signing out without a Claude plan falls back to the API key, and a failure stays signed in", async () => {
+  const { startChat } = await import("../../apps/ae-panel/src/ui/chat");
+  // No Claude Code: the fallback is the API key backend.
+  {
+    const { module, state } = fakeRunner(false, undefined, {
+      mode: "native",
+      account: () => Promise.resolve({ signedIn: true, plan: "plus" })
+    });
+    const { storage } = storageOf([["ae-motion-agent.backend", "chatgpt"]]);
+    const { elements } = setup();
+    startChat(() => module, "C:/ext", { host: fakeHost().host, storage });
+    const menu = openMore(elements, "Account");
+    await tick();
+    buttonWithText(menu, "Sign out of ChatGPT")!.click();
+    await tick();
+    await tick();
+    assert.deepEqual(state.backends, ["api"]);
+  }
+  // A failed sign-out changes nothing and says so.
+  {
+    const { module, state } = fakeRunner(true, undefined, {
+      mode: "native",
+      account: () => Promise.resolve({ signedIn: true, plan: "plus" }),
+      logout: () => Promise.resolve({ ok: false, error: "Codex stopped." })
+    });
+    const { storage } = storageOf([["ae-motion-agent.backend", "chatgpt"]]);
+    const { elements } = setup();
+    startChat(() => module, "C:/ext", { host: fakeHost().host, storage });
+    const menu = openMore(elements, "Account");
+    await tick();
+    buttonWithText(menu, "Sign out of ChatGPT")!.click();
+    await tick();
+    assert.deepEqual(state.backends, []);
+    assert.equal(elements["chat-note"]!.textContent, "Codex stopped.");
+    assert.ok(buttonWithText(menu, "Sign out of ChatGPT"));
+  }
+});
+
+test("the ChatGPT model menu lists Codex models with their thinking levels", async () => {
+  const { startChat } = await import("../../apps/ae-panel/src/ui/chat");
+  const { module, state } = fakeRunner(true, undefined, {
+    mode: "native",
+    account: () => Promise.resolve({ signedIn: true, plan: "plus" }),
+    models: () => Promise.resolve(CODEX_MODEL_LIST)
+  });
+  const { map, storage } = storageOf([["ae-motion-agent.backend", "chatgpt"]]);
+  const { elements } = setup();
+  startChat(() => module, "C:/ext", { host: fakeHost().host, storage });
+  await tick();
+  assert.equal(state.codexModelCalls, 1, "loaded once when the backend starts");
+  // The default model applies and the pill takes the list's name.
+  assert.deepEqual(state.models, ["gpt-5.1-codex"]);
+  assert.equal(elements["settings-label"]!.textContent, "GPT 5.1 Codex");
+  const items = openModels(elements);
+  assert.deepEqual(
+    items.map((item) => item.textContent),
+    ["GPT 5.1 Codex", "GPT 5.1 Codex Mini", "Plain"]
+  );
+  assert.equal(items[0]!.getAttribute("aria-checked"), "true");
+  assert.deepEqual(
+    levelsOf(elements).map((button) => button.getAttribute("aria-label")),
+    ["Low", "Medium", "High"]
+  );
+  // Reopening the menu reuses the list: once per sign-in.
+  elements["settings-button"]!.click();
+  openModels(elements);
+  assert.equal(state.codexModelCalls, 1);
+  // Another model: its own levels, remembered apart from the Claude model.
+  items[1]!.click();
+  assert.equal(map.get("ae-motion-agent.codexModel"), "gpt-5.1-codex-mini");
+  assert.equal(map.get("ae-motion-agent.model"), undefined);
+  assert.deepEqual(
+    levelsOf(elements).map((button) => button.getAttribute("aria-label")),
+    ["Low", "High"]
+  );
+  // A model without efforts shows the existing text.
+  buttonWithText(elements.popup!, "Plain")!.click();
+  const think = elements.popup!.querySelector(".think")!;
+  assert.equal(
+    findAll(think, (node) => node.className === "hint")[0]!.textContent,
+    "Not supported by this model"
+  );
+});
+
+test("the ChatGPT model list has loading, error and empty rows and is never fetched for other backends", async () => {
+  const { startChat } = await import("../../apps/ae-panel/src/ui/chat");
+  // Loading.
+  {
+    const { module } = fakeRunner(true, undefined, {
+      mode: "native",
+      models: () => new Promise(() => {})
+    });
+    const { storage } = storageOf([["ae-motion-agent.backend", "chatgpt"]]);
+    const { elements } = setup();
+    startChat(() => module, "C:/ext", { host: fakeHost().host, storage });
+    const items = openModels(elements);
+    assert.equal(items.length, 1);
+    assert.equal(items[0]!.textContent, "Loading models…");
+    assert.equal(items[0]!.disabled, true);
+  }
+  // Error.
+  {
+    const { module } = fakeRunner(true, undefined, {
+      mode: "native",
+      models: () => Promise.resolve({ models: [], error: "Codex stopped." })
+    });
+    const { storage } = storageOf([["ae-motion-agent.backend", "chatgpt"]]);
+    const { elements } = setup();
+    startChat(() => module, "C:/ext", { host: fakeHost().host, storage });
+    await tick();
+    const items = openModels(elements);
+    assert.equal(items[0]!.textContent, "Could not list models: Codex stopped.");
+    assert.equal(items[0]!.disabled, true);
+  }
+  // Empty.
+  {
+    const { module } = fakeRunner(true, undefined, {
+      mode: "native",
+      models: () => Promise.resolve({ models: [] })
+    });
+    const { storage } = storageOf([["ae-motion-agent.backend", "chatgpt"]]);
+    const { elements } = setup();
+    startChat(() => module, "C:/ext", { host: fakeHost().host, storage });
+    await tick();
+    const items = openModels(elements);
+    assert.equal(items[0]!.textContent, "No model configured");
+  }
+  // Never for another backend.
+  {
+    const { module, state } = fakeRunner(true, undefined, {
+      mode: "native",
+      models: () => Promise.resolve(CODEX_MODEL_LIST)
+    });
+    const { elements } = setup();
+    startChat(() => module, "C:/ext", { host: fakeHost().host });
+    openModels(elements);
+    await tick();
+    assert.equal(state.codexModelCalls, 0);
+  }
+});
+
+test("an unknown remembered ChatGPT model is dropped once the list has loaded", async () => {
+  const { startChat } = await import("../../apps/ae-panel/src/ui/chat");
+  const { module, state } = fakeRunner(true, undefined, {
+    mode: "native",
+    models: () => Promise.resolve(CODEX_MODEL_LIST)
+  });
+  const { map, storage } = storageOf([
+    ["ae-motion-agent.backend", "chatgpt"],
+    ["ae-motion-agent.codexModel", "gone-model"]
+  ]);
+  const { elements } = setup();
+  startChat(() => module, "C:/ext", { host: fakeHost().host, storage });
+  assert.equal(state.configs[0]!.codexModel, "gone-model", "remembered before the list arrives");
+  await tick();
+  assert.deepEqual(state.models, ["gpt-5.1-codex"], "dropped for the default model");
+  assert.equal(map.get("ae-motion-agent.codexModel"), "gpt-5.1-codex");
+  assert.equal(elements["settings-label"]!.textContent, "GPT 5.1 Codex");
+});
+
+test("a remembered ChatGPT plan without Codex falls back like today", async () => {
+  const { startChat } = await import("../../apps/ae-panel/src/ui/chat");
+  for (const subscription of [true, false]) {
+    const { module, state } = fakeRunner(subscription);
+    setup();
+    const { storage } = storageOf([["ae-motion-agent.backend", "chatgpt"]]);
+    startChat(() => module, "C:/ext", { host: fakeHost().host, storage });
+    assert.equal(state.configs[0]!.backend, subscription ? undefined : "api");
+  }
+  // With Codex the remembered plan is kept.
+  const { module, state } = fakeRunner(true, undefined, { mode: "native" });
+  setup();
+  const { storage } = storageOf([["ae-motion-agent.backend", "chatgpt"]]);
+  startChat(() => module, "C:/ext", { host: fakeHost().host, storage });
+  assert.equal(state.configs[0]!.backend, "chatgpt");
+});
+
+test("switching stays locked while a reply runs but the pages stay reachable", async () => {
+  const { startChat } = await import("../../apps/ae-panel/src/ui/chat");
+  // Signed in on the ChatGPT backend: every switch is locked, sign-out too.
+  {
+    const { module, state } = fakeRunner(true, undefined, {
+      mode: "native",
+      account: () => Promise.resolve({ signedIn: true, plan: "plus" })
+    });
+    const { storage } = storageOf([["ae-motion-agent.backend", "chatgpt"]]);
+    const { elements } = setup();
+    startChat(() => module, "C:/ext", { host: fakeHost().host, storage });
+    await tick();
+    elements.prompt!.value = "go";
+    elements.composer!.listeners.get("submit")!({ preventDefault() {} });
+    assert.equal(state.busy, true);
+    const menu = openMore(elements, "Account");
+    await tick();
+    assert.equal(rowOf(menu, "ChatGPT plan").disabled, true);
+    assert.equal(rowOf(menu, "Claude plan").disabled, true);
+    assert.equal(rowOf(menu, "API key").disabled, true);
+    assert.equal(buttonWithText(menu, "Sign out of ChatGPT")!.disabled, true);
+  }
+  // Not signed in: the row still opens the sign-in page while a reply runs.
+  {
+    const { module, state } = fakeRunner(true, undefined, {
+      mode: "native",
+      account: () => Promise.resolve({ signedIn: false, plan: null })
+    });
+    const { elements } = setup();
+    startChat(() => module, "C:/ext", { host: fakeHost().host });
+    elements.prompt!.value = "go";
+    elements.composer!.listeners.get("submit")!({ preventDefault() {} });
+    assert.equal(state.busy, true);
+    const menu = openMore(elements, "Account");
+    await tick();
+    const row = rowOf(menu, "ChatGPT plan");
+    assert.equal(row.disabled, false);
+    row.click();
+    assert.match(menu.textContent, /Uses your own ChatGPT account through Codex\./);
+  }
+  // Nothing installed: the install page stays reachable while a reply runs.
+  {
+    const { module, state } = fakeRunner(false);
+    const { elements } = setup();
+    startChat(() => module, "C:/ext", { host: fakeHost().host });
+    elements.prompt!.value = "go";
+    elements.composer!.listeners.get("submit")!({ preventDefault() {} });
+    assert.equal(state.busy, true);
+    const menu = openMore(elements, "Account");
+    const row = rowOf(menu, "Claude plan");
+    assert.equal(row.disabled, false);
+    row.click();
+    assert.match(menu.textContent, /Needs Claude Code/);
+  }
+});
+
+test("with Codex in WSL the Ask row says it needs Codex on Windows", async () => {
+  const { startChat } = await import("../../apps/ae-panel/src/ui/chat");
+  const { module, state } = fakeRunner(true, undefined, { mode: "wsl" });
+  state.ask.on = true;
+  const { storage } = storageOf([["ae-motion-agent.backend", "chatgpt"]]);
+  const { elements } = setup();
+  startChat(() => module, "C:/ext", { host: fakeHost().host, storage });
+  assert.equal(state.configs[0]!.backend, "chatgpt");
+  assert.equal(elements["more-button"]!.classList.contains("asks"), false);
+  const row = openMore(elements).children[0]!;
+  assert.equal(row.disabled, true);
+  assert.match(row.textContent, /Needs Codex on Windows/);
+  row.click();
+  assert.deepEqual(state.ask.saved, [], "a WSL row cannot be switched");
 });
