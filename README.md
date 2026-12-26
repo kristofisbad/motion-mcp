@@ -29,6 +29,8 @@ panel loads in After Effects 2024 or newer. A macOS installer is available.
   the AI use it on other layers.
 - Export a comp to an MP4 in the background, with progress and cancel.
 - Copy your saved project as a checkpoint before risky work.
+- Duplicate a comp together with every comp inside it, so a new version can be
+  changed without touching the original.
 - Check its own motion: jumps, jitter, reading time and overlapping text.
 
 No AI image or video generation: everything is native After Effects content.

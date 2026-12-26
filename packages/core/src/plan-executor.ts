@@ -864,6 +864,7 @@ export async function applyPlan(
             op.op !== "createComp" &&
             op.op !== "createFolder" &&
             op.op !== "importFile" &&
+            op.op !== "duplicateComp" &&
             op.op !== "addMask" &&
             op.op !== "addTextAnimator" &&
             (op.op !== "precompose" || op.moveAttributes !== false) &&
@@ -1039,6 +1040,7 @@ export async function applyPlan(
           (op) =>
             op.op === "createComp" ||
             op.op === "precompose" ||
+            op.op === "duplicateComp" ||
             (op.op === "importFile" && op.as !== "footage")
         )
         .map((op) => (op as { ref: string }).ref);
@@ -1101,6 +1103,47 @@ export async function applyPlan(
       ];
       const itemIds = data.createdItemIds;
       const folderIds = data.createdFolderIds;
+      // duplicateComp also creates the copies of the comps inside, whose number
+      // only AE knows: each must be reported with the comp it came from.
+      const duplicateOps = compiled.batch.operations
+        .map((op, index) => ({ op, index }))
+        .filter((entry) => entry.op.op === "duplicateComp");
+      const nestedCopyIds: number[] = [];
+      if (duplicateOps.length > 0) {
+        if (
+          !Array.isArray(data.duplicatedComps) ||
+          data.duplicatedComps.length !== duplicateOps.length
+        )
+          fail("PROTOCOL_MISMATCH", "Host omitted duplicateComp results.", true);
+        for (const [idx, entry] of data.duplicatedComps.entries()) {
+          const expected = duplicateOps[idx]!;
+          const op = expected.op as Extract<BatchOperation, { op: "duplicateComp" }>;
+          const comps = isRecord(entry) && Array.isArray(entry.comps) ? entry.comps : [];
+          const top = comps[0];
+          if (
+            !isRecord(entry) ||
+            entry.operationIndex !== expected.index ||
+            !isRecord(top) ||
+            top.sourceId !== op.comp.id ||
+            top.compId !== data.createdCompRefs[op.ref] ||
+            (!op.nested && comps.length !== 1) ||
+            !comps.every(
+              (copy) =>
+                isRecord(copy) &&
+                Number.isSafeInteger(copy.sourceId) &&
+                Number.isSafeInteger(copy.compId) &&
+                copy.compId !== copy.sourceId &&
+                itemIds.includes(copy.compId as number)
+            ) ||
+            new Set(comps.map((copy) => (copy as { sourceId: number }).sourceId)).size !==
+              comps.length
+          )
+            fail("PROTOCOL_MISMATCH", "duplicateComp result did not match the plan.", true);
+          nestedCopyIds.push(...comps.slice(1).map((copy) => (copy as { compId: number }).compId));
+        }
+        if (nestedCopyIds.some((id) => sourceIds.includes(id)))
+          fail("PROTOCOL_MISMATCH", "duplicateComp reported one copy twice.", true);
+      }
       // Layered imports (as comp) add AE-made layer sources whose count AE
       // decides (PSD groups become nested comps), so only a superset is
       // required there; the host attributes them by a snapshot taken right
@@ -1122,8 +1165,8 @@ export async function applyPlan(
           (id) => typeof id === "number" && Number.isSafeInteger(id) && id > 0
         ) ||
         (compImportCount === 0
-          ? itemIds.length !== sourceIds.length + folderIds.length
-          : itemIds.length < sourceIds.length + folderIds.length) ||
+          ? itemIds.length !== sourceIds.length + folderIds.length + nestedCopyIds.length
+          : itemIds.length < sourceIds.length + folderIds.length + nestedCopyIds.length) ||
         new Set(itemIds).size !== itemIds.length ||
         [...sourceIds, ...folderIds].some((id) => !itemIds.includes(id))
       )

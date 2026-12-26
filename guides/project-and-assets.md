@@ -88,6 +88,27 @@ the same `layers` list, so list them together. The result's `data.copiedLayers`
 maps each `sourceId` to its new `layerId` and names every dropped link and
 failing expression. Inside one comp use `duplicate`.
 
+## Duplicate a whole comp
+
+`duplicateComp` (project plans) makes a new version of a comp that can be changed
+without touching the original:
+
+```json
+{ "op": "duplicateComp", "ref": "v2", "comp": { "id": 12 }, "name": "Promo DE" }
+```
+
+- Every comp inside it, at any depth, is copied once, and the copies use each
+  other. `"nested": false` copies only the comp itself; its precomp layers then
+  still show the original inner comps, so a change inside one changes both.
+- Footage and solids stay shared. Layer names, keys, parents, mattes and effect
+  layer links stay. `comp("name")` in the copies' expressions is pointed at the
+  copied comps; a result with `expressionsOnOriginal` names links that could not
+  be, so tell the user.
+- `data.duplicatedComps` lists `sourceId`, `compId` and `name` of every copy: use
+  those ids to rename the inner comps or edit them in later plans. Copies land in
+  the originals' folders; `moveItems` with the `ref` moves the new comp.
+- At most 100 comps and 3000 layers in one operation.
+
 ## Take a checkpoint before risky work
 
 `ae_checkpoint` copies the saved project file into a `Checkpoints` folder beside

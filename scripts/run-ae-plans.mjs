@@ -54,7 +54,8 @@ const harnesses = [
   "CompiledFieldReport2-SelfTest.jsx",
   "CompiledMotionChecks-SelfTest.jsx",
   "CompiledMotionStyle-SelfTest.jsx",
-  "CompiledFixes010-SelfTest.jsx"
+  "CompiledFixes010-SelfTest.jsx",
+  "CompiledDuplicateComp-SelfTest.jsx"
 ];
 if (!existsSync(runner) || !existsSync(resolve(root, "dist/ae-panel/jsx/host.jsx")))
   throw new Error("Build first and link the required ae-extendscript-wsl skill.");

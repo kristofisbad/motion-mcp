@@ -2683,12 +2683,13 @@ function validateBatch(batch) {
         op.op === "moveItems" ||
         op.op === "renameItem" ||
         op.op === "importFile" ||
-        op.op === "replaceFootage") &&
+        op.op === "replaceFootage" ||
+        op.op === "duplicateComp") &&
       batch.compId !== null
     )
       batchFail(
         "VALIDATION_FAILED",
-        op.op === "importFile" || op.op === "replaceFootage"
+        op.op === "importFile" || op.op === "replaceFootage" || op.op === "duplicateComp"
           ? op.op + " requires a project-targeted plan ({project: true, expectRevision})."
           : "Project housekeeping operations require a project-targeted plan ({project: true, expectRevision}).",
         i
@@ -2696,7 +2697,7 @@ function validateBatch(batch) {
     if (batch.compId === null && !listed(contract.batch.projectOperations, op.op))
       batchFail(
         "VALIDATION_FAILED",
-        "Project-scoped batches contain only createComp, createFolder, moveItems, renameItem, importFile, placeItem, replaceFootage, copyLayers, copyAnimation, copyEffects, recolor or createImage (with like).",
+        "Project-scoped batches contain only createComp, createFolder, moveItems, renameItem, importFile, placeItem, replaceFootage, copyLayers, duplicateComp, copyAnimation, copyEffects, recolor or createImage (with like).",
         i
       );
     names = ["op"];
@@ -3141,6 +3142,16 @@ function validateBatch(batch) {
         }
         continue;
       }
+      if (op.op === "duplicateComp") {
+        if (own(refs, "$" + op.ref))
+          batchFail("VALIDATION_FAILED", "Duplicate created-item reference.", i);
+        refs["$" + op.ref] = true;
+        itemRefKinds["$" + op.ref] = "comp";
+        created += 1;
+        if (created > contract.batch.limits.createdLayers)
+          batchFail("LIMIT_EXCEEDED", "Too many layers or comps created by one batch.", i);
+        continue;
+      }
       if (op.op === "copyLayers") {
         if (batch.compId !== null)
           batchFail(
@@ -3578,7 +3589,7 @@ function copyPatternChanged(op, pattern) {
   if (op.op === "rename" || op.op === "convertToShapes" || op.op === "ownerAction") return true;
   if (op.op === "copyLayers") return own(op.comp, "ref") || listed(pattern.comps, op.comp.id);
   if (!own(op, "ref") || !own(op, "name") || op.op === "addTextAnimator") return false;
-  if (op.op === "createComp" || op.op === "createFolder") return false;
+  if (op.op === "createComp" || op.op === "createFolder" || op.op === "duplicateComp") return false;
   if (
     op.op === "placeItem" &&
     op.comp !== null &&
@@ -5268,6 +5279,222 @@ function applyCopyLayers(op, comp, taskId, result) {
     );
   if (rates) warn("the comps have different frame rates; keys keep their time in seconds.");
   return report;
+}
+// ---- duplicateComp (plan 0.10 feature 3) ----
+// The comp and, when nested, every comp inside it at any depth, each once.
+function compsToDuplicate(root, nested) {
+  var limits = contract.batch.duplicateComp,
+    list = [root],
+    seen = {},
+    layers = 0,
+    i,
+    j,
+    source;
+  seen["$" + root.id] = true;
+  for (i = 0; i < list.length; i += 1) {
+    layers += list[i].numLayers;
+    if (layers > limits.maxLayers)
+      fail(
+        "LIMIT_EXCEEDED",
+        "duplicateComp copies at most " + limits.maxLayers + " layers; this comp holds more."
+      );
+    for (j = 1; nested && j <= list[i].numLayers; j += 1) {
+      source = list[i].layer(j).source;
+      if (!(source instanceof CompItem) || own(seen, "$" + source.id)) continue;
+      if (list.length >= limits.maxComps)
+        fail(
+          "LIMIT_EXCEEDED",
+          "duplicateComp copies at most " + limits.maxComps + " comps; this comp holds more."
+        );
+      seen["$" + source.id] = true;
+      list[list.length] = source;
+    }
+  }
+  return list;
+}
+// The text with comp("old") pointing at the copies; kept counts names that
+// cannot be redirected safely (two comps share the old or the new name).
+function redirectCompNames(text, names, tally) {
+  var found = [],
+    spans = [],
+    i,
+    to,
+    quote;
+  expressionCallNames(text, "comp", found, spans);
+  for (i = found.length - 1; i >= 0; i -= 1) {
+    if (!own(names, "$" + found[i])) continue;
+    to = names["$" + found[i]];
+    if (to === null) {
+      tally.kept += 1;
+      continue;
+    }
+    quote = spans[i].quote;
+    to = to.replace(/\\/g, "\\\\");
+    to = to.split(quote).join("\\" + quote);
+    text = text.substr(0, spans[i].start) + to + text.substr(spans[i].end);
+  }
+  return text;
+}
+function expressionFails(property, layer, comp) {
+  try {
+    property.valueAtTime(Math.min(Math.max(layer.inPoint, 0), comp.duration), false);
+  } catch (evaluationError) {
+    // expressionError below carries the reason.
+  }
+  return expressionErrorText(property, null) !== "";
+}
+// False when the time budget ended before the whole layer was read.
+function redirectLayerExpressions(group, layer, comp, names, tally, deadline, depth) {
+  var i, child, text, next, enabled;
+  if (depth > 12) return true;
+  for (i = 1; i <= group.numProperties; i += 1) {
+    if (new Date().getTime() > deadline) return false;
+    try {
+      child = group.property(i);
+    } catch (readError) {
+      continue;
+    }
+    if (!child) continue;
+    if (child.propertyType !== PropertyType.PROPERTY) {
+      if (
+        child.numProperties > 0 &&
+        !redirectLayerExpressions(child, layer, comp, names, tally, deadline, depth + 1)
+      )
+        return false;
+      continue;
+    }
+    if (child.matchName === "ADBE Marker") continue;
+    text = "";
+    try {
+      if (child.expressionEnabled || child.canSetExpression) text = String(child.expression);
+    } catch (expressionReadError) {
+      text = "";
+    }
+    if (text.indexOf("comp") < 0) continue;
+    next = redirectCompNames(text, names, tally);
+    if (next === text) continue;
+    enabled = child.expressionEnabled;
+    child.expression = next;
+    if (!enabled) child.expressionEnabled = false;
+    else if (expressionFails(child, layer, comp)) {
+      // Back to the text that was there; it still reads the original comp.
+      child.expression = text;
+      tally.kept += 1;
+      continue;
+    }
+    tally.updated += 1;
+  }
+  return true;
+}
+function compNameCounts() {
+  var p = project(),
+    counts = {},
+    i,
+    key;
+  for (i = 1; i <= p.numItems; i += 1) {
+    if (!(p.item(i) instanceof CompItem)) continue;
+    key = "$" + p.item(i).name;
+    counts[key] = own(counts, key) ? counts[key] + 1 : 1;
+  }
+  return counts;
+}
+// AE's own duplicate keeps layers, links, effects and settings, but its layers
+// still use the original inner comps. Every inner comp is duplicated once and
+// the copies' layers are pointed at the copies; the originals are never written.
+function applyDuplicateComp(op, index, taskId, result, compRefs, itemIds, projectItemRefs) {
+  var sources = compsToDuplicate(getComp(op.comp.id), op.nested),
+    copies = {},
+    list = [],
+    names = {},
+    counts,
+    tally = { updated: 0, kept: 0 },
+    unchecked = 0,
+    relinked = 0,
+    deadline,
+    done,
+    report = [],
+    entry,
+    i,
+    j,
+    copy,
+    layer,
+    name,
+    locked,
+    inner;
+  for (i = 0; i < sources.length; i += 1) {
+    copy = sources[i].duplicate();
+    if (!(copy instanceof CompItem) || copy.id === sources[i].id)
+      fail("HOST_EXCEPTION", "Native comp duplication did not return a new comp.");
+    // Record the identity before any later write can fail.
+    uniqueId(itemIds, copy.id);
+    if (i === 0) {
+      compRefs[op.ref] = copy.id;
+      projectItemRefs["$" + op.ref] = copy;
+      if (op.name !== null) copy.name = op.name;
+    }
+    replaceOwnership(copy, taskId);
+    copies["$" + sources[i].id] = copy;
+    list[i] = copy;
+  }
+  for (i = 0; op.nested && i < list.length; i += 1)
+    for (j = 1; j <= list[i].numLayers; j += 1) {
+      layer = list[i].layer(j);
+      inner = layer.source;
+      if (!(inner instanceof CompItem) || !own(copies, "$" + inner.id)) continue;
+      name = layer.name;
+      layer.replaceSource(copies["$" + inner.id], false);
+      if (!layer.source || layer.source.id !== copies["$" + inner.id].id)
+        fail("HOST_EXCEPTION", "After Effects did not link a copied layer to the copied comp.");
+      // A layer without a name of its own takes the new comp's, which would
+      // break layer("...") in expressions. AE refuses names on locked layers.
+      if (layer.name !== name) {
+        locked = layer.locked;
+        if (locked) layer.locked = false;
+        layer.name = name;
+        if (locked) layer.locked = true;
+      }
+      relinked += 1;
+    }
+  counts = compNameCounts();
+  for (i = 0; i < list.length; i += 1) {
+    names["$" + sources[i].name] =
+      counts["$" + sources[i].name] === 1 && counts["$" + list[i].name] === 1
+        ? String(list[i].name)
+        : null;
+    report[i] = { sourceId: sources[i].id, compId: list[i].id, name: String(list[i].name) };
+  }
+  deadline = new Date().getTime() + contract.batch.renameGuard.scanBudgetMs;
+  for (i = 0; i < list.length; i += 1) {
+    done = true;
+    for (j = 1; done && j <= list[i].numLayers; j += 1)
+      done = redirectLayerExpressions(
+        list[i].layer(j),
+        list[i].layer(j),
+        list[i],
+        names,
+        tally,
+        deadline,
+        0
+      );
+    if (!done) unchecked += 1;
+  }
+  entry = { operationIndex: index, comps: report, relinkedLayers: relinked };
+  if (tally.updated > 0) entry.expressionsUpdated = tally.updated;
+  if (tally.kept > 0) {
+    entry.expressionsOnOriginal = tally.kept;
+    result.warnings[result.warnings.length] =
+      "duplicateComp: " +
+      tally.kept +
+      " expression links in the copies still read an original comp, because two comps share a name or the changed expression failed.";
+  }
+  if (unchecked > 0) {
+    entry.uncheckedComps = unchecked;
+    result.warnings[result.warnings.length] =
+      "duplicateComp: the expressions of " +
+      unchecked +
+      ' copied comps were not all checked in time; a comp("name") in them may still read the original.';
+  }
+  return entry;
 }
 function captureCompSelection(comp, compSelections) {
   var key = "$" + comp.id,
@@ -8880,6 +9107,20 @@ function preflightProject(batch) {
             "$ref:" + op.item.ref
           );
         }
+      } else if (op.op === "duplicateComp") {
+        found = getComp(op.comp.id);
+        if (typeof found.duplicate !== "function")
+          fail("UNSUPPORTED", "Native comp duplication is unavailable.");
+        compsToDuplicate(found, op.nested);
+        itemKey = "$ref:" + op.ref;
+        simParent[itemKey] = simParentOf("$id:" + found.id);
+        simCompRefs["$" + op.ref] = true;
+        simCompDurations["$" + op.ref] = Math.round(found.duration / found.frameDuration);
+        // Without its inner comps the copy still holds the original ones.
+        if (!op.nested)
+          for (j = 1; j <= found.numLayers; j += 1)
+            if (found.layer(j).source instanceof CompItem)
+              addSimContains(itemKey, "$id:" + found.layer(j).source.id);
       } else if (op.op === "copyLayers") {
         targetComp = null;
         if (own(op.comp, "id")) {
@@ -12527,7 +12768,8 @@ function scanLayerExpressions(layer, block) {
 // The unescaped string arguments of every fn("...") / fn('...') call in text.
 // Accepts single or double quotes, whitespace inside the parentheses and
 // escaped quotes/backslashes in the name; the name must match exactly.
-function expressionCallNames(text, fn, out) {
+// spans, when given, receives where each name stands between its quotes.
+function expressionCallNames(text, fn, out, spans) {
   var i = 0,
     n = text.length,
     start,
@@ -12536,6 +12778,7 @@ function expressionCallNames(text, fn, out) {
     ch,
     next,
     quote,
+    first,
     arg;
   while (i < n) {
     start = text.indexOf(fn, i);
@@ -12560,6 +12803,7 @@ function expressionCallNames(text, fn, out) {
     quote = text.charAt(j);
     if (quote !== '"' && quote !== "'") continue;
     j += 1;
+    first = j;
     arg = "";
     while (j < n) {
       ch = text.charAt(j);
@@ -12581,7 +12825,10 @@ function expressionCallNames(text, fn, out) {
     if (j >= n) return;
     k = j + 1;
     while (k < n && /\s/.test(text.charAt(k))) k += 1;
-    if (text.charAt(k) === ")") out[out.length] = arg;
+    if (text.charAt(k) === ")") {
+      out[out.length] = arg;
+      if (spans) spans[spans.length] = { start: first, end: j, quote: quote };
+    }
     i = j + 1;
   }
 }
@@ -15212,6 +15459,7 @@ function applyBatch(batch, result) {
     createdImages = [],
     importedItems = [],
     copiedLayers = [],
+    duplicatedComps = [],
     replacedFootage = [],
     // Stage 17 item 15 (D35): the {operationIndex, createdLayerId, sourceLayerId}
     // report per convertToShapes (the resolved commands travel in the context).
@@ -15309,6 +15557,19 @@ function applyBatch(batch, result) {
           folderIds,
           projectItemRefs,
           importedItems
+        );
+        completed += 1;
+        continue;
+      }
+      if (op.op === "duplicateComp") {
+        duplicatedComps[duplicatedComps.length] = applyDuplicateComp(
+          op,
+          i,
+          batch.taskId,
+          result,
+          compRefs,
+          itemIds,
+          projectItemRefs
         );
         completed += 1;
         continue;
@@ -15787,6 +16048,7 @@ function applyBatch(batch, result) {
   if (createdImages.length > 0) result.data.createdImages = createdImages;
   if (importedItems.length > 0) result.data.importedItems = importedItems;
   if (copiedLayers.length > 0) result.data.copiedLayers = copiedLayers;
+  if (duplicatedComps.length > 0) result.data.duplicatedComps = duplicatedComps;
   if (replacedFootage.length > 0) result.data.replacedFootage = replacedFootage;
   if (converted.length > 0) result.data.converted = converted;
   try {

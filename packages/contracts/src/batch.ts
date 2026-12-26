@@ -1822,6 +1822,8 @@ export const BATCH_CONTRACT = {
     },
     // Field report 2: whole layers into another comp (project plans only).
     copyLayers: { layers: "sourceLayers", comp: "projectItem" },
+    // Plan 0.10 feature 3: a comp with (nested) or without its inner comps.
+    duplicateComp: { ref: "ref", comp: "projectItemId", name: "optionalName", nested: "boolean" },
     replaceSource: { layer: "layer", item: "projectItemId" },
     replaceFootage: { item: "projectItem", file: "importFile", sequence: "boolean" },
     // Stage 17 item 15 (D35): turn one text or vector footage layer into an
@@ -1857,8 +1859,11 @@ export const BATCH_CONTRACT = {
     "importFile",
     "placeItem",
     "replaceFootage",
-    "copyLayers"
+    "copyLayers",
+    "duplicateComp"
   ],
+  // One duplicateComp: comps copied and layers in them.
+  duplicateComp: { maxComps: 100, maxLayers: 3000 },
   recolorLimits: {
     maxPairs: 32,
     maxWrites: 5000,
@@ -2786,6 +2791,7 @@ export type BatchOperation =
       above: LayerTarget | null;
     }
   | { op: "copyLayers"; layers: { compId: number; id: number }[]; comp: ProjectItemTarget }
+  | { op: "duplicateComp"; ref: string; comp: { id: number }; name: string | null; nested: boolean }
   | { op: "replaceSource"; layer: LayerTarget; item: { id: number } }
   | { op: "replaceFootage"; item: ProjectItemTarget; file: string; sequence: boolean };
 export type ImportAs = (typeof BATCH_CONTRACT.importFile.asValues)[number];
@@ -4491,12 +4497,13 @@ export function batchProblem(
         op.op === "moveItems" ||
         op.op === "renameItem" ||
         op.op === "importFile" ||
-        op.op === "replaceFootage") &&
+        op.op === "replaceFootage" ||
+        op.op === "duplicateComp") &&
       batch.compId !== null
     )
       return problem(
         "VALIDATION_FAILED",
-        op.op === "importFile" || op.op === "replaceFootage"
+        op.op === "importFile" || op.op === "replaceFootage" || op.op === "duplicateComp"
           ? op.op + " requires a project-targeted plan ({project: true, expectRevision})."
           : "Project housekeeping operations require a project-targeted plan ({project: true, expectRevision}).",
         index
@@ -4507,7 +4514,7 @@ export function batchProblem(
     )
       return problem(
         "VALIDATION_FAILED",
-        "Project-scoped batches contain only createComp, createFolder, moveItems, renameItem, importFile, placeItem, replaceFootage, copyLayers, copyAnimation, copyEffects, recolor or createImage (with like).",
+        "Project-scoped batches contain only createComp, createFolder, moveItems, renameItem, importFile, placeItem, replaceFootage, copyLayers, duplicateComp, copyAnimation, copyEffects, recolor or createImage (with like).",
         index
       );
     const optionalFields =
@@ -5131,6 +5138,15 @@ export function batchProblem(
         const frames = op.op === "addMarkers" ? (op.markers as BatchMarker[]) : [];
         if (new Set(frames.map((marker) => marker.frame)).size !== frames.length)
           return problem("INVALID_VALUE", "Two markers in one operation share a frame.", index);
+        continue;
+      }
+      if (op.op === "duplicateComp") {
+        if (refs.has(op.ref as string))
+          return problem("VALIDATION_FAILED", "Duplicate created-item reference.", index);
+        refs.add(op.ref as string);
+        itemRefKinds.set(op.ref as string, "comp");
+        if (++created > BATCH_CONTRACT.limits.createdLayers)
+          return problem("LIMIT_EXCEEDED", "Too many layers or comps created by one batch.", index);
         continue;
       }
       if (op.op === "copyLayers") {
@@ -6086,7 +6102,7 @@ function changesPatternMatches(
   if (op.op === "rename" || op.op === "convertToShapes" || op.op === "ownerAction") return true;
   if (op.op === "copyLayers") return "ref" in op.comp || pattern.comps.includes(op.comp.id);
   if (!("ref" in op) || !("name" in op) || op.op === "addTextAnimator") return false;
-  if (op.op === "createComp" || op.op === "createFolder") return false;
+  if (op.op === "createComp" || op.op === "createFolder" || op.op === "duplicateComp") return false;
   if (op.op === "placeItem" && op.comp && "id" in op.comp && !pattern.comps.includes(op.comp.id))
     return false;
   return typeof op.name !== "string" || wildcardMatches(pattern.match, op.name);

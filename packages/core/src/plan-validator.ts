@@ -1248,7 +1248,12 @@ export function validatePlan(
           "VALIDATION_FAILED",
           "Project housekeeping operations run only in project-targeted plans."
         );
-      if (op.op === "importFile" || op.op === "replaceFootage" || op.op === "copyLayers")
+      if (
+        op.op === "importFile" ||
+        op.op === "replaceFootage" ||
+        op.op === "copyLayers" ||
+        op.op === "duplicateComp"
+      )
         reject("VALIDATION_FAILED", op.op + " runs only in project-targeted plans.");
       if (op.op === "replaceSource") {
         // D34 review: 3D layers are allowed — replacing a source does not

@@ -551,6 +551,8 @@ export type PlanOperation =
   // Field report 2: whole layers with effects, keys, masks and styles into another
   // comp (project plans). The first listed layer ends up on top.
   | { op: "copyLayers"; layers: { compId: number; id: number }[]; comp: ProjectItemTarget }
+  // Plan 0.10 feature 3 (project plans): nested defaults to true.
+  | { op: "duplicateComp"; ref: string; comp: { id: number }; name?: string; nested?: boolean }
   | { op: "replaceSource"; layer: LayerTarget; item: { id: number } }
   | { op: "replaceFootage"; item: ProjectItemTarget; file: string; sequence?: boolean }
   // Comp-target plans only (D24): patch the plan's target comp settings.
@@ -1560,6 +1562,14 @@ export function planOperations(
         above: op.above ?? null
       };
     if (op.op === "copyLayers") return { op: "copyLayers", layers: op.layers, comp: op.comp };
+    if (op.op === "duplicateComp")
+      return {
+        op: "duplicateComp",
+        ref: op.ref,
+        comp: op.comp,
+        name: op.name ?? null,
+        nested: op.nested ?? true
+      };
     if (op.op === "replaceSource") return { op: "replaceSource", layer: op.layer, item: op.item };
     if (op.op === "replaceFootage")
       return {
@@ -2098,6 +2108,7 @@ export function planProblem(
       importFile: ["ref", "file"],
       placeItem: ["ref", "item"],
       copyLayers: ["layers", "comp"],
+      duplicateComp: ["ref", "comp"],
       replaceSource: ["layer", "item"],
       replaceFootage: ["item", "file"]
     };
@@ -2146,115 +2157,120 @@ export function planProblem(
                   ? ["by", "frame"]
                   : op.op === "createComp"
                     ? ["name", "pixelAspect", "background"]
-                    : op.op === "createImage"
-                      ? own(op, "like")
-                        ? ["name", "position", "size"]
-                        : ["name", "size"]
-                      : op.op === "createCamera"
-                        ? ["name", "position", "pointOfInterest", "zoom", "oneNode"]
-                        : op.op === "createLight"
-                          ? ["name", "position", "pointOfInterest", "intensity", "color"]
-                          : op.op === "placeComp"
-                            ? ["name", "position", "startFrame", "above"]
-                            : op.op === "createShape" && op.shape === "rect"
-                              ? ["name", "roundness"]
-                              : op.op === "createShape" && op.shape === "star"
-                                ? ["name", "outerRoundness", "innerRoundness", "rotation"]
-                                : op.op === "createShape" && op.shape === "path"
-                                  ? ["name", "geometry", "contours", "fillRule"]
-                                  : op.op === "addEffect"
-                                    ? ["effectRef", "name", "params", "outputCycle"]
-                                    : op.op === "addMarkers"
-                                      ? ["replaceOwned"]
-                                      : op.op === "ownerAction"
-                                        ? ["ref", "name", "params"]
-                                        : op.op === "setLayerStyle"
-                                          ? [
-                                              ...BATCH_CONTRACT.layerStyles.writable[
-                                                op.style as LayerStyleName
-                                              ].fields,
-                                              ...((
-                                                BATCH_CONTRACT.layerStyles.refusedFields as Record<
-                                                  string,
-                                                  readonly string[]
-                                                >
-                                              )[op.style as string] ?? [])
-                                            ]
-                                          : op.op === "setExpression"
-                                            ? ["effect", "vector", "mask"]
-                                            : op.op === "setParent"
-                                              ? ["keep"]
-                                              : op.op === "centerAnchor"
-                                                ? ["frame"]
-                                                : op.op === "copyAnimation"
-                                                  ? ["properties", "timing", "expressions"]
-                                                  : op.op === "copyEffects"
-                                                    ? ["effects", "keys", "replace"]
-                                                    : op.op === "recolor"
-                                                      ? ["comps", "skipComps", "layers"]
-                                                      : op.op === "fitFont"
-                                                        ? ["keep", "respace", "frame"]
-                                                        : op.op === "addMask"
-                                                          ? ["ref"]
-                                                          : op.op === "createFolder"
-                                                            ? ["parent"]
-                                                            : op.op === "setCompSettings"
-                                                              ? []
-                                                              : op.op === "addShapeModifier"
-                                                                ? ["params", "group"]
-                                                                : op.op === "setKeyframes"
-                                                                  ? ["replace"]
-                                                                  : op.op === "setKeyEase"
-                                                                    ? [
-                                                                        "frames",
-                                                                        "ease",
-                                                                        "incoming",
-                                                                        "outgoing"
-                                                                      ]
-                                                                    : op.op === "precompose"
-                                                                      ? ["name", "moveAttributes"]
-                                                                      : op.op === "setTimeRemap"
-                                                                        ? ["keys"]
-                                                                        : op.op === "sequenceLayers"
-                                                                          ? [
-                                                                              "overlapFrames",
-                                                                              "startFrame"
-                                                                            ]
-                                                                          : op.op === "importFile"
+                    : op.op === "duplicateComp"
+                      ? ["name", "nested"]
+                      : op.op === "createImage"
+                        ? own(op, "like")
+                          ? ["name", "position", "size"]
+                          : ["name", "size"]
+                        : op.op === "createCamera"
+                          ? ["name", "position", "pointOfInterest", "zoom", "oneNode"]
+                          : op.op === "createLight"
+                            ? ["name", "position", "pointOfInterest", "intensity", "color"]
+                            : op.op === "placeComp"
+                              ? ["name", "position", "startFrame", "above"]
+                              : op.op === "createShape" && op.shape === "rect"
+                                ? ["name", "roundness"]
+                                : op.op === "createShape" && op.shape === "star"
+                                  ? ["name", "outerRoundness", "innerRoundness", "rotation"]
+                                  : op.op === "createShape" && op.shape === "path"
+                                    ? ["name", "geometry", "contours", "fillRule"]
+                                    : op.op === "addEffect"
+                                      ? ["effectRef", "name", "params", "outputCycle"]
+                                      : op.op === "addMarkers"
+                                        ? ["replaceOwned"]
+                                        : op.op === "ownerAction"
+                                          ? ["ref", "name", "params"]
+                                          : op.op === "setLayerStyle"
+                                            ? [
+                                                ...BATCH_CONTRACT.layerStyles.writable[
+                                                  op.style as LayerStyleName
+                                                ].fields,
+                                                ...((
+                                                  BATCH_CONTRACT.layerStyles
+                                                    .refusedFields as Record<
+                                                    string,
+                                                    readonly string[]
+                                                  >
+                                                )[op.style as string] ?? [])
+                                              ]
+                                            : op.op === "setExpression"
+                                              ? ["effect", "vector", "mask"]
+                                              : op.op === "setParent"
+                                                ? ["keep"]
+                                                : op.op === "centerAnchor"
+                                                  ? ["frame"]
+                                                  : op.op === "copyAnimation"
+                                                    ? ["properties", "timing", "expressions"]
+                                                    : op.op === "copyEffects"
+                                                      ? ["effects", "keys", "replace"]
+                                                      : op.op === "recolor"
+                                                        ? ["comps", "skipComps", "layers"]
+                                                        : op.op === "fitFont"
+                                                          ? ["keep", "respace", "frame"]
+                                                          : op.op === "addMask"
+                                                            ? ["ref"]
+                                                            : op.op === "createFolder"
+                                                              ? ["parent"]
+                                                              : op.op === "setCompSettings"
+                                                                ? []
+                                                                : op.op === "addShapeModifier"
+                                                                  ? ["params", "group"]
+                                                                  : op.op === "setKeyframes"
+                                                                    ? ["replace"]
+                                                                    : op.op === "setKeyEase"
+                                                                      ? [
+                                                                          "frames",
+                                                                          "ease",
+                                                                          "incoming",
+                                                                          "outgoing"
+                                                                        ]
+                                                                      : op.op === "precompose"
+                                                                        ? ["name", "moveAttributes"]
+                                                                        : op.op === "setTimeRemap"
+                                                                          ? ["keys"]
+                                                                          : op.op ===
+                                                                              "sequenceLayers"
                                                                             ? [
-                                                                                "as",
-                                                                                "sequence",
-                                                                                "frameRate",
-                                                                                "folder"
+                                                                                "overlapFrames",
+                                                                                "startFrame"
                                                                               ]
-                                                                            : op.op === "placeItem"
+                                                                            : op.op === "importFile"
                                                                               ? [
-                                                                                  "comp",
-                                                                                  "name",
-                                                                                  "position",
-                                                                                  "startFrame",
-                                                                                  "above"
+                                                                                  "as",
+                                                                                  "sequence",
+                                                                                  "frameRate",
+                                                                                  "folder"
                                                                                 ]
                                                                               : op.op ===
-                                                                                  "replaceFootage"
-                                                                                ? ["sequence"]
+                                                                                  "placeItem"
+                                                                                ? [
+                                                                                    "comp",
+                                                                                    "name",
+                                                                                    "position",
+                                                                                    "startFrame",
+                                                                                    "above"
+                                                                                  ]
                                                                                 : op.op ===
-                                                                                    "convertToShapes"
-                                                                                  ? ["ref"]
+                                                                                    "replaceFootage"
+                                                                                  ? ["sequence"]
                                                                                   : op.op ===
-                                                                                        "rename" ||
-                                                                                      op.op ===
-                                                                                        "renameItem"
-                                                                                    ? [
-                                                                                        "expressions"
-                                                                                      ]
+                                                                                      "convertToShapes"
+                                                                                    ? ["ref"]
                                                                                     : op.op ===
-                                                                                        "applyTemplate"
+                                                                                          "rename" ||
+                                                                                        op.op ===
+                                                                                          "renameItem"
                                                                                       ? [
-                                                                                          "params",
-                                                                                          "frame"
+                                                                                          "expressions"
                                                                                         ]
-                                                                                      : ["name"];
+                                                                                      : op.op ===
+                                                                                          "applyTemplate"
+                                                                                        ? [
+                                                                                            "params",
+                                                                                            "frame"
+                                                                                          ]
+                                                                                        : ["name"];
     const optionalFields =
       creation ||
       op.op === "addEffect" ||
@@ -2282,6 +2298,7 @@ export function planProblem(
       op.op === "sequenceLayers" ||
       op.op === "importFile" ||
       op.op === "replaceFootage" ||
+      op.op === "duplicateComp" ||
       op.op === "convertToShapes" ||
       op.op === "rename" ||
       op.op === "renameItem" ||
@@ -5111,6 +5128,16 @@ const operationSchemas = [
     },
     comp: targetSchema
   }),
+  objectSchema(
+    {
+      op: { const: "duplicateComp" },
+      ref: refSchema,
+      comp: targetSchema.oneOf[0],
+      name: nameSchema,
+      nested: { type: "boolean" }
+    },
+    ["name", "nested"]
+  ),
   objectSchema({
     op: { const: "replaceSource" },
     layer: targetSchema,
@@ -5298,6 +5325,7 @@ export const DETAIL_OPERATIONS = [
   "importFile",
   "placeItem",
   "copyLayers",
+  "duplicateComp",
   "replaceSource",
   "replaceFootage",
   "convertToShapes",

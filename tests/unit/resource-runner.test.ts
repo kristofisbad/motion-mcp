@@ -60,6 +60,8 @@ const shapeGeometryReport =
   "PASS CompiledShapeGeometry-SelfTest.jsx: 40 passed, 0 failed; AE 27.0\n";
 const fieldReport2Report = "PASS CompiledFieldReport2-SelfTest.jsx: 38 passed, 0 failed; AE 27.0\n";
 const motionChecksReport = "PASS CompiledMotionChecks-SelfTest.jsx: 30 passed, 0 failed; AE 27.0\n";
+const duplicateCompReport =
+  "PASS CompiledDuplicateComp-SelfTest.jsx: 26 passed, 0 failed; AE 27.0\n";
 const fixes010Report = "PASS CompiledFixes010-SelfTest.jsx: 22 passed, 0 failed; AE 27.0\n";
 const motionStyleReport = "PASS CompiledMotionStyle-SelfTest.jsx: 26 passed, 0 failed; AE 27.0\n";
 const gradientsReport = "PASS CompiledGradients-SelfTest.jsx: 30 passed, 0 failed; AE 27.0\n";
@@ -104,7 +106,8 @@ const allReports =
   fieldReport2Report +
   motionChecksReport +
   motionStyleReport +
-  fixes010Report;
+  fixes010Report +
+  duplicateCompReport;
 for (const [label, output, complete, failed] of [
   ["all complete", allReports, true, false],
   ["only baseline", planReport, false, true],
@@ -225,6 +228,7 @@ for (const [label, output, complete, failed] of [
   ["missing motion checks", allReports.replace(motionChecksReport, ""), false, true],
   ["missing motion style", allReports.replace(motionStyleReport, ""), false, true],
   ["missing 0.10 fixes", allReports.replace(fixes010Report, ""), false, true],
+  ["missing duplicateComp", allReports.replace(duplicateCompReport, ""), false, true],
   ["missing gradients", allReports.replace(gradientsReport, ""), false, true],
   [
     "trusted gradients FAIL",
@@ -401,7 +405,7 @@ for (const [label, output, complete, failed] of [
     assert.equal(released, complete);
     assert.equal(launched, true);
     assert.equal(dispatched.length, 1);
-    assert.equal(dispatched[0]!.filter((arg) => arg.endsWith("-SelfTest.jsx")).length, 41);
+    assert.equal(dispatched[0]!.filter((arg) => arg.endsWith("-SelfTest.jsx")).length, 42);
     assert.deepEqual(JSON.parse(writes.get("/fixture/.local/stage-2/selftest-owner.json")!), owner);
     const review = JSON.parse(writes.get("/fixture/.local/stage-2/native-session.json")!) as {
       knownHostCompletion: boolean;

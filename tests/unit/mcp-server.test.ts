@@ -416,7 +416,7 @@ test("capabilities come from the contracts and need no AE call", async () => {
   const { call } = await connect(ae);
   const capabilities = await call("ae_capabilities");
   assert.equal(capabilities.isError, false);
-  assert.equal(capabilities.data.operations.length, 84);
+  assert.equal(capabilities.data.operations.length, 85);
   assert.ok(capabilities.data.operations.includes("applyTemplate"));
   assert.ok(capabilities.data.operations.includes("createCamera"));
   assert.ok(capabilities.data.operations.includes("createLight"));

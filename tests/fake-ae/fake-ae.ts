@@ -3820,11 +3820,15 @@ export class FakeAe implements PlanHost {
           op.op === "renameItem" ||
           op.op === "importFile" ||
           op.op === "copyLayers" ||
+          op.op === "duplicateComp" ||
           op.op === "replaceFootage"
         )
           reject(
             "VALIDATION_FAILED",
-            op.op === "importFile" || op.op === "replaceFootage" || op.op === "copyLayers"
+            op.op === "importFile" ||
+              op.op === "replaceFootage" ||
+              op.op === "copyLayers" ||
+              op.op === "duplicateComp"
               ? op.op + " requires a project-targeted plan ({project: true, expectRevision})."
               : "Project housekeeping operations require a project-targeted plan ({project: true, expectRevision})."
           );
@@ -6022,6 +6026,9 @@ export class FakeAe implements PlanHost {
             if (existing.placeholder)
               reject("UNSUPPORTED", "replaceFootage refuses placeholder footage items.");
           }
+        } else if (op.op === "duplicateComp") {
+          simParent.set("ref:" + op.ref, simParentOf("id:" + op.comp.id));
+          this.compsInside(this.comp(op.comp.id), op.nested);
         } else if (op.op === "copyLayers") {
           const target = "id" in op.comp ? this.comp(op.comp.id) : undefined;
           for (const source of op.layers) {
@@ -6066,6 +6073,7 @@ export class FakeAe implements PlanHost {
       }
     }
     const copiedLayers: JsonValue[] = [];
+    const duplicatedComps: JsonValue[] = [];
     const compRefs: Record<string, number> = {},
       folderRefs: Record<string, number> = {},
       refs: Record<string, number> = {},
@@ -6389,6 +6397,51 @@ export class FakeAe implements PlanHost {
               usedIn: usedIn.slice(0, 100)
             });
           }
+        } else if (op.op === "duplicateComp") {
+          const copies = new Map<number, FakeComp>();
+          for (const source of this.compsInside(this.comp(op.comp.id), op.nested)) {
+            const copy = structuredClone(source);
+            copy.id = this.nextItemId++;
+            const names = new Set([...this.comps.values()].map((comp) => comp.name));
+            const base = (source.name ?? "Fake comp").replace(/ \d+$/, "");
+            let number = 2;
+            while (names.has(base + " " + number)) number += 1;
+            copy.name = copies.size === 0 && op.name !== null ? op.name : base + " " + number;
+            copy.comment = "AEMotionAgent:v1 task=" + batch.taskId;
+            const ids = new Map(copy.layers.map((layer) => [layer.id, this.nextId++]));
+            for (const layer of copy.layers) {
+              layer.id = ids.get(layer.id)!;
+              if (layer.parentId !== null) layer.parentId = ids.get(layer.parentId) ?? null;
+              if (layer.trackMatte)
+                layer.trackMatte = {
+                  ...layer.trackMatte,
+                  layerId: ids.get(layer.trackMatte.layerId)!
+                };
+            }
+            this.comps.set(copy.id, copy);
+            copies.set(source.id, copy);
+            itemIds.push(copy.id);
+          }
+          let relinkedLayers = 0;
+          for (const copy of copies.values())
+            for (const layer of copy.layers) {
+              const inner = copies.get(layer.sourceId ?? 0);
+              if (!op.nested || !inner) continue;
+              layer.sourceId = inner.id;
+              relinkedLayers += 1;
+            }
+          const top = copies.get(op.comp.id)!;
+          compRefs[op.ref] = top.id;
+          projectRefIds.set(op.ref, top.id);
+          duplicatedComps.push({
+            operationIndex: index,
+            comps: [...copies].map(([sourceId, copy]) => ({
+              sourceId,
+              compId: copy.id,
+              name: copy.name!
+            })),
+            relinkedLayers
+          });
         } else if (op.op === "copyLayers") {
           const target = this.comps.get(
             "ref" in op.comp ? projectRefIds.get(op.comp.ref)! : op.comp.id
@@ -6482,6 +6535,7 @@ export class FakeAe implements PlanHost {
           createdFolderRefs: folderRefs,
           movedLayerIds: {},
           ...(copiedLayers.length > 0 ? { copiedLayers } : {}),
+          ...(duplicatedComps.length > 0 ? { duplicatedComps } : {}),
           ...(copied.length > 0 ? { copied } : {}),
           ...(recolored.length > 0 ? { recolored } : {}),
           ...(createdImages.length > 0 ? { createdImages } : {}),
@@ -6496,6 +6550,18 @@ export class FakeAe implements PlanHost {
         ...(error ? { error } : {})
       }
     };
+  }
+  // duplicateComp: the comp and, when nested, every comp inside it, each once.
+  private compsInside(root: FakeComp, nested: boolean): FakeComp[] {
+    const list = [root];
+    for (const comp of list) {
+      if (!nested) break;
+      for (const layer of comp.layers) {
+        const inner = this.comps.get(layer.sourceId ?? 0);
+        if (inner && !list.includes(inner)) list.push(inner);
+      }
+    }
+    return list;
   }
   private applyFakeCreateImage(
     comp: FakeComp,
@@ -6853,11 +6919,15 @@ export class FakeAe implements PlanHost {
           op.op === "renameItem" ||
           op.op === "importFile" ||
           op.op === "copyLayers" ||
+          op.op === "duplicateComp" ||
           op.op === "replaceFootage"
         ) {
           reject(
             "VALIDATION_FAILED",
-            op.op === "importFile" || op.op === "replaceFootage" || op.op === "copyLayers"
+            op.op === "importFile" ||
+              op.op === "replaceFootage" ||
+              op.op === "copyLayers" ||
+              op.op === "duplicateComp"
               ? op.op + " requires a project-targeted plan ({project: true, expectRevision})."
               : "Project housekeeping operations require a project-targeted plan ({project: true, expectRevision})."
           );

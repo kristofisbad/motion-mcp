@@ -136,6 +136,7 @@ export function checkTargets(
       op.op !== "createComp" &&
       op.op !== "createFolder" &&
       op.op !== "importFile" &&
+      op.op !== "duplicateComp" &&
       op.op !== "addMask" &&
       op.op !== "addTextAnimator"
         ? createdRefs[op.ref]
