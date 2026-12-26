@@ -16,7 +16,7 @@ export const SCHEMA_VERSION = 1;
 // Mutations require the session-pinned protocol; refuse older read-only bridges.
 export const PROTOCOL = "ae-motion-agent/3";
 // Release version; tests keep it equal to the root package.json version.
-export const VERSION = "0.9.0";
+export const VERSION = "0.10.0";
 export const BRIDGE_HOST = "127.0.0.1";
 export const BRIDGE_PORT = 38422;
 // Loopback MCP endpoint the panel serves for other apps (Stage 19); figma-to-ae
