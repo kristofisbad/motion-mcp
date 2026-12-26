@@ -25,6 +25,9 @@ panel loads in After Effects 2024 or newer. A macOS installer is available.
 - Ready-made rigs in one step: AutoCarousel (2D/3D card carousels), Cascade
   (followers repeat a leader's animation with a delay) and ProxRig (layers
   react to a moving driver).
+- Save an animation you made as a template, approve it in the panel, and let
+  the AI use it on other layers.
+- Check its own motion: jumps, jitter, reading time and overlapping text.
 
 No AI image or video generation: everything is native After Effects content.
 
@@ -93,6 +96,14 @@ Expressions are off unless you turn them on in the panel: **⋯ → Allow
 expressions**. While off, the AI cannot write
 expressions.
 
+### Templates: your own animations
+
+Animate a layer, select it and ask the AI to save the animation as a template.
+It appears under **⋯ → Templates** as a draft: choose **Preview** to see it in a
+demo comp, then **Approve**. From then on the AI can use it on other layers.
+There are no ready-made templates. You can export a template as a file and
+import one; an imported template also starts as a draft.
+
 ### Skills: your own know-how
 
 A skill is a Markdown file with your rules for one kind of work, such as how
@@ -145,7 +156,8 @@ Tools: `ae_status`, `ae_capabilities`, `ae_list_comps`, `ae_list_items`,
 `ae_compare_frames`, `ae_motion_graph` (value and speed curves),
 `ae_analyze_motion` (your own timing and eases, measured from your comps),
 `ae_build_scene`, `ae_list_fonts`, `ae_list_effects`,
-`ae_describe_effect`, `ae_apply_plan` (with `dryRun`) and `ae_undo_last`
+`ae_describe_effect`, `ae_list_templates`, `ae_save_template`,
+`ae_apply_plan` (with `dryRun`) and `ae_undo_last`
 (explains the manual Ctrl+Z; it never runs Undo). The server also offers the
 [guides](guides/) as MCP resources and prompts.
 
@@ -176,15 +188,6 @@ Unsupported state is refused rather than approximated.
 | `AE_BUSY`                               | Close any After Effects dialog and wait for the running task; then ask again.                               |
 | `TIMEOUT` or `partialChanges: true`     | Check After Effects for a dialog, then inspect again. Never repeat the plan blindly; one Ctrl+Z reverts it. |
 | `STALE_STATE` after a restart           | Expected: inspect again. Old layer IDs and revisions are invalid in a new session.                          |
-
-## Roadmap
-
-- Motion checks (built, in the next release): automatic checks of timing and
-  motion quality.
-- Ask before applying (built, in the next release): a panel switch that shows
-  each plan for your OK first.
-- Your own templates (built, in the next release): save an animation you made,
-  approve it in the panel, and the AI can use it on other layers.
 
 ## Development
 

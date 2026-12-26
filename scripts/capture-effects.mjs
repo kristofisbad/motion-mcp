@@ -19,7 +19,7 @@ import {
 const root = resolve(import.meta.dirname, "..");
 const local = resolve(root, ".local/stage-9b");
 const target = resolve(root, "packages/contracts/src/effect-catalog.json");
-// The ES3 host's allowlist: only these effect matchNames are ever added (§6.12).
+// The ES3 host's allowlist: only these effect matchNames are ever added (safety invariant 12).
 const namesTarget = resolve(root, "packages/contracts/src/effect-names.json");
 
 function readLines(file) {
