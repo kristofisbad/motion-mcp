@@ -11,7 +11,7 @@ import {
   BUILT_IN_CATEGORIES,
   EXCLUDED_MATCH_NAMES,
   buildEffectCatalog
-} from "../../scripts/effect-catalog.mjs";
+} from "../../scripts/lib/effect-catalog.mjs";
 
 test("the tracked catalog is valid, built-in only and captured in AE 26.5", () => {
   assert.equal(effectCatalogProblem(EFFECT_CATALOG), undefined);

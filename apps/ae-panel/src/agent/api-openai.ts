@@ -7,7 +7,7 @@ import {
   redirectMessage,
   UNREACHABLE_CUSTOM_HINT,
   type KeyConfig
-} from "../../../../scripts/api-providers.mjs";
+} from "../../../../scripts/lib/api-providers.mjs";
 import {
   interruptedReply,
   isBrokenStream,

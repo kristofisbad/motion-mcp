@@ -22,8 +22,8 @@ import {
   parseKeyFile,
   validModelId,
   type KeyConfig
-} from "../../../../scripts/api-providers.mjs";
-import { DEFAULT_CLAUDE_MODEL, knownClaudeModel } from "../../../../scripts/claude-models.mjs";
+} from "../../../../scripts/lib/api-providers.mjs";
+import { DEFAULT_CLAUDE_MODEL, knownClaudeModel } from "../../../../scripts/lib/claude-models.mjs";
 import { formatUserInstructions } from "./instructions";
 import { PANEL_MODELS, panelPrompt } from "./runner";
 import { ALL_THINKING_LEVELS, type ThinkingLevel } from "./thinking";

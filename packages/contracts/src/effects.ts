@@ -1,5 +1,5 @@
 // Stage 9b effect catalog: built-in AE effects captured in real AE 26.5 by
-// scripts/capture-effects.mjs. Every effect matchName the product offers comes
+// scripts/ae/capture-effects.mjs. Every effect matchName the product offers comes
 // from this data (§6.12); at runtime only entries AE still lists are offered.
 import catalogData from "./effect-catalog.json";
 

@@ -1,9 +1,9 @@
 # Third-party notices
 
 The `dist/` bundles built by `scripts/build.mjs` include the npm packages listed
-below. `scripts/bundled-packages.mjs` derives the list from esbuild's metafile
+below. `scripts/lib/bundled-packages.mjs` derives the list from esbuild's metafile
 (written to `.build/bundled-packages.json` during the build), and
-`tests/unit/third-party-notices.test.ts` fails when a bundled package is missing
+`tests/unit/setup/third-party-notices.test.ts` fails when a bundled package is missing
 here or its licence is not MIT, ISC, BSD-2-Clause, BSD-3-Clause, Apache-2.0, 0BSD or Unlicense.
 Licence texts are copied verbatim from each package's `LICENSE*` file in
 `node_modules`.

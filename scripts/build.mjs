@@ -3,17 +3,17 @@ import { build } from "esbuild";
 import { cp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { BUNDLE_TARGETS, bundledPackages } from "./bundled-packages.mjs";
+import { BUNDLE_TARGETS, bundledPackages } from "./lib/bundled-packages.mjs";
 import {
   checkOwnerActionCollisions,
   copyOwnerActionFfx,
   loadOwnerActionBundles
-} from "./owner-actions.mjs";
+} from "./ae/owner-actions.mjs";
 
 const root = resolve(import.meta.dirname, "..");
 await rm(resolve(root, "dist"), { recursive: true, force: true });
 await mkdir(resolve(root, ".build"), { recursive: true });
-// The bundle targets live in scripts/bundled-packages.mjs so the notices
+// The bundle targets live in scripts/lib/bundled-packages.mjs so the notices
 // test replays the same set; metafile analysis feeds .build/bundled-packages.json.
 const buildTarget = async (target) => {
   await mkdir(dirname(resolve(root, target.outfile)), { recursive: true });

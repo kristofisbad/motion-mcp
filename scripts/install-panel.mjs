@@ -2,10 +2,10 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { resolve, join } from "node:path";
-import { localToken } from "./pairing.mjs";
-import { installPanel } from "./install-artifacts.mjs";
-import { buildPanelAgentConfig, codexConfigToml, panelAgentMessage } from "./codex-config.mjs";
-import { powershellPath } from "./windows-tool-path.mjs";
+import { localToken } from "./lib/pairing.mjs";
+import { installPanel } from "./lib/install-artifacts.mjs";
+import { buildPanelAgentConfig, codexConfigToml, panelAgentMessage } from "./lib/codex-config.mjs";
+import { powershellPath } from "./lib/windows-tool-path.mjs";
 
 const root = resolve(import.meta.dirname, "..");
 const windows = JSON.parse(

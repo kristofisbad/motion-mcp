@@ -12,9 +12,9 @@ import {
   resolveKeyFile,
   WSL_API_KEY_FILE,
   writeKeyFileAtomically
-} from "./api-key-path.mjs";
-import { setupApiKey } from "./api-key-setup.mjs";
-import { parseKeyFile } from "./api-providers.mjs";
+} from "./lib/api-key-path.mjs";
+import { setupApiKey } from "./lib/api-key-setup.mjs";
+import { parseKeyFile } from "./lib/api-providers.mjs";
 
 function resolveKeyFileOrExit() {
   try {

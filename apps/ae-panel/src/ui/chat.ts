@@ -11,13 +11,13 @@ import {
   type ModelCaps,
   type ThinkingLevel
 } from "../agent/thinking";
-import { sameServer, validModelId } from "../../../../scripts/api-providers.mjs";
+import { sameServer, validModelId } from "../../../../scripts/lib/api-providers.mjs";
 import {
   CLAUDE_MODELS,
   CREDITS_CLAUDE_MODEL,
   EARLIER_CLAUDE_MODELS,
   knownClaudeModel
-} from "../../../../scripts/claude-models.mjs";
+} from "../../../../scripts/lib/claude-models.mjs";
 import { icon, type IconName } from "./icons";
 
 export interface CompEntry {

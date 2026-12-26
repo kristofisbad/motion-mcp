@@ -3,9 +3,9 @@
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { resolve } from "node:path";
-import { pairingSource } from "./pairing-source.mjs";
-import { expressionsOn } from "./settings-path.mjs";
-import { native, root, windowsNode } from "./windows-node.mjs";
+import { pairingSource } from "./lib/pairing-source.mjs";
+import { expressionsOn } from "./lib/settings-path.mjs";
+import { native, root, windowsNode } from "./lib/windows-node.mjs";
 
 const bundle = resolve(root, "dist/mcp-server.cjs");
 if (!existsSync(bundle)) throw new Error("Run npm run build first.");

@@ -3,7 +3,7 @@
 // minutes (younger ones may belong to a request still running in AE).
 import { readdir, rm, stat } from "node:fs/promises";
 import { join, resolve } from "node:path";
-import { windowsTemp } from "./ae-session.mjs";
+import { windowsTemp } from "./ae/ae-session.mjs";
 
 const root = resolve(import.meta.dirname, "..");
 const IN_USE_MS = 10 * 60 * 1000;

@@ -10,7 +10,7 @@ import { homedir } from "node:os";
 import { posix, win32 } from "node:path";
 import { MCP_HTTP_PORT } from "@motion-mcp/contracts";
 import { userDataDir, userPaths } from "@motion-mcp/core";
-import { codexConfigToml } from "../../../../scripts/codex-config.mjs";
+import { codexConfigToml } from "../../../../scripts/lib/codex-config.mjs";
 import { PANEL_CHAT_HEADER, PANEL_CHAT_HEADER_VALUE } from "./approval";
 
 /**

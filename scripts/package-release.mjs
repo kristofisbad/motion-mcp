@@ -4,7 +4,7 @@ import { cp, lstat, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "nod
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { BUNDLE_ID, PANEL_FILES } from "./install-artifacts.mjs";
+import { BUNDLE_ID, PANEL_FILES } from "./lib/install-artifacts.mjs";
 
 export { BUNDLE_ID, PANEL_FILES };
 

@@ -28,8 +28,8 @@ import {
   type TemplatePaths,
   type UserSkill
 } from "@motion-mcp/core";
-import { writeKeyFileAtomically } from "../../../../scripts/api-key-path.mjs";
-import { CLAUDE_MODELS, knownClaudeModel } from "../../../../scripts/claude-models.mjs";
+import { writeKeyFileAtomically } from "../../../../scripts/lib/api-key-path.mjs";
+import { CLAUDE_MODELS, knownClaudeModel } from "../../../../scripts/lib/claude-models.mjs";
 // Pure data plus function bodies at load (no Node 17+ API runs at import), so
 // the CEP node16 bundle can share the model-id rule with the agent process.
 import {
@@ -42,7 +42,7 @@ import {
   validModelId,
   type KeyConfig,
   type ProviderId
-} from "../../../../scripts/api-providers.mjs";
+} from "../../../../scripts/lib/api-providers.mjs";
 import { readPairing } from "../bridge/embedded";
 import { openApprovalTurn } from "./approval";
 import {
@@ -1141,7 +1141,7 @@ export function createAgent(
       if (model === currentModel()) return;
       if (backend !== "subscription") {
         // Any model id the provider accepts (the model-id rule of
-        // scripts/api-providers.mjs), not only the four Claude models.
+        // scripts/lib/api-providers.mjs), not only the four Claude models.
         if (model !== null && !validModelId(model)) throw new Error("Unknown model.");
         restartWith({ ...config, [backend === "api" ? "apiModel" : "codexModel"]: model });
       } else {

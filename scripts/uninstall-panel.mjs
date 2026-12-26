@@ -2,8 +2,8 @@
 // the repository pairing token, audit logs and every other extension.
 import { execFileSync } from "node:child_process";
 import { join } from "node:path";
-import { uninstallPanel } from "./install-artifacts.mjs";
-import { powershellPath } from "./windows-tool-path.mjs";
+import { uninstallPanel } from "./lib/install-artifacts.mjs";
+import { powershellPath } from "./lib/windows-tool-path.mjs";
 
 const appData = execFileSync(
   powershellPath(),

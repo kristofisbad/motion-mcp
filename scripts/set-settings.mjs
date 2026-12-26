@@ -8,7 +8,7 @@ import {
   readSettingsFile,
   resolveSettingsFile,
   writeSettingsFile
-} from "./settings-path.mjs";
+} from "./lib/settings-path.mjs";
 
 const [name, value] = process.argv.slice(2);
 if (name !== undefined && (name !== "expressions" || (value !== "on" && value !== "off"))) {

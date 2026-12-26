@@ -16,7 +16,7 @@ import {
   setExpressionsOverride,
   userPaths
 } from "@motion-mcp/core";
-import type { KeyConfig } from "../../../../scripts/api-providers.mjs";
+import type { KeyConfig } from "../../../../scripts/lib/api-providers.mjs";
 import { createAeMcpServer, type ApproveProvider } from "../../../mcp-server/src/server";
 import { ownBridgeToken, readPairing } from "../bridge/embedded";
 import { panelApproval } from "./approval";
