@@ -250,11 +250,26 @@ test("rendering the same frames of an unchanged comp again returns no new images
   const renders = ae.requests.filter((request) => request.method === "renderFrame").length;
   const again = await call("ae_render_frame", { compId: 12, frames: [0], maxSize: 256 });
   assert.equal(again.content.filter((item) => item.type === "image").length, 0);
-  assert.equal(JSON.parse((again.content[0] as { text: string }).text).unchanged, true);
+  const againBody = JSON.parse((again.content[0] as { text: string }).text);
+  assert.equal(againBody.unchanged, true);
+  assert.match(againBody.warnings.join(" "), /force: true/);
   assert.equal(ae.requests.filter((request) => request.method === "renderFrame").length, renders);
   // Another frame still renders.
   const other = await call("ae_render_frame", { compId: 12, frames: [5], maxSize: 256 });
   assert.equal(other.content.filter((item) => item.type === "image").length, 1);
+  // force: true renders the same frames again.
+  const forced = await call("ae_render_frame", {
+    compId: 12,
+    frames: [0],
+    maxSize: 256,
+    force: true
+  });
+  assert.equal(forced.content.filter((item) => item.type === "image").length, 1);
+  assert.notEqual(JSON.parse((forced.content[0] as { text: string }).text).unchanged, true);
+  assert.equal(
+    ae.requests.filter((request) => request.method === "renderFrame").length,
+    renders + 2
+  );
 });
 
 function patchIhdr(png: Uint8Array, mutate: (ihdr: Uint8Array) => void): Uint8Array {

@@ -764,6 +764,122 @@ test("compilePlan and dryRun run batchProblem to refuse invalid project and copy
   assert.equal(dupTarget.error?.code, "INVALID_VALUE");
 });
 
+test("dry run warns that the rename expression guard only runs when the plan is applied", async () => {
+  const ae = new FakeAe();
+  const l1 = ae.addLayerTo(12, "shape", "One");
+  const comp = await capturePlanContext(ae, 12);
+  const proj = await captureProjectContext(ae);
+  const compPlan = (operations: unknown[], requestId: string) =>
+    applyPlan(
+      ae,
+      {
+        schemaVersion: 1,
+        target: { compId: 12, expectRevision: comp.revision },
+        intent: "Dry run rename warning",
+        assumptions: [],
+        operations
+      } as unknown as EditPlan,
+      comp,
+      { dryRun: true, requestId }
+    );
+  const projPlan = (operations: unknown[], requestId: string) =>
+    applyPlan(
+      ae,
+      {
+        schemaVersion: 1,
+        target: { project: true, expectRevision: proj.revision },
+        intent: "Dry run rename warning",
+        assumptions: [],
+        operations
+      } as unknown as EditPlan,
+      proj,
+      { dryRun: true, requestId }
+    );
+  const guardWarning = (warnings: string[]) =>
+    warnings.some((warning) => /rename guard only when the plan is applied/.test(warning));
+
+  const withRename = await compPlan(
+    [{ op: "rename", layer: { id: l1.id }, name: "Two" }],
+    "dry-rename"
+  );
+  assert.equal(withRename.status, "ok", JSON.stringify(withRename.error));
+  assert.ok(guardWarning(withRename.warnings), JSON.stringify(withRename.warnings));
+
+  const withRenameItem = await projPlan(
+    [{ op: "renameItem", item: { id: 12 }, name: "Renamed comp" }],
+    "dry-rename-item"
+  );
+  assert.equal(withRenameItem.status, "ok", JSON.stringify(withRenameItem.error));
+  assert.ok(guardWarning(withRenameItem.warnings), JSON.stringify(withRenameItem.warnings));
+
+  const withoutRename = await compPlan(
+    [{ op: "duplicate", layer: { id: l1.id }, ref: "copy", name: "Copy" }],
+    "dry-no-rename"
+  );
+  assert.equal(withoutRename.status, "ok", JSON.stringify(withoutRename.error));
+  assert.ok(!guardWarning(withoutRename.warnings), JSON.stringify(withoutRename.warnings));
+});
+
+test("Node and ES3 refuse copyAnimation onto a same-plan duplicate of an expression-driven layer", async () => {
+  // Field report 3: the host preflight skipped every structure check when the
+  // destination was a {ref} made by duplicate earlier in the plan, so the
+  // mismatch surfaced only mid-apply. Node always validated the clone's
+  // model; the host now checks the origin too. Both refuse before any write.
+  const operations = (origin: unknown, src: unknown, to: unknown) => [
+    { op: "duplicate", layer: origin, ref: "copy", name: "copy" },
+    {
+      op: "copyAnimation",
+      from: src,
+      to: [to],
+      properties: ["ADBE Transform Group/ADBE Position"],
+      timing: false,
+      expressions: false
+    }
+  ];
+
+  // Node side: plan validation against the fake AE.
+  const ae = new FakeAe();
+  const origin = ae.addLayerTo(12, "text", "Origin");
+  const src = ae.addLayerTo(12, "text", "Src");
+  const position = origin.properties.find((entry) => entry.path[1] === "ADBE Position")!;
+  position.expressionEnabled = true;
+  position.expression = "time";
+  const context = await capturePlanContext(ae, 12);
+  const nodeResult = await applyPlan(
+    ae,
+    {
+      schemaVersion: 1,
+      target: { compId: 12, expectRevision: context.revision },
+      intent: "Copy onto duplicate parity",
+      assumptions: [],
+      operations: operations({ id: origin.id }, { id: src.id }, { ref: "copy" })
+    } as unknown as EditPlan,
+    context,
+    { requestId: "parity-copy-duplicate" }
+  );
+  assert.equal(nodeResult.error?.code, "UNSUPPORTED", JSON.stringify(nodeResult));
+
+  // ES3 host side: the same plan shape against the native stub.
+  const f = nativeVm();
+  f.evaluate(
+    "var src = makeLayer('text'); src.name = 'Src'; src.id = 555; allLayers.unshift(src);" +
+      "user.transforms['ADBE Position'].expression = 'time';"
+  );
+  const revision = f.call("inspectComp", { compId: 12 }).revision!;
+  const hostResult = f.call("applyBatch", {
+    batch: {
+      schemaVersion: 1,
+      taskId: "parity_copy",
+      summary: "Copy onto duplicate parity",
+      compId: 12,
+      expectRevision: revision,
+      operations: operations({ id: 431 }, { id: 555 }, { ref: "copy" })
+    }
+  });
+  assert.equal(hostResult.error?.code, "UNSUPPORTED", JSON.stringify(hostResult));
+  assert.equal(hostResult.error?.partialChanges, false);
+});
+
 test("plan-executor rejects copyAnimation/copyEffects when host reports wrong explicit {compId, layerId} pairs", async () => {
   let swapId = 0;
   class LyingCopyHost extends FakeAe {

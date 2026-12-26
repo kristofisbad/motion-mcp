@@ -3,13 +3,14 @@
 import { execFileSync } from "node:child_process";
 import { homedir } from "node:os";
 import { posix, win32 } from "node:path";
+import { powershellPath } from "./windows-tool-path.mjs";
 
 export const USER_DATA_FOLDER = "ae-motion-agent";
 
 function readWindowsAppData() {
   try {
     return execFileSync(
-      "powershell.exe",
+      powershellPath(),
       ["-NoProfile", "-NonInteractive", "-Command", "$env:APPDATA"],
       { encoding: "utf8", timeout: 15_000, stdio: ["ignore", "pipe", "pipe"] }
     ).trim();

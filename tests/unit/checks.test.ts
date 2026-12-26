@@ -43,6 +43,9 @@ test("structural warnings judge the last in-range frame only", () => {
     /mostly off-screen \(37% visible\)/
   );
   assert.deepEqual(structuralWarnings(report([frame(15, [1500, 100, 2000, 200])])), []);
+  // A cover background larger than the comp: less than half of itself is
+  // inside, but the visible part covers the whole comp, so it is not reported.
+  assert.deepEqual(structuralWarnings(report([frame(15, [-240, -460, 2160, 1540])])), []);
   assert.match(
     structuralWarnings(report([frame(0, [0, 0, 10, 10], 0), frame(20, [0, 0, 10, 10], 0)]))[0]!,
     /opacity 0\) at frame 20/
@@ -226,6 +229,45 @@ test("ES3 checkLayers composes anchor, scale, rotation, position and parents", (
   assert.deepEqual([left, top, right, bottom], [800, 600, 1000, 800]);
 });
 
+test("ES3 checkLayers reports the drawn scale of file footage only", () => {
+  const context = createContext({});
+  runInContext(nativeStub, context);
+  runInContext(hostSource(), context);
+  runInContext(
+    `var clip = new FootageItem(); clip.id = nextItemId++; clip.name = "clip.png";
+     clip.width = 100; clip.height = 100; clip.pixelAspect = 1; clip.duration = 2; clip.usedIn = [];
+     var fileSource = new FileSource(); fileSource.file = new File("C:\\\\media\\\\clip.png");
+     clip.mainSource = fileSource; clip.parentFolder = rootFolder;
+     nativeItems.push(clip); app.project.numItems = nativeItems.length;
+     var footage = makeLayer("footage"); footage.id = 600; footage.name = "Clip"; footage.source = clip;
+     allLayers.push(footage); footage.transforms['ADBE Scale'].value = [180, 180, 100];
+     var solidLayer = makeLayer("footage"); solidLayer.id = 601; solidLayer.name = "Solid";
+     solidLayer.source = nativeSource("Solid", [100, 100], [1, 1, 1], 1); allLayers.push(solidLayer);
+     solidLayer.transforms['ADBE Scale'].value = [180, 180, 100];
+     var collapsing = makeLayer("footage"); collapsing.id = 602; collapsing.name = "Collapse";
+     collapsing.source = clip; allLayers.push(collapsing);
+     collapsing.transforms['ADBE Scale'].value = [180, 180, 100];
+     collapsing.collapseTransformation = true;`,
+    context
+  );
+  const json = JSON.stringify({
+    schemaVersion: 1,
+    requestId: "check_scale",
+    method: "checkLayers",
+    params: { compId: 12, layerIds: [600, 601, 602], frames: [0] }
+  });
+  const result = JSON.parse(
+    runInContext("$.global.AEMotionAgent.execute(" + JSON.stringify(json) + ")", context) as string
+  ) as HostResult;
+  assert.equal(result.status, "ok", result.error?.message);
+  const layers = (result.data as { layers: Record<string, unknown>[] }).layers;
+  // File footage at 180%: the largest matrix column length over the frames.
+  assert.ok(Math.abs((layers[0]!.maxScale as number) - 1.8) < 0.0001, JSON.stringify(layers[0]));
+  // Solids and collapse-transformed layers are not measured.
+  assert.equal(layers[1]!.maxScale, null);
+  assert.equal(layers[2]!.maxScale, null);
+});
+
 test("a layer that fades in after the checked frame is not reported invisible", () => {
   const invisible = report([frame(1, [0, 0, 10, 10], 0)]);
   assert.match(structuralWarnings(invisible)[0]!, /opacity 0\) at frame 1/);
@@ -266,7 +308,7 @@ test("a layer that fades in after the checked frame is not reported invisible", 
     { t: 7 }
   );
   assert.deepEqual(structuralWarnings(invisible, written), []);
-  // A fade that ends at 0 is still reported.
+  // A normal fade-out (an earlier key above 0) is not reported either.
   const fadeOut = opacityKeys(
     null,
     [
@@ -282,7 +324,35 @@ test("a layer that fades in after the checked frame is not reported invisible", 
     ],
     { t: 7 }
   );
-  assert.equal(structuralWarnings(invisible, fadeOut).length, 1);
+  assert.deepEqual(structuralWarnings(invisible, fadeOut), []);
+  // Keys that never rise above 0 still are.
+  const alwaysZero = opacityKeys(
+    null,
+    [
+      {
+        op: "setKeyframes",
+        layer: { ref: "t" },
+        path: ["ADBE Transform Group", "ADBE Opacity"],
+        keys: [
+          { frame: 0, value: 0, ease: "linear" },
+          { frame: 1, value: 0, ease: "linear" }
+        ]
+      } as never
+    ],
+    { t: 7 }
+  );
+  assert.equal(structuralWarnings(invisible, alwaysZero).length, 1);
+});
+
+test("footage drawn above its source pixels is reported once", () => {
+  assert.match(
+    structuralWarnings(report([frame(3, [0, 0, 10, 10])], { maxScale: 1.8 }))[0]!,
+    /Check: layer "Title" \(7\) is drawn at 180% of its source pixels, so it will look soft\./
+  );
+  // At or below the 1.2 threshold, without a matrix, or unreported: no warning.
+  assert.deepEqual(structuralWarnings(report([frame(3, [0, 0, 10, 10])], { maxScale: 1.2 })), []);
+  assert.deepEqual(structuralWarnings(report([frame(3, [0, 0, 10, 10])], { maxScale: null })), []);
+  assert.deepEqual(structuralWarnings(report([frame(3, [0, 0, 10, 10])])), []);
 });
 
 test("check targets include a created image ref", () => {
@@ -290,6 +360,51 @@ test("check targets include a created image ref", () => {
     { op: "createImage", ref: "pic", file: "C:\\a.png", position: [0, 0] }
   ] as unknown as BatchOperation[];
   assert.deepEqual(checkTargets(ops, { pic: 77 }), [77]);
+});
+
+test("applyPlan warns when file footage is drawn above its source pixels", async () => {
+  const ae = new FakeAe();
+  const clip = ae.addFootage("clip.png");
+  const layer = ae.addLayer("footage");
+  layer.sourceId = clip.id;
+  const scaled = await apply(
+    ae,
+    [
+      {
+        op: "setProperty",
+        layer: { id: layer.id },
+        property: "scale",
+        value: [180, 180]
+      }
+    ],
+    "check_scale"
+  );
+  assert.equal(scaled.status, "ok", scaled.error?.message);
+  assert.ok(
+    scaled.warnings.some((warning) => /drawn at 180% of its source pixels/.test(warning)),
+    scaled.warnings.join("\n")
+  );
+  // A solid at the same scale draws cleanly: no warning.
+  const solid = ae.addFootage("Solid", ae.rootFolderId, true);
+  const solidLayer = ae.addLayer("footage");
+  solidLayer.sourceId = solid.id;
+  const solidResult = await apply(
+    ae,
+    [
+      {
+        op: "setProperty",
+        layer: { id: solidLayer.id },
+        property: "scale",
+        value: [180, 180]
+      }
+    ],
+    "check_solid_scale"
+  );
+  assert.equal(solidResult.status, "ok", solidResult.error?.message);
+  assert.ok(
+    !solidResult.warnings.some((warning) => /source pixels/.test(warning)),
+    solidResult.warnings.join("\n")
+  );
 });
 
 // Regression (review item 6): a ref-less convertToShapes is checked at the

@@ -188,6 +188,15 @@ export function expressionTextProblem(source: string): string | undefined {
     if (c === "\\") return "Backslash escapes outside strings are not supported.";
     if (c === "#" || c === "@")
       return "Directives (#include, @include, @target) are not supported.";
+    // V8 reads <!-- as a line comment anywhere and --> at a line start, so the
+    // scanner and the engine would disagree about what is code.
+    if (c === "<" && source.startsWith("<!--", i))
+      return "HTML-like comment openers (<!--) are not supported in expressions.";
+    if (c === "-" && source.startsWith("-->", i))
+      return (
+        "HTML-like comment closers (-->) are not supported in expressions; " +
+        "write a space, for example n-- > 0."
+      );
     if (identStart(c)) {
       let j = i + 1;
       while (j < n && identPart(source[j]!)) j += 1;

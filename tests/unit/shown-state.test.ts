@@ -254,6 +254,102 @@ test("a separated Position leader that follows its keyed X is not a change", () 
   assert.equal(edited.kind, "refuse");
 });
 
+test("an exact revision still compares what was shown", () => {
+  const first = read(1, [layer(1), layer(2), layer(3)]);
+  const state = shown(first);
+  // The client learned the current revision without inspecting anything (an
+  // ae_status-style read), but the user changed shown layer 2 since: an exact
+  // revision must not let a plan on it through blindly.
+  const now = read(1, [layer(1), layer(2, { name: "Owner edit" }), layer(3)]);
+  const onTwo = state.check(plan(now, [move(2)]), now);
+  assert.equal(onTwo.kind, "refuse");
+  assert.match(message(onTwo), /2 \(name\)/);
+  // A plan on an unchanged shown layer applies, noting the changed other.
+  const onOne = state.check(plan(now, [move(1)]), now);
+  assert.equal(onOne.kind, "current");
+  assert.match(onOne.kind === "current" ? onOne.notes.join(" ") : "", /inspected them: 2\./);
+  // Never-inspected layers and comp settings do not refuse an exact revision.
+  const partial = new ShownState();
+  partial.showLayers(12, { hostSessionId: "h1", revision: first.revision, layers: [layer(1)] });
+  const twoLayers = read(1, [layer(1), layer(2)]);
+  assert.notEqual(partial.check(plan(twoLayers, [move(2)]), twoLayers).kind, "refuse");
+  // An unchanged comp with an exact revision returns no notes.
+  const clean = shown(first).check(plan(first, [move(1)]), first);
+  assert.equal(clean.kind, "strict");
+});
+
+test("an exact revision never starts refusing layers that were not shown", () => {
+  const first = read(1, [layer(1)]);
+  const state = new ShownState();
+  state.showLayers(12, { hostSessionId: "h1", revision: first.revision, layers: [layer(1)] });
+  const now = read(1, [layer(1, { name: "Owner edit" }), layer(2)]);
+  assert.equal(state.check(plan(now, [move(1)]), now).kind, "refuse");
+  // The refusal (and a note) about layer 1 leaves layer 2 usable, twice.
+  assert.notEqual(state.check(plan(now, [move(2)]), now).kind, "refuse");
+  assert.notEqual(state.check(plan(now, [move(2)]), now).kind, "refuse");
+});
+
+test("an applied plan never takes over a stack order the user changed", () => {
+  const first = read(1, [layer(1), layer(2), layer(3)]);
+  const state = shown(first);
+  const before = read(2, [layer(3), layer(1), layer(2)]);
+  const after = read(3, [layer(3), layer(1, { startTime: 2 }), layer(2)]);
+  assert.equal(state.check(plan(before, [move(1)]), before).kind, "current");
+  state.applied(12, plan(before, [move(1)]), before, [1], after);
+  const order = { op: "setOrder", layer: { id: 1 }, index: 1 } as never;
+  assert.equal(state.check(plan(after, [order]), after).kind, "refuse");
+});
+
+test("an applied plan refreshes its own side effects but never launders a drift", () => {
+  const first = read(1, [layer(1), layer(2), layer(3)]);
+  const planA = plan(first, [move(1)]);
+  // Plan A touched layer 1 and changed layer 3 as an unreported side effect.
+  const state = shown(first);
+  const before = read(2, [layer(1), layer(2), layer(3)]);
+  const after = read(3, [layer(1, { startTime: 2 }), layer(2), layer(3, { name: "Side effect" })]);
+  state.applied(12, planA, before, [1], after);
+  // Plan B with A's result revision (exact) on the side-effect layer applies.
+  assert.notEqual(state.check(plan(after, [move(3)]), after).kind, "refuse");
+  // A layer that had already drifted before the plan stays stale.
+  const drifted = shown(first);
+  const beforeDrift = read(2, [layer(1), layer(2), layer(3, { name: "Owner edit" })]);
+  const afterDrift = read(3, [
+    layer(1, { startTime: 2 }),
+    layer(2),
+    layer(3, { name: "Owner edit 2" })
+  ]);
+  drifted.applied(12, planA, beforeDrift, [1], afterDrift);
+  const onThree = drifted.check(plan(afterDrift, [move(3)]), afterDrift);
+  assert.equal(onThree.kind, "refuse");
+  assert.match(message(onThree), /3 \(name\)/);
+});
+
+test("a keyed style property follows its animation digest, not the playhead", () => {
+  const styled = (size: number, digest: string) =>
+    layer(1, { styles: { outerGlow: { enabled: true, size, animated: { size: digest } } } });
+  const first = read(1, [styled(12, "aaa")]);
+  const state = shown(first);
+  // Scrubbing moves the current value but not the digest: not a change.
+  assert.equal(state.check(plan(first, [move(1)]), read(2, [styled(40, "aaa")])).kind, "current");
+  // A real key edit changes the digest: refused, naming the styles section.
+  assert.match(
+    message(state.check(plan(first, [move(1)]), read(3, [styled(40, "bbb")]))),
+    /1 \(styles\)/
+  );
+  // A static style property still compares its value directly.
+  const plain = (size: number) => layer(1, { styles: { outerGlow: { enabled: true, size } } });
+  const staticFirst = read(1, [plain(12)]);
+  const staticState = shown(staticFirst);
+  assert.equal(
+    staticState.check(plan(staticFirst, [move(1)]), read(2, [plain(12)])).kind,
+    "current"
+  );
+  assert.match(
+    message(staticState.check(plan(staticFirst, [move(1)]), read(3, [plain(40)]))),
+    /1 \(styles\)/
+  );
+});
+
 test("a comp read that details every layer clears the unseen state", () => {
   const first = read(1, [layer(1), layer(2)]);
   const state = shown(first);
@@ -444,4 +540,62 @@ test("the path hash detects unseen vertex edits but never reaches the AI", async
   const applied = await call("ae_apply_plan", target(12, main.revision, [move(other.id)]));
   assert.equal(applied.status, "ok", JSON.stringify(applied.error));
   assert.match(applied.warnings.join(" "), new RegExp("inspected them: " + shaped.id + "\\b"));
+});
+
+test("an exact revision refuses a shown layer the user changed, notes it for others", async () => {
+  const ae = new FakeAe();
+  const five = ae.addLayer("shape");
+  const six = ae.addLayer("shape");
+  const call = await connect(ae);
+  await call("ae_inspect_comp", { compId: 12 });
+  // The user edits layer five; the client learns the current revision without
+  // inspecting anything (an ae_status-style read shows no layer).
+  ae.edit(five, (entry) => {
+    entry.name = "Owner edit";
+  });
+  const current = ae.revision(12);
+  const onFive = await call("ae_apply_plan", target(12, current, [move(five.id)]));
+  assert.equal(onFive.error?.code, "STALE_STATE", JSON.stringify(onFive));
+  assert.match(onFive.error?.message ?? "", new RegExp(five.id + " \\(name\\)"));
+  // A plan on the unchanged layer six applies with the note about layer five.
+  const onSix = await call("ae_apply_plan", target(12, current, [move(six.id)]));
+  assert.equal(onSix.status, "ok", JSON.stringify(onSix.error));
+  assert.match(onSix.warnings.join(" "), new RegExp("inspected them: " + five.id + "\\b"));
+  // Re-inspecting clears the state: an exact plan on the unchanged comp is
+  // accepted without notes.
+  const again = await call("ae_inspect_comp", { compId: 12 });
+  const clean = await call("ae_apply_plan", target(12, again.revision, [move(six.id)]));
+  assert.equal(clean.status, "ok", JSON.stringify(clean.error));
+  assert.doesNotMatch(clean.warnings.join(" "), /inspected them|changed after the inspection/);
+});
+
+test("a plan's own unreported side effect does not stale the next exact plan", async () => {
+  const ae = new FakeAe();
+  const one = ae.addLayer("shape");
+  ae.addLayer("shape");
+  const three = ae.addLayer("shape");
+  // A host that changes layer three as a side effect of plan A without
+  // reporting it in changedLayerIds (parent, matte and precompose side
+  // effects can escape the report). The mutation stays inside plan A's
+  // revision, like a real host side effect.
+  const bridge = Object.create(ae) as FakeAe;
+  const original = ae.request.bind(ae);
+  let sideEffect = false;
+  bridge.request = async (request, pin) => {
+    const reply = await original(request, pin);
+    if (sideEffect && request.method === "applyBatch" && reply.result.status === "ok") {
+      sideEffect = false;
+      three.name = "Side effect";
+    }
+    return reply;
+  };
+  const call = await connect(bridge);
+  const main = await call("ae_inspect_comp", { compId: 12 });
+  sideEffect = true;
+  const first = await call("ae_apply_plan", target(12, main.revision, [move(one.id)]));
+  assert.equal(first.status, "ok", JSON.stringify(first.error));
+  // Plan B uses A's result revision (exact) on the side-effect layer: the
+  // client's own plan must never cause this refusal.
+  const second = await call("ae_apply_plan", target(12, first.revision, [move(three.id)]));
+  assert.equal(second.status, "ok", JSON.stringify(second.error));
 });

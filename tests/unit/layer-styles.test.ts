@@ -1158,3 +1158,53 @@ test("ES3 applyLayerStyle restores previous viewer on error and primeLayerStyleC
   assert.equal(third.status, "ok", JSON.stringify(third));
   assert.equal(runInContext("primeAttempts", vm), 2, "primed flag stays true after success");
 });
+
+test("ES3 layerDetail reports autoOrient, stretch, timeRemap, pixelAspect and keyed style digests", () => {
+  const { call } = runHost(`
+    var AutoOrientType = { NO_AUTO_ORIENT: 4212, ALONG_PATH: 4213, CAMERA_OR_POINT_OF_INTEREST: 4214 };
+    comp.pixelAspect = 1.5;
+    var shape = new ShapeLayer();
+    shape.id = 303; shape.index = 1; shape.name = "Styled"; shape.comment = "";
+    shape.containingComp = comp; shape.inPoint = 0; shape.outPoint = 4; shape.startTime = 0;
+    shape.enabled = true; shape.selected = true; shape.parent = null; shape.locked = false;
+    shape.threeDLayer = false;
+    shape.autoOrient = AutoOrientType.ALONG_PATH;
+    shape.stretch = 150;
+    shape.timeRemapEnabled = true;
+    var transforms = makeBaseTransforms({});
+    var styles = makeStylesGroup();
+    styles._styles["outerGlow/enabled"].canSetEnabled = true;
+    styles._styles["outerGlow/enabled"].enabled = true;
+    // Key the blur (inspected as size); the other props stay static.
+    var blur = styles._styles["outerGlow/enabled"].property("outerGlow/blur");
+    blur.numKeys = 2;
+    blur.keyTime = function (i) { return i === 1 ? 0 : 1; };
+    blur.keyValue = function (i) { return i === 1 ? 5 : 25; };
+    shape.property = function (name) {
+      if (name === "ADBE Transform Group") return transforms;
+      if (name === "ADBE Layer Styles") return styles;
+      return null;
+    };
+    layers.push(shape);
+    comp.numLayers = 1;
+  `);
+  const res = call("inspectLayers", { compId: 12, layerIds: [303] });
+  assert.equal(res.status, "ok", JSON.stringify(res.error));
+  const layer = (res.data as { layers: Record<string, unknown>[] }).layers[0]!;
+  assert.equal(layer.autoOrient, "alongPath");
+  assert.equal(layer.stretch, 150);
+  assert.equal(layer.timeRemap, true);
+  const glow = (layer.styles as Record<string, Record<string, unknown>>).outerGlow!;
+  // The keyed property carries an animation digest; static props stay plain.
+  const animated = glow.animated as Record<string, string>;
+  assert.deepEqual(Object.keys(animated), ["size"]);
+  assert.match(animated.size!, /^[0-9a-z]+$/);
+  assert.equal(glow.color, "#FFFF00");
+  assert.equal(glow.opacity, 75);
+  // inspectComp carries pixelAspect next to the marker counts.
+  const compReply = call("inspectComp", { compId: 12 });
+  assert.equal(compReply.status, "ok", JSON.stringify(compReply.error));
+  const summary = (compReply.data as { comp: Record<string, unknown> }).comp;
+  assert.equal(summary.pixelAspect, 1.5);
+  assert.equal(summary.compMarkers, 0);
+});

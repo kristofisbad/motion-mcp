@@ -70,7 +70,10 @@ const OMITTED = [
   "textAnimators",
   "keyed",
   "lightType",
-  "oneNode"
+  "oneNode",
+  "autoOrient",
+  "stretch",
+  "timeRemap"
 ];
 
 test("a plain layer's defaults are left out, its numbers and identity are not", async () => {
@@ -280,6 +283,36 @@ test("ae_inspect_comp shows 50 layers unless asked for more, and only those coun
   const whole = await fresh("ae_inspect_comp", { limit: 60 });
   assert.equal(whole.layers.length, 60);
   assert.equal(whole.summary, undefined);
+});
+
+test("autoOrient, stretch and timeRemap show only off their default", async () => {
+  const ae = new FakeAe();
+  const plain = ae.addLayer("shape");
+  const call = await connect(ae);
+  const line = find(await call("ae_inspect_layers", { layerIds: [plain.id] }), plain);
+  assert.ok(!("autoOrient" in line), "autoOrient at default stays out");
+  assert.ok(!("stretch" in line), "stretch at default stays out");
+  assert.ok(!("timeRemap" in line), "timeRemap at default stays out");
+  Object.assign(plain, {
+    autoOrient: "alongPath",
+    stretch: 150,
+    timeRemap: { enabled: true, keys: [] }
+  });
+  const set = find(await call("ae_inspect_layers", { layerIds: [plain.id] }), plain);
+  assert.equal(set.autoOrient, "alongPath");
+  assert.equal(set.stretch, 150);
+  assert.equal(set.timeRemap, true);
+});
+
+test("a keyed style property shows as keyed, without its animation digest", async () => {
+  const ae = new FakeAe();
+  const layer = ae.addLayer("shape");
+  const call = await connect(ae, (l) => {
+    l.styles = { outerGlow: { enabled: true, size: 12, animated: { size: "abc123" } } };
+  });
+  const line = find(await call("ae_inspect_layers", { layerIds: [layer.id] }), layer);
+  assert.deepEqual(line.styles, { outerGlow: { enabled: true, size: 12, keyed: ["size"] } });
+  assert.doesNotMatch(JSON.stringify(line), /abc123/);
 });
 
 test("the tool descriptions name every default the replies leave out", () => {

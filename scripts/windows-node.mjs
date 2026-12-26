@@ -8,8 +8,11 @@ export const root = resolve(import.meta.dirname, "..");
 export function windowsNode() {
   if (process.platform === "win32") return process.execPath;
   const portable = resolve(root, ".local/runtime/windows-node/node.exe");
+  // The standard install folder by full path: a shell without the Windows
+  // folders on its PATH (SSH) cannot find node.exe by name.
+  const installed = "/mnt/c/Program Files/nodejs/node.exe";
   const node =
-    process.env.AEMOTIONAGENT_WINDOWS_NODE ?? (existsSync(portable) ? portable : "node.exe");
+    process.env.AEMOTIONAGENT_WINDOWS_NODE ?? [portable, installed].find(existsSync) ?? "node.exe";
   const version = spawnSync(node, ["--version"], { encoding: "utf8", timeout: 15_000 });
   if (version.error || version.status !== 0 || Number(/^v(\d+)\./.exec(version.stdout)?.[1]) < 22)
     throw new Error(

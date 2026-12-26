@@ -560,7 +560,11 @@ export function saveSkillOn(file: string, on: boolean, paths?: SkillPaths): void
 }
 export function openSkillsFolder(paths?: SkillPaths, spawn: Spawn = nodeSpawn as unknown as Spawn) {
   const dir = ensureSkillsFolder(paths);
-  const command = process.platform === "win32" ? "explorer.exe" : "open";
+  // Full path on Windows: a bare name could start another program on PATH.
+  const command =
+    process.platform === "win32"
+      ? (process.env.SystemRoot || process.env.windir || "C:\\Windows") + "\\explorer.exe"
+      : "open";
   spawn(command, [dir], { windowsHide: false }).on("error", () => undefined);
 }
 // The Templates page (Stage 3). Like skills, the user's own template files are

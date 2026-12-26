@@ -221,6 +221,13 @@ export interface LayerState {
   ownedMarkers?: number;
   // Native AVLayer.canSetCollapseTransformation; absent on cameras/lights and older hosts.
   canSetCollapseTransformation?: boolean;
+  // Native auto-orient mode by contract name (off|alongPath|towardCamera);
+  // null when the layer cannot report it. Absent from older hosts.
+  autoOrient?: keyof typeof BATCH_CONTRACT.autoOrient | null;
+  // Native stretch percent (100 default) and the Time Remap switch; absent
+  // from older hosts.
+  stretch?: number;
+  timeRemap?: boolean;
   // Present when the layer holds more than an inspection lists. With `keys` (a
   // property path) its keys are unknown and every plan naming the layer refuses;
   // with `selectors` only its text animators are. The name is for the refusal.
@@ -895,6 +902,12 @@ export function contextProblem(value: unknown): AgentError | undefined {
       !markerCounts(layer, "markers") ||
       (layer.canSetCollapseTransformation !== undefined &&
         typeof layer.canSetCollapseTransformation !== "boolean") ||
+      (layer.autoOrient !== undefined &&
+        layer.autoOrient !== null &&
+        (typeof layer.autoOrient !== "string" ||
+          !Object.prototype.hasOwnProperty.call(BATCH_CONTRACT.autoOrient, layer.autoOrient))) ||
+      (layer.stretch !== undefined && typeof layer.stretch !== "number") ||
+      (layer.timeRemap !== undefined && typeof layer.timeRemap !== "boolean") ||
       (layer.overLimit !== undefined &&
         (!object(layer.overLimit) || typeof layer.overLimit.name !== "string")) ||
       !object(layer.timing) ||

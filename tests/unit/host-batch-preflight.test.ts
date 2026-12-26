@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createContext, runInContext } from "node:vm";
-import { validateHostResult, type HostResult } from "@motion-mcp/contracts";
+import { validateHostResult, type EditPlan, type HostResult } from "@motion-mcp/contracts";
+import { capturePlanContext, validatePlan } from "@motion-mcp/core";
+import { FakeAe } from "../fake-ae/fake-ae";
 import { hostSource } from "../fixtures/host-source";
 import { nativeStub } from "../fixtures/native-stub";
 
@@ -737,4 +739,300 @@ test("25/20d: copyEffects from a same-plan ref source checks the 16-effect cap i
   assert.equal(over.events().length, 0);
   const fits = native().apply(plan(14));
   assert.equal(fits.status, "ok", JSON.stringify(fits.error));
+});
+
+// Field report 3: copyAnimation onto a same-plan duplicate must run its
+// structure checks against the clone's native origin in preflight.
+test("FR3a: copyAnimation onto a same-plan duplicate refuses an expression-driven origin property in preflight", () => {
+  const f = native();
+  f.evaluate(
+    "var src = makeLayer('text'); src.name = 'src'; src.id = 555; allLayers.unshift(src);" +
+      "user.transforms['ADBE Position'].expression = 'time';"
+  );
+  const plan = (to: unknown) => [
+    { op: "duplicate", layer: { id: 431 }, ref: "copy", name: "copy" },
+    {
+      op: "copyAnimation",
+      from: { id: 555 },
+      to,
+      properties: ["ADBE Transform Group/ADBE Position"],
+      timing: false,
+      expressions: false
+    }
+  ];
+  const onto = f.apply(plan([{ ref: "copy" }]));
+  assert.equal(onto.status, "error", JSON.stringify(onto));
+  assert.equal(onto.error?.code, "UNSUPPORTED");
+  assert.match(onto.error?.message ?? "", /Expression-driven target property/);
+  assert.equal(onto.error?.partialChanges, false);
+  assert.equal(f.events().length, 0);
+  // Clone of clone: the origin is followed through both duplicates.
+  const f2 = native();
+  f2.evaluate(
+    "var src = makeLayer('text'); src.name = 'src'; src.id = 555; allLayers.unshift(src);" +
+      "user.transforms['ADBE Position'].expression = 'time';"
+  );
+  const onto2 = f2.apply([
+    { op: "duplicate", layer: { id: 431 }, ref: "copy", name: "copy" },
+    { op: "duplicate", layer: { ref: "copy" }, ref: "copy2", name: "copy2" },
+    {
+      op: "copyAnimation",
+      from: { id: 555 },
+      to: [{ ref: "copy2" }],
+      properties: ["ADBE Transform Group/ADBE Position"],
+      timing: false,
+      expressions: false
+    }
+  ]);
+  assert.equal(onto2.status, "error", JSON.stringify(onto2));
+  assert.equal(onto2.error?.code, "UNSUPPORTED");
+  assert.equal(onto2.error?.partialChanges, false);
+  assert.equal(f2.events().length, 0);
+  // Control: without the expression the copy onto the clone applies and lands.
+  const f3 = native();
+  f3.evaluate(
+    "var src = makeLayer('text'); src.name = 'src'; src.id = 555; allLayers.unshift(src);"
+  );
+  f3.evaluate("src.transforms['ADBE Position'].value = [50, 60, 0];");
+  const ok = f3.apply(plan([{ ref: "copy" }]));
+  assert.equal(ok.status, "ok", JSON.stringify(ok.error));
+  assert.equal(f3.evaluate("allLayers[1].transforms['ADBE Position'].value[0]"), 50);
+});
+
+// Field report 3: copyAnimation timing writes are read back like setTiming.
+test("FR3b: copyAnimation timing readback fails HOST_EXCEPTION when AE does not hold the interval", () => {
+  const f = native();
+  f.evaluate(
+    "var src = makeLayer('text'); src.name = 'src'; src.id = 555; allLayers.unshift(src);" +
+      "src.fixtureTiming(1, 1.5, 3);" +
+      // AE refuses the inPoint write: the readback must catch it.
+      "timingWriteRefused = true;"
+  );
+  const res = f.apply([
+    {
+      op: "copyAnimation",
+      from: { id: 555 },
+      to: [{ id: 431 }],
+      properties: ["ADBE Transform Group/ADBE Opacity"],
+      timing: true,
+      expressions: false
+    }
+  ]);
+  // The writes land before the readback, so the failure is partial, exactly
+  // like setTiming's own readback.
+  assert.equal(res.status, "partial", JSON.stringify(res));
+  assert.equal(res.error?.code, "HOST_EXCEPTION");
+  assert.match(res.error?.message ?? "", /timing readback/);
+  assert.equal(res.error?.partialChanges, true);
+});
+
+// Field report 3: the plan's key model wins over the native key count.
+test("FR3c: centerAnchor after removeKeyframes accepts the now static Scale", () => {
+  const f = native();
+  // Scale carries native keys before the plan; only the plan removes them, so
+  // the old native numKeys check still saw keys during preflight.
+  f.evaluate(
+    "groupDepth = 1;" +
+      "user.transforms['ADBE Scale'].setValueAtTime(0, [100, 100, 100]);" +
+      "user.transforms['ADBE Scale'].setValueAtTime(1 / 3, [120, 120, 120]);" +
+      "groupDepth = 0;"
+  );
+  const res = f.apply([
+    {
+      op: "removeKeyframes",
+      layer: { id: 431 },
+      path: ["ADBE Transform Group", "ADBE Scale"],
+      frames: [0, 10]
+    },
+    { op: "centerAnchor", layer: { id: 431 }, frame: 0 }
+  ]);
+  assert.equal(res.status, "ok", JSON.stringify(res.error));
+  // The apply step wrote the anchor over the now static property (the stub
+  // refuses a static write while keys remain, so this also proves the keys
+  // were gone by apply time).
+  assert.ok(
+    f.events().some((event) => event === "anchor:value"),
+    JSON.stringify(f.events())
+  );
+});
+
+// Node already judged centerAnchor by the plan's key model (removeKeyframes
+// splices the modeled keys before the centerAnchor check runs); FR3c brings
+// the host to the same rule. This locks both sides to the same verdict.
+test("FR3c parity: Node validation also lets the plan's key model win for centerAnchor", async () => {
+  const ae = new FakeAe();
+  const layer = ae.addLayerTo(12, "shape", "Keyed");
+  const context = await capturePlanContext(ae, 12);
+  const mutated = structuredClone(context);
+  const scale = mutated.layers
+    .find((entry) => entry.id === layer.id)!
+    .properties.find((entry) => entry.path[1] === "ADBE Scale")!;
+  scale.keys.push({ timeSeconds: 0, value: [100, 100] }, { timeSeconds: 1 / 3, value: [120, 120] });
+  const problem = validatePlan(
+    {
+      schemaVersion: 1,
+      target: { compId: 12, expectRevision: mutated.revision },
+      intent: "centerAnchor key model parity",
+      assumptions: [],
+      operations: [
+        { op: "removeKeyframes", layer: { id: layer.id }, property: "scale", frames: [0, 10] },
+        { op: "centerAnchor", layer: { id: layer.id }, frame: 0 }
+      ]
+    } as unknown as EditPlan,
+    mutated
+  );
+  assert.equal(problem, undefined, JSON.stringify(problem));
+});
+
+// Field report 3: a duplicate inherits its origin's toward-camera facing.
+test("FR3d: centerAnchor refuses a duplicate of a toward-camera layer", () => {
+  const setup =
+    "AutoOrientType.CAMERA_OR_POINT_OF_INTEREST=4214;" +
+    "user.threeDLayer=true;user.autoOrient=AutoOrientType.CAMERA_OR_POINT_OF_INTEREST;";
+  const f = native();
+  f.evaluate(setup);
+  const res = f.apply([
+    { op: "duplicate", layer: { id: 431 }, ref: "copy", name: "copy" },
+    { op: "centerAnchor", layer: { ref: "copy" }, frame: 0 }
+  ]);
+  assert.equal(res.status, "error", JSON.stringify(res));
+  assert.equal(res.error?.code, "UNSUPPORTED");
+  assert.match(res.error?.message ?? "", /auto-oriented toward the camera/);
+  assert.equal(res.error?.partialChanges, false);
+  assert.equal(f.events().length, 0);
+  // A setAutoOrient on the origin AFTER the duplicate must not clear the clone.
+  const f2 = native();
+  f2.evaluate(setup);
+  const res2 = f2.apply([
+    { op: "duplicate", layer: { id: 431 }, ref: "copy", name: "copy" },
+    { op: "setAutoOrient", layer: { id: 431 }, mode: "off" },
+    { op: "centerAnchor", layer: { ref: "copy" }, frame: 0 }
+  ]);
+  assert.equal(res2.status, "error", JSON.stringify(res2));
+  assert.match(res2.error?.message ?? "", /auto-oriented toward the camera/);
+  assert.equal(res2.error?.partialChanges, false);
+  // Facing set on the origin BEFORE the duplicate is inherited through the map.
+  const f3 = native();
+  f3.evaluate("AutoOrientType.CAMERA_OR_POINT_OF_INTEREST=4214;");
+  const res3 = f3.apply([
+    { op: "setLayerSwitches", layer: { id: 431 }, switches: { threeD: true } },
+    { op: "setAutoOrient", layer: { id: 431 }, mode: "towardCamera" },
+    { op: "duplicate", layer: { id: 431 }, ref: "copy", name: "copy" },
+    { op: "centerAnchor", layer: { ref: "copy" }, frame: 0 }
+  ]);
+  assert.equal(res3.status, "error", JSON.stringify(res3));
+  assert.match(res3.error?.message ?? "", /auto-oriented toward the camera/);
+  assert.equal(res3.error?.partialChanges, false);
+  // Control: a 2D origin without facing leaves the clone editable.
+  const f4 = native();
+  const ok = f4.apply([
+    { op: "duplicate", layer: { id: 431 }, ref: "copy", name: "copy" },
+    { op: "centerAnchor", layer: { ref: "copy" }, frame: 0 }
+  ]);
+  assert.equal(ok.status, "ok", JSON.stringify(ok.error));
+});
+
+// Field report 3: centerAnchor and fitFont refuse alongPath layers whose
+// Position moves; a static Position is fine.
+test("FR3e: centerAnchor refuses an alongPath layer with a moving Position", () => {
+  const f = native();
+  f.evaluate(
+    "user.autoOrient=AutoOrientType.ALONG_PATH;" +
+      "user.transforms['ADBE Position'].keys.push({time:0,value:[0,0,0]},{time:1,value:[100,0,0]});"
+  );
+  const res = f.apply([{ op: "centerAnchor", layer: { id: 431 }, frame: 0 }]);
+  assert.equal(res.status, "error", JSON.stringify(res));
+  assert.equal(res.error?.code, "UNSUPPORTED");
+  assert.match(res.error?.message ?? "", /auto-orient along a moving path/);
+  assert.equal(res.error?.partialChanges, false);
+  assert.equal(f.events().length, 0);
+  // Control: a static Position does not turn the layer, so centerAnchor runs.
+  const f2 = native();
+  f2.evaluate("user.autoOrient=AutoOrientType.ALONG_PATH;");
+  const ok = f2.apply([{ op: "centerAnchor", layer: { id: 431 }, frame: 0 }]);
+  assert.equal(ok.status, "ok", JSON.stringify(ok.error));
+  // Plan state: setAutoOrient and setKeyframes earlier in the plan count.
+  const f3 = native();
+  const res3 = f3.apply([
+    { op: "setAutoOrient", layer: { id: 431 }, mode: "alongPath" },
+    {
+      op: "setKeyframes",
+      layer: { id: 431 },
+      path: ["ADBE Transform Group", "ADBE Position"],
+      keys: [
+        { frame: 0, value: [0, 0], interpolation: "linear" },
+        { frame: 10, value: [100, 0], interpolation: "linear" }
+      ]
+    },
+    { op: "centerAnchor", layer: { id: 431 }, frame: 0 }
+  ]);
+  assert.equal(res3.status, "error", JSON.stringify(res3));
+  assert.match(res3.error?.message ?? "", /auto-orient along a moving path/);
+  assert.equal(res3.error?.partialChanges, false);
+  // Keys removed earlier in the plan leave a static Position: allowed.
+  const f4 = native();
+  const ok4 = f4.apply([
+    {
+      op: "setKeyframes",
+      layer: { id: 431 },
+      path: ["ADBE Transform Group", "ADBE Position"],
+      keys: [
+        { frame: 0, value: [0, 0], interpolation: "linear" },
+        { frame: 10, value: [100, 0], interpolation: "linear" }
+      ]
+    },
+    {
+      op: "removeKeyframes",
+      layer: { id: 431 },
+      path: ["ADBE Transform Group", "ADBE Position"],
+      frames: [0, 10]
+    },
+    { op: "setAutoOrient", layer: { id: 431 }, mode: "alongPath" },
+    { op: "centerAnchor", layer: { id: 431 }, frame: 0 }
+  ]);
+  assert.equal(ok4.status, "ok", JSON.stringify(ok4.error));
+});
+
+// Field report 3: layerMatrix returns null for a link that turns along a
+// path, so the inspected world is null for the layer and its children.
+test("FR3f: inspectLayers world is null for an alongPath link that turns", () => {
+  const f = native();
+  f.evaluate(
+    "user.autoOrient=AutoOrientType.ALONG_PATH;" +
+      "user.transforms['ADBE Position'].keys.push({time:0,value:[0,0,0]},{time:1,value:[100,0,0]});" +
+      "var child=makeLayer('text');child.name='child';child.id=556;child.parent=user;allLayers.unshift(child);"
+  );
+  const res = f.call("inspectLayers", { compId: 12, layerIds: [431, 556], measureFrame: 0 });
+  assert.equal(res.status, "ok", JSON.stringify(res.error));
+  const layers = (res.data as { layers: { id: number; world: unknown }[] }).layers;
+  assert.equal(layers.find((l) => l.id === 431)!.world, null);
+  assert.equal(layers.find((l) => l.id === 556)!.world, null);
+  // Control: a static Position keeps the static matrix and its world box.
+  const f2 = native();
+  f2.evaluate("user.autoOrient=AutoOrientType.ALONG_PATH;");
+  const res2 = f2.call("inspectLayers", { compId: 12, layerIds: [431], measureFrame: 0 });
+  assert.equal(res2.status, "ok", JSON.stringify(res2.error));
+  const world = (res2.data as { layers: { world: unknown }[] }).layers[0]!.world;
+  assert.ok(world !== null && typeof world === "object", JSON.stringify(world));
+});
+
+// Field report 3: batchField declared no `seen`; the presetKeep branch leaked
+// an implicit global. The validator must not leak globals.
+test("FR8a: batchField presetKeep leaves no implicit global behind", () => {
+  const f = native();
+  const base = {
+    op: "applyPreset",
+    layer: { id: 431 },
+    file: "C:\\presets\\x.ffx",
+    expressions: false,
+    effectRef: null,
+    name: null,
+    params: []
+  };
+  const dup = f.apply([{ ...base, keep: ["ADBE Ramp", "ADBE Ramp"] }]);
+  assert.equal(dup.status, "error", JSON.stringify(dup));
+  const valid = f.apply([{ ...base, keep: ["ADBE Ramp"] }]);
+  // The valid keep passes wire validation; preflight may still refuse the file.
+  assert.notEqual(valid.error?.code, "VALIDATION_FAILED", JSON.stringify(valid.error));
+  assert.equal(f.evaluate("typeof seen"), "undefined");
 });

@@ -16,7 +16,7 @@ import {
 } from "@motion-mcp/contracts";
 import { MotionAgentError } from "./errors";
 import { catalogEffect, catalogParam, effectParamValue } from "./plan-effects";
-import { expandRigs } from "./rigs";
+import { expandRigs, origin } from "./rigs";
 import { curveKeys } from "./curves";
 
 export interface StyleDefinition {
@@ -238,7 +238,27 @@ function sceneTracks(
 export function compileScene(spec: unknown, fonts: string[]): CompiledScene {
   const issue = sceneProblem(spec);
   if (issue) throw new MotionAgentError(issue);
-  const scene = expandRigs(spec as SceneSpec);
+  const size = (spec as SceneSpec).comp.size;
+  const safe = safeArea(size, (spec as SceneSpec).safeMargin ?? DEFAULT_SAFE_MARGIN);
+  // The comp-space position each element is created at (text: baseline point;
+  // rigs: their group's position) — the same values the loop below computes
+  // after expansion. Rig travel keys are written in the parent's space, so
+  // expandRigs needs them before the expansion replaces the rig elements.
+  const placedBefore = new Map<string, Pair>();
+  for (const element of (spec as SceneSpec).elements) {
+    if (element.type === "rig") {
+      placedBefore.set(element.id, origin(element, size));
+      continue;
+    }
+    const point = center(element, size, safe);
+    placedBefore.set(
+      element.id,
+      element.type === "text"
+        ? [point[0], point[1] + estimateTextBox(element.text, element.size).baseline]
+        : point
+    );
+  }
+  const scene = expandRigs(spec as SceneSpec, placedBefore);
   const expanded = sceneProblem(scene);
   if (expanded)
     throw new MotionAgentError({
@@ -254,8 +274,6 @@ export function compileScene(spec: unknown, fonts: string[]): CompiledScene {
     if (!font) fail("No installed " + role + " font for style " + style + ".", "FONT_MISSING");
     return font;
   };
-  const size = scene.comp.size;
-  const safe = safeArea(size, scene.safeMargin ?? DEFAULT_SAFE_MARGIN);
   const elements = new Map(scene.elements.map((element) => [element.id, element]));
   const keyed = new Set(
     scene.animations

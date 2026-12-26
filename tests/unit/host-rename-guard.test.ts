@@ -344,3 +344,159 @@ test("batch validation accepts expressions: keep and refuses other values", () =
   assert.equal(badItem.error?.code, "INVALID_VALUE");
   assert.match(badItem.error?.message ?? "", /the only allowed value is "keep"/);
 });
+
+// Field report 3: an effect expression replaced or removed earlier in the plan
+// no longer refuses the rename; the scan looks the model up by effect index.
+test("FR4a: an effect expression replaced earlier in the plan no longer refuses the rename", () => {
+  const setup =
+    "app.project.expressionEngine = 'javascript-1.0';" +
+    "user.effects.nodes.push(effectNode('ADBE Gaussian Blur 2'), effectNode('ADBE Gaussian Blur 2'));" +
+    "user.effects.nodes[0].params[0].expression = 'layer(\"User artwork\").opacity';" +
+    "user.effects.nodes[1].params[0].expression = 'layer(\"User artwork\").opacity';";
+  // Both same-type effects quote the old name; replacing only the first must
+  // not be confused with the second (index tokens, not matchName paths).
+  const f = fixture();
+  f.evaluate(setup);
+  const replaced = f.apply([
+    {
+      op: "setExpression",
+      layer: { id: 431 },
+      effect: { index: 1, matchName: "ADBE Gaussian Blur 2" },
+      property: "ADBE Gaussian Blur 2-0001",
+      expression: "time"
+    },
+    renameUser
+  ]);
+  // The second effect still quotes the old name: the rename still refuses.
+  assert.equal(replaced.status, "error", JSON.stringify(replaced));
+  assert.equal(replaced.error?.code, "UNSUPPORTED");
+  assert.match(replaced.error?.message ?? "", /would break 1 expression/);
+  // Replacing both expressions clears the refusal.
+  const f2 = fixture();
+  f2.evaluate(setup);
+  const cleared = f2.apply([
+    {
+      op: "setExpression",
+      layer: { id: 431 },
+      effect: { index: 1, matchName: "ADBE Gaussian Blur 2" },
+      property: "ADBE Gaussian Blur 2-0001",
+      expression: "time"
+    },
+    {
+      op: "setExpression",
+      layer: { id: 431 },
+      effect: { index: 2, matchName: "ADBE Gaussian Blur 2" },
+      property: "ADBE Gaussian Blur 2-0001",
+      expression: null
+    },
+    renameUser
+  ]);
+  assert.equal(cleared.status, "ok", JSON.stringify(cleared.error));
+  assert.equal(f2.evaluate("allLayers[0].name"), "Renamed artwork");
+  // Control: untouched effect expressions still refuse the rename.
+  const f3 = fixture();
+  f3.evaluate(setup);
+  const refused = f3.apply([renameUser]);
+  assert.equal(refused.status, "error");
+  assert.equal(refused.error?.code, "UNSUPPORTED");
+  assert.match(refused.error?.message ?? "", /would break 2 expressions/);
+});
+
+// Field report 3: renameItem also renames layers that follow the item's name.
+test("FR4b: renameItem refuses when an implicit-named source layer's name is quoted", () => {
+  const f = fixture();
+  const clipId = f.evaluate<number>(
+    "var clip = nativeSource('Clip', [100, 100], [1, 0, 0], 1);" +
+      "var lay = makeLayer('footage'); lay.name = 'Clip'; lay.source = clip; lay.isNameSet = false;" +
+      "lay.id = 557; allLayers.unshift(lay); clip.id"
+  );
+  // An expression in the same comp quotes the implicit layer name.
+  f.evaluate(
+    "allLayers[1].transforms['ADBE Opacity'].expression = 'layer(\"Clip\").width';" +
+      "allLayers[1].transforms['ADBE Opacity'].expressionEnabled = true;"
+  );
+  const refused = f.apply([{ op: "renameItem", item: { id: clipId }, name: "Renamed clip" }], null);
+  assert.equal(refused.status, "error", JSON.stringify(refused));
+  assert.equal(refused.error?.code, "UNSUPPORTED");
+  assert.match(refused.error?.message ?? "", /Renaming this footage item would break 1 expression/);
+  // A layer with its own name is not renamed with the item: no refusal.
+  const f2 = fixture();
+  const clipId2 = f2.evaluate<number>(
+    "var clip = nativeSource('Clip', [100, 100], [1, 0, 0], 1);" +
+      "var lay = makeLayer('footage'); lay.name = 'Clip'; lay.source = clip; lay.isNameSet = true;" +
+      "lay.id = 557; allLayers.unshift(lay); clip.id"
+  );
+  f2.evaluate(
+    "allLayers[1].transforms['ADBE Opacity'].expression = 'layer(\"Clip\").width';" +
+      "allLayers[1].transforms['ADBE Opacity'].expressionEnabled = true;"
+  );
+  const safe = f2.apply([{ op: "renameItem", item: { id: clipId2 }, name: "Renamed clip" }], null);
+  assert.equal(safe.status, "ok", JSON.stringify(safe.error));
+  // A same-name layer above that is not renamed with the item wins the name.
+  const f3 = fixture();
+  const clipId3 = f3.evaluate<number>(
+    "var clip = nativeSource('Clip', [100, 100], [1, 0, 0], 1);" +
+      "var lower = makeLayer('footage'); lower.name = 'Clip'; lower.source = clip; lower.isNameSet = false;" +
+      "lower.id = 557; allLayers.unshift(lower);" +
+      "var upper = makeLayer('text'); upper.name = 'Clip'; upper.isNameSet = true; upper.id = 558;" +
+      "allLayers.unshift(upper); clip.id"
+  );
+  f3.evaluate(
+    "allLayers[2].transforms['ADBE Opacity'].expression = 'layer(\"Clip\").width';" +
+      "allLayers[2].transforms['ADBE Opacity'].expressionEnabled = true;"
+  );
+  const safeAbove = f3.apply(
+    [{ op: "renameItem", item: { id: clipId3 }, name: "Renamed clip" }],
+    null
+  );
+  assert.equal(safeAbove.status, "ok", JSON.stringify(safeAbove.error));
+});
+
+test("renameItem counts an expression once when two unnamed layers follow the item", () => {
+  const f = fixture();
+  const clipId = f.evaluate<number>(
+    "var clip = nativeSource('Clip', [100, 100], [1, 0, 0], 1), n, lay;" +
+      "for (n = 0; n < 2; n += 1) { lay = makeLayer('footage'); lay.name = 'Clip';" +
+      " lay.source = clip; lay.isNameSet = false; lay.id = 557 + n; allLayers.unshift(lay); }" +
+      "allLayers[2].transforms['ADBE Opacity'].expression = 'layer(\"Clip\").width';" +
+      "allLayers[2].transforms['ADBE Opacity'].expressionEnabled = true; clip.id"
+  );
+  const refused = f.apply([{ op: "renameItem", item: { id: clipId }, name: "New clip" }], null);
+  assert.match(refused.error?.message ?? "", /would break 1 expression that/);
+});
+
+// Field report 3: replaceSource on an unnamed layer renames it, so the same
+// guard applies.
+test("FR4c: replaceSource on an implicit-named layer guards the layer name quotes", () => {
+  const f = fixture();
+  const clipId = f.evaluate<number>(
+    "var clip = nativeFootage('Clip', 'C:\\\\media\\\\clip.mov', false);" +
+      "var other = nativeFootage('Other', 'C:\\\\media\\\\other.mov', false);" +
+      "var lay = makeLayer('footage'); lay.name = 'Clip'; lay.source = clip; lay.isNameSet = false;" +
+      "lay.id = 557; allLayers.unshift(lay); other.id"
+  );
+  f.evaluate(
+    "allLayers[1].transforms['ADBE Opacity'].expression = 'layer(\"Clip\").width';" +
+      "allLayers[1].transforms['ADBE Opacity'].expressionEnabled = true;"
+  );
+  const refused = f.apply([{ op: "replaceSource", layer: { id: 557 }, item: { id: clipId } }]);
+  assert.equal(refused.status, "error", JSON.stringify(refused));
+  assert.match(refused.error?.message ?? "", /rename it or set the new expression text first/);
+  assert.equal(refused.error?.code, "UNSUPPORTED");
+  assert.match(refused.error?.message ?? "", /This replaceSource would break 1 expression/);
+  assert.equal(refused.error?.partialChanges, false);
+  // A layer with its own name keeps it: no refusal.
+  const f2 = fixture();
+  const clipId2 = f2.evaluate<number>(
+    "var clip = nativeFootage('Clip', 'C:\\\\media\\\\clip.mov', false);" +
+      "var other = nativeFootage('Other', 'C:\\\\media\\\\other.mov', false);" +
+      "var lay = makeLayer('footage'); lay.name = 'Mine'; lay.source = clip; lay.isNameSet = true;" +
+      "lay.id = 557; allLayers.unshift(lay); other.id"
+  );
+  f2.evaluate(
+    "allLayers[1].transforms['ADBE Opacity'].expression = 'layer(\"Clip\").width';" +
+      "allLayers[1].transforms['ADBE Opacity'].expressionEnabled = true;"
+  );
+  const safe = f2.apply([{ op: "replaceSource", layer: { id: 557 }, item: { id: clipId2 } }]);
+  assert.equal(safe.status, "ok", JSON.stringify(safe.error));
+});

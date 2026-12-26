@@ -636,3 +636,40 @@ test("a selector patch without start, end or offset leaves the Units alone", () 
   assert.equal(valued.status, "ok", JSON.stringify(valued.error));
   assert.equal(f.evaluate(units), 1);
 });
+
+// Field report 3: AE stores line breaks as CR, so a multi-line setTextKeys
+// text must read back with breaks normalized, and the stub stores CR like AE.
+test("FR6: setTextKeys accepts multi-line text and reads it back normalized", () => {
+  const f = fixture();
+  const created = f.apply([structuredClone(create)]);
+  assert.equal(created.status, "ok", JSON.stringify(created.error));
+  const layerId = created.createdLayerIds![0]!;
+  const layerExpr =
+    "(function () { var l = null, i; for (i = 1; i <= comp.numLayers; i += 1)" +
+    " if (comp.layer(i).id === " +
+    layerId +
+    ") l = comp.layer(i); return l; })()";
+  const res = f.apply([
+    {
+      op: "setTextKeys",
+      layer: { id: layerId },
+      keys: [{ frame: 0, text: "line one\nline two" }]
+    } as BatchOperation
+  ]);
+  assert.equal(res.status, "ok", JSON.stringify(res.error));
+  // The stub stores CR like AE; the readback compared with breaks normalized.
+  assert.equal(
+    f.evaluate<string>(layerExpr + ".sourceText.keyValue(1).text"),
+    "line one\rline two"
+  );
+  // A CRLF plan text is the same break and also reads back.
+  const res2 = f.apply([
+    {
+      op: "setTextKeys",
+      layer: { id: layerId },
+      keys: [{ frame: 0, text: "a\r\nb" }]
+    } as BatchOperation
+  ]);
+  assert.equal(res2.status, "ok", JSON.stringify(res2.error));
+  assert.equal(f.evaluate<string>(layerExpr + ".sourceText.keyValue(1).text"), "a\rb");
+});

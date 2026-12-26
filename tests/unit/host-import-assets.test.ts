@@ -730,3 +730,36 @@ test("ES3 host project preflight refuses comp cycles through several plan edges 
     assert.equal(h.projectRev(), before);
   }
 });
+
+// Field report 3: the stub's replaceSource kept Collapse Transformation
+// settable only for comps and solids; AE keeps it true for vector files too.
+// (Solids are not covered here: the stub's nativeSource solids predate this
+// finding and lack hasVideo, which replaceSource also requires. The footage
+// items are built from the stub's own primitives so this test still runs
+// against an older stub and fails on the assertion, not on a missing helper.)
+test("FR8b: stub replaceSource keeps collapse settable for vector footage", () => {
+  const h = native();
+  const [vectorOk, rasterOk] = h.evaluate<[boolean, boolean]>(
+    "(function () {" +
+      "app.beginUndoGroup('t');" +
+      "function footage(name, path, isStill) {" +
+      "  var item = new FootageItem(); item.id = nextItemId++; item.name = name;" +
+      "  item.width = 100; item.height = 100; item.hasVideo = true; item.hasAudio = false;" +
+      "  item.frameRate = 30; item.frameDuration = 1 / 30; item.duration = isStill ? 0 : 2;" +
+      "  item.file = new File(path);" +
+      "  var src = new FileSource(); src.file = item.file; src.isStill = !!isStill;" +
+      "  item.mainSource = src; nativeItems.push(item);" +
+      "  return item;" +
+      "}" +
+      "var vec = footage('Vec', '/media/vec.ai', true);" +
+      "var ras = footage('Rast', '/media/rast.mov', false);" +
+      "var lay = makeLayer('footage'); lay.source = ras; allLayers.unshift(lay);" +
+      "lay.replaceSource(vec); var vectorOk = lay.canSetCollapseTransformation;" +
+      "lay.replaceSource(ras); var rasterOk = lay.canSetCollapseTransformation;" +
+      "app.endUndoGroup();" +
+      "return [vectorOk, rasterOk];" +
+      "})()"
+  );
+  assert.equal(vectorOk, true);
+  assert.equal(rasterOk, false);
+});

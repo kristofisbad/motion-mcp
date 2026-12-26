@@ -5,11 +5,12 @@ import { resolve, join } from "node:path";
 import { localToken } from "./pairing.mjs";
 import { installPanel } from "./install-artifacts.mjs";
 import { buildPanelAgentConfig, codexConfigToml, panelAgentMessage } from "./codex-config.mjs";
+import { powershellPath } from "./windows-tool-path.mjs";
 
 const root = resolve(import.meta.dirname, "..");
 const windows = JSON.parse(
   execFileSync(
-    "powershell.exe",
+    powershellPath(),
     [
       "-NoProfile",
       "-NonInteractive",

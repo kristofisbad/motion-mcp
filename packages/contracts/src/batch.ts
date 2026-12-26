@@ -5509,7 +5509,13 @@ function effectProblem(
   if (op.op === "addEffect" || op.op === "applyPreset") {
     if (op.effectRef === null) return undefined;
     if (effectRefs.has(op.effectRef as string))
-      return problem("VALIDATION_FAILED", "Duplicate effect reference.", index);
+      return problem(
+        "VALIDATION_FAILED",
+        'Duplicate effect reference "' +
+          (op.effectRef as string) +
+          '": every effectRef must be unique in the whole plan, also across layers.',
+        index
+      );
     effectRefs.set(op.effectRef as string, identity);
     return undefined;
   }

@@ -1504,6 +1504,34 @@
     for (key in positions) if (own(positions, key) && positions[key] === value) return key;
     return null;
   }
+  // Text of a style property value for the animation digest below.
+  function styleValueText(value) {
+    var parts, i;
+    if (value instanceof Array) {
+      parts = [];
+      for (i = 0; i < value.length; i += 1) parts[parts.length] = styleValueText(value[i]);
+      return "[" + parts.join(",") + "]";
+    }
+    return String(value);
+  }
+  // A string digest of a style property's key times+values, or of its
+  // expression text: the shown state compares this instead of the value read
+  // at the current time, so moving the playhead is not a change.
+  function stylePropDigest(prop) {
+    var text = "",
+      k,
+      keys = prop.numKeys;
+    for (k = 1; k <= keys; k += 1)
+      text += prop.keyTime(k) + "=" + styleValueText(prop.keyValue(k)) + ";";
+    if (prop.expressionEnabled) {
+      try {
+        text += "expr:" + String(prop.expression);
+      } catch (expressionError) {
+        text += "expr:?";
+      }
+    }
+    return revisionHash(text);
+  }
   // Compact summary of enabled layer styles under "ADBE Layer Styles".
   function layerStylesSnapshot(layer) {
     var ls = contract.batch.layerStyles,
@@ -1547,6 +1575,12 @@
           // Boolean-style flags are native OneD 0/1 numbers (D31, AE 26.5).
           else if (propSpec.type === "boolean") entry[propKey] = val === 1 || val === true;
           else entry[propKey] = propertyValue(val, 0);
+          // A keyed or expression-driven property reads at the current time;
+          // its animation digest travels with the entry instead.
+          if (prop.numKeys > 0 || prop.expressionEnabled) {
+            if (!entry.animated) entry.animated = {};
+            entry.animated[propKey] = stylePropDigest(prop);
+          }
         } catch (propErr) {
           entry[propKey] = null;
         }
@@ -1694,13 +1728,36 @@
     if (styles) result.styles = styles;
     if (isAvLayer(layer) && typeof layer.canSetCollapseTransformation === "boolean")
       result.canSetCollapseTransformation = layer.canSetCollapseTransformation;
+    // Native switches the plan operations address (D27, D30): auto-orient by
+    // contract name (null when the layer cannot report it), stretch percent
+    // and the Time Remap switch.
+    result.autoOrient =
+      typeof AutoOrientType !== "undefined" && typeof layer.autoOrient !== "undefined"
+        ? enumName(contract.batch.autoOrient, AutoOrientType, layer.autoOrient)
+        : null;
+    result.stretch = typeof layer.stretch === "number" ? layer.stretch : 100;
+    result.timeRemap = typeof layer.timeRemapEnabled === "boolean" ? layer.timeRemapEnabled : false;
     return result;
   }
   function status() {
-    var p = app.project,
-      methods = [],
+    // While a project closes or opens, AE invalidates wrappers mid-read
+    // ("Object is invalid"). Every live read is guarded, so status answers
+    // anyway: what cannot be read reports null, or false/0 for a flag or
+    // count, instead of throwing HOST_EXCEPTION.
+    var methods = [],
       installPath = null,
       key;
+    function guarded(fallback, readValue) {
+      try {
+        var value = readValue();
+        return value === undefined || value === null ? fallback : value;
+      } catch (readError) {
+        return fallback;
+      }
+    }
+    var p = guarded(null, function () {
+      return app.project;
+    });
     try {
       if (Folder.appPackage && Folder.appPackage.fsName) {
         installPath = Folder.appPackage.fsName;
@@ -1716,16 +1773,31 @@
     }
     for (key in contract.methods) if (own(contract.methods, key)) methods[methods.length] = key;
     return {
-      aeVersion: app.version,
+      aeVersion: guarded(null, function () {
+        return app.version;
+      }),
       projectOpen: !!p,
-      projectItems: p ? p.numItems : 0,
-      renderQueueItems: p ? p.renderQueue.numItems : 0,
-      unsavedChanges: p ? !!p.dirty : false,
-      projectFilePresent: p ? !!p.file : false,
-      projectRevision: p && integer(p.revision, 0) ? p.revision : null,
+      projectItems: guarded(0, function () {
+        return p ? p.numItems : 0;
+      }),
+      renderQueueItems: guarded(0, function () {
+        return p ? p.renderQueue.numItems : 0;
+      }),
+      unsavedChanges: guarded(false, function () {
+        return p ? !!p.dirty : false;
+      }),
+      projectFilePresent: guarded(false, function () {
+        return p ? !!p.file : false;
+      }),
+      projectRevision: guarded(null, function () {
+        return p && integer(p.revision, 0) ? p.revision : null;
+      }),
       expressionEngine: expressionEngineName(p),
       installPath: installPath,
-      activeComp: p && p.activeItem instanceof CompItem ? compSummary(p.activeItem) : null,
+      activeComp: guarded(null, function () {
+        var item = p ? p.activeItem : null;
+        return item instanceof CompItem ? compSummary(item) : null;
+      }),
       hostMethods: methods
     };
   }
@@ -1747,6 +1819,9 @@
     counts = markerCounts(comp.markerProperty);
     summary.compMarkers = counts.total;
     summary.ownedMarkers = counts.owned;
+    // Same reason as the counts: pixelAspect stays out of compSummary, so the
+    // revision signature is unchanged.
+    if (typeof comp.pixelAspect === "number") summary.pixelAspect = comp.pixelAspect;
     return { comp: summary, layers: layers };
   }
   function inspectLayers(params) {
@@ -1998,6 +2073,27 @@
     var property = group.property(name);
     return property ? property.valueAtTime(time, false) : null;
   }
+  // AE turns an auto-orient-along-path layer along its motion path only while
+  // its Position moves (keyed or expression-driven, X/Y also when separated).
+  // The static 2D matrix below ignores that rotation, so such a link has no
+  // matrix; callers fall back to the native projection or report null.
+  function turnsAlongPath(layer) {
+    var group, pos, px, py;
+    if (typeof AutoOrientType === "undefined" || typeof layer.autoOrient === "undefined")
+      return false;
+    if (layer.autoOrient !== AutoOrientType[contract.batch.autoOrient.alongPath]) return false;
+    group = layer.property("ADBE Transform Group");
+    pos = group ? group.property("ADBE Position") : null;
+    if (!pos) return false;
+    if (pos.numKeys > 0 || pos.expressionEnabled) return true;
+    if (pos.dimensionsSeparated) {
+      px = group.property("ADBE Position_0");
+      py = group.property("ADBE Position_1");
+      if (px && (px.numKeys > 0 || px.expressionEnabled)) return true;
+      if (py && (py.numKeys > 0 || py.expressionEnabled)) return true;
+    }
+    return false;
+  }
   // Layer space -> comp space through the parent chain; null for 3D links.
   function layerMatrix(layer, time, depth) {
     var group = layer.property("ADBE Transform Group"),
@@ -2011,6 +2107,7 @@
       sy,
       local;
     if (layer.threeDLayer || depth > contract.limits.inspectLayers) return null;
+    if (turnsAlongPath(layer)) return null;
     if (!group) return null;
     anchor = evaluated(group, "ADBE Anchor Point", time);
     position = group.property("ADBE Position");
@@ -2135,7 +2232,10 @@
       box,
       source,
       inStart,
-      inEnd;
+      inEnd,
+      fileFootage,
+      maxScale,
+      drawn;
     for (i = 0; i < params.frames.length; i += 1)
       if (params.frames[i] * comp.frameDuration >= comp.duration - 0.0000001)
         fail("INVALID_VALUE", "Check frames must be inside the comp duration.");
@@ -2148,6 +2248,15 @@
       frames = [];
       inStart = Math.min(layer.inPoint, layer.outPoint);
       inEnd = Math.max(layer.inPoint, layer.outPoint);
+      // Drawn scale is measured for file footage only: solids, comps,
+      // placeholders and collapse-transformed layers scale cleanly.
+      fileFootage =
+        layer instanceof AVLayer &&
+        layer.source &&
+        typeof FileSource !== "undefined" &&
+        layer.source.mainSource instanceof FileSource &&
+        !layer.collapseTransformation;
+      maxScale = null;
       for (j = 0; j < params.frames.length; j += 1) {
         time = params.frames[j] * comp.frameDuration;
         box = null;
@@ -2155,6 +2264,14 @@
           matrix = layerMatrix(layer, time, 0);
           rect = layerRect(layer, time);
           if (matrix && rect) box = cornerBox(matrix, rect);
+          if (fileFootage && matrix && time >= inStart && time < inEnd) {
+            // The 2D matrix column lengths are the drawn scale over source pixels.
+            drawn = Math.max(
+              Math.sqrt(matrix[0] * matrix[0] + matrix[1] * matrix[1]),
+              Math.sqrt(matrix[2] * matrix[2] + matrix[3] * matrix[3])
+            );
+            if (maxScale === null || drawn > maxScale) maxScale = drawn;
+          }
         }
         frames[frames.length] = {
           frame: params.frames[j],
@@ -2173,6 +2290,7 @@
         type: kind(layer),
         enabled: !!layer.enabled,
         threeD: !!layer.threeDLayer,
+        maxScale: maxScale,
         frames: frames
       };
     }

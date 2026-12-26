@@ -462,7 +462,7 @@ export const TOOLS = [
   {
     name: "ae_inspect_comp",
     description:
-      "Inspect a comp (active when compId omitted): settings, revision and layer summaries (id, name, type, parent, selection, timing, key counts, text). Pages large comps (offset, limit; default 50). Omitted layer fields are at their default: enabled true, blendMode normal, quality best, parentId/trackMatte/effects/maskItems/textAnimators/keyed/keys none, locked/shy/solo/selected/threeD/adjustment/owned/motionBlur/collapseTransformation/expressionEnabled/inverted false. Read-only. Call before planning.",
+      "Inspect a comp (active when compId omitted): settings, revision and layer summaries (id, name, type, parent, selection, timing, key counts, text). Pages large comps (offset, limit; default 50). Omitted layer fields are at their default: enabled true, blendMode normal, quality best, autoOrient off, stretch 100, parentId/trackMatte/effects/maskItems/textAnimators/keyed/keys none, locked/shy/solo/selected/threeD/adjustment/owned/motionBlur/collapseTransformation/expressionEnabled/inverted/timeRemap false. Read-only. Call before planning.",
     inputSchema: {
       type: "object",
       properties: {
@@ -560,6 +560,7 @@ export const TOOLS = [
         },
         fromLastPlan: { type: "boolean" },
         image: { type: "boolean" },
+        force: { type: "boolean" },
         maxSize: { type: "integer", minimum: 256, maximum: 2048 },
         sheet: {
           type: "object",
@@ -614,7 +615,8 @@ export const TOOLS = [
         compId: idSchema,
         frame: { type: "integer", minimum: 0, maximum: Number.MAX_SAFE_INTEGER },
         maxSize: { type: "integer", minimum: 256, maximum: 1024 },
-        image: { type: "boolean" }
+        image: { type: "boolean" },
+        force: { type: "boolean" }
       },
       required: ["reference"],
       additionalProperties: false
@@ -857,6 +859,21 @@ function stripPathHashes<T>(value: T): T {
       .map(([key, item]) => [key, stripPathHashes(item)])
   ) as unknown as T;
 }
+// The same for a keyed or expression-driven style property's animation digest:
+// the reply names the keyed properties instead of carrying the digest.
+function stripStyleDigests<T>(value: T): T {
+  if (Array.isArray(value)) return value.map(stripStyleDigests) as unknown as T;
+  if (!isRecord(value)) return value;
+  const out = Object.fromEntries(
+    Object.entries(value).map(([key, item]) => [key, stripStyleDigests(item)])
+  ) as Record<string, JsonValue>;
+  if (isRecord(out.animated)) {
+    const keyed = Object.keys(out.animated).sort();
+    delete out.animated;
+    if (keyed.length > 0) out.keyed = keyed;
+  }
+  return out as unknown as T;
+}
 // Layer fields a reply leaves out, each only at the exact default listed here.
 // The tool descriptions name these defaults: change both together. Numbers
 // (label, marker counts, times) always stay, and so does every null that means
@@ -879,6 +896,9 @@ const REPLY_DEFAULTS: Record<"layer" | "flags" | "item", Record<string, JsonValu
     collapseTransformation: [false],
     blendMode: ["normal"],
     quality: ["best"],
+    autoOrient: ["off"],
+    stretch: [100],
+    timeRemap: [false],
     // ae_explain_comp lists effects and keyed properties as plain arrays.
     effects: [NO_ITEMS, []],
     maskItems: [NO_ITEMS],
@@ -1478,8 +1498,13 @@ export function createAeMcpServer(host: PlanHost, options: ServerOptions = {}): 
     }
     const data = state.result.data as Record<string, JsonValue>;
     let projectRevision: string | null = null;
-    if (data.projectOpen === true)
-      projectRevision = (await read("inspectProject", {}, state.hostSessionId)).result.revision!;
+    if (data.projectOpen === true) {
+      try {
+        projectRevision = (await read("inspectProject", {}, state.hostSessionId)).result.revision!;
+      } catch {
+        // The project closed between the two reads: status still answers.
+      }
+    }
     return text({
       connected: true,
       serverBuild: BUILD_ID,
@@ -1571,7 +1596,9 @@ export function createAeMcpServer(host: PlanHost, options: ServerOptions = {}): 
             ]
           }
         : {}),
-      layers: layers.map((layer) => omitDefaults(compactLayer(stripPathHashes(layer))))
+      layers: layers.map((layer) =>
+        omitDefaults(compactLayer(stripStyleDigests(stripPathHashes(layer))))
+      )
     });
   }
   async function explain(compId: unknown, offset: number, limit: number | undefined) {
@@ -1629,7 +1656,7 @@ export function createAeMcpServer(host: PlanHost, options: ServerOptions = {}): 
     for (const layer of kept) {
       // Hashes and defaults stay out of the reply (and its size budget);
       // ShownState gets the raw read below.
-      const stripped = omitDefaults(stripPathHashes(layer), fields);
+      const stripped = omitDefaults(stripStyleDigests(stripPathHashes(layer)), fields);
       const length = JSON.stringify(stripped).length + 1;
       if (shown.length > 0 && size + length > INSPECT_LAYERS_CHARS) break;
       shown.push(stripped);
@@ -1928,6 +1955,7 @@ export function createAeMcpServer(host: PlanHost, options: ServerOptions = {}): 
     overrides?: PreviewOverride[];
     image: boolean;
     sheet?: SheetSpec;
+    force?: boolean;
   }
   // One host call per frame under a total budget (D13); the budget and a
   // cancel are checked between frames. keep() takes each rendered frame.
@@ -2048,15 +2076,15 @@ export function createAeMcpServer(host: PlanHost, options: ServerOptions = {}): 
         input.image ? "image" : "file",
         ...chosen
       ].join("|");
-      if (input.overrides === undefined && shown.has(seen)) {
+      if (input.overrides === undefined && shown.has(seen) && input.force !== true) {
         entry.unchanged = true;
         entry.frames = chosen;
         entries.push(entry);
         if (!multi)
           warnings.push(
             input.image
-              ? "The comp has not changed since you rendered these frames; look at the earlier images."
-              : "The comp has not changed since you rendered these frames; the earlier reply's file paths still hold."
+              ? "The comp has not changed since you rendered these frames; look at the earlier images or pass force: true to render again."
+              : "The comp has not changed since you rendered these frames; the earlier reply's file paths still hold, or pass force: true to render again."
           );
         continue;
       }
@@ -2152,7 +2180,7 @@ export function createAeMcpServer(host: PlanHost, options: ServerOptions = {}): 
       toFrame,
       sheet.count
     ].join("|");
-    if (shown.has(seen))
+    if (shown.has(seen) && input.force !== true)
       return {
         content: [
           {
@@ -2165,8 +2193,8 @@ export function createAeMcpServer(host: PlanHost, options: ServerOptions = {}): 
               sheet: { frames: chosen },
               warnings: [
                 input.image
-                  ? "The comp has not changed since you rendered this sheet; look at the earlier image."
-                  : "The comp has not changed since you rendered this sheet; the earlier reply's file path still holds."
+                  ? "The comp has not changed since you rendered this sheet; look at the earlier image or pass force: true to render again."
+                  : "The comp has not changed since you rendered this sheet; the earlier reply's file path still holds, or pass force: true to render again."
               ]
             })
           }
@@ -2380,7 +2408,8 @@ export function createAeMcpServer(host: PlanHost, options: ServerOptions = {}): 
     compId: unknown,
     frame: number | undefined,
     maxSize: number,
-    wantImage: boolean
+    wantImage: boolean,
+    force: boolean
   ): Promise<CallToolResult> {
     const referenceImage = readReference(referencePath, options.readFile);
     const summary = await read(
@@ -2423,11 +2452,11 @@ export function createAeMcpServer(host: PlanHost, options: ServerOptions = {}): 
     const seen = ["compare", referencePath, comp.id, summary.result.revision, chosen, maxSize].join(
       "|"
     );
-    const image = wantImage && !shown.has(seen);
+    const image = wantImage && (force || !shown.has(seen));
     if (image) shown.add(seen);
     else if (wantImage)
       warnings.push(
-        "The comp has not changed since your last comparison; no new image (see the earlier one)."
+        "The comp has not changed since your last comparison; no new image (see the earlier one, or pass force: true to get it again)."
       );
     return {
       content: [
@@ -2643,12 +2672,15 @@ export function createAeMcpServer(host: PlanHost, options: ServerOptions = {}): 
     if ("compId" in target) {
       if (before === undefined || revision === undefined) return;
       const touched = [...result.createdLayerIds, ...result.changedLayerIds];
+      // Read back every layer this entry knows plus the touched ones: a
+      // plan's side effects on other layers must not stale what was shown.
+      const known = seen.knownLayerIds(target.compId, before.hostSessionId, before.revision);
       seen.applied(
         target.compId,
         plan,
         before,
         touched,
-        await readBack(target.compId, revision, hostSessionId, touched)
+        await readBack(target.compId, revision, hostSessionId, [...new Set([...known, ...touched])])
       );
       return;
     }
@@ -3461,7 +3493,8 @@ export function createAeMcpServer(host: PlanHost, options: ServerOptions = {}): 
           "timeoutMs",
           "overrides",
           "image",
-          "sheet"
+          "sheet",
+          "force"
         ]);
         const compIds = input.compIds as unknown[] | undefined;
         const frames = input.frames as unknown[] | undefined;
@@ -3484,6 +3517,7 @@ export function createAeMcpServer(host: PlanHost, options: ServerOptions = {}): 
               new Set(frames).size !== frames.length)) ||
           (input.fromLastPlan !== undefined && typeof input.fromLastPlan !== "boolean") ||
           (input.image !== undefined && typeof input.image !== "boolean") ||
+          (input.force !== undefined && typeof input.force !== "boolean") ||
           (frames !== undefined && input.fromLastPlan === true) ||
           (input.maxSize !== undefined &&
             (!Number.isSafeInteger(input.maxSize) ||
@@ -3552,6 +3586,7 @@ export function createAeMcpServer(host: PlanHost, options: ServerOptions = {}): 
               image: input.image !== false,
               maxSize: (input.maxSize as number | undefined) ?? 1024,
               timeoutMs: (input.timeoutMs as number | undefined) ?? LIMITS.renderBudgetMs,
+              force: input.force === true,
               sheet: {
                 fromFrame: fromFrame as number,
                 toFrame: toFrame as number,
@@ -3570,6 +3605,7 @@ export function createAeMcpServer(host: PlanHost, options: ServerOptions = {}): 
             image: input.image !== false,
             maxSize: (input.maxSize as number | undefined) ?? 768,
             timeoutMs: (input.timeoutMs as number | undefined) ?? LIMITS.renderBudgetMs,
+            force: input.force === true,
             ...(input.overrides === undefined
               ? {}
               : { overrides: input.overrides as PreviewOverride[] })
@@ -3578,7 +3614,7 @@ export function createAeMcpServer(host: PlanHost, options: ServerOptions = {}): 
         );
       }
       if (name === "ae_compare_frames") {
-        const input = args(raw, ["reference", "compId", "frame", "maxSize", "image"]);
+        const input = args(raw, ["reference", "compId", "frame", "maxSize", "image", "force"]);
         if (
           typeof input.reference !== "string" ||
           (input.compId !== undefined && !isPositiveId(input.compId)) ||
@@ -3588,7 +3624,8 @@ export function createAeMcpServer(host: PlanHost, options: ServerOptions = {}): 
             (!Number.isSafeInteger(input.maxSize) ||
               (input.maxSize as number) < 256 ||
               (input.maxSize as number) > 1024)) ||
-          (input.image !== undefined && typeof input.image !== "boolean")
+          (input.image !== undefined && typeof input.image !== "boolean") ||
+          (input.force !== undefined && typeof input.force !== "boolean")
         )
           throw new McpError(
             ErrorCode.InvalidParams,
@@ -3599,7 +3636,8 @@ export function createAeMcpServer(host: PlanHost, options: ServerOptions = {}): 
           input.compId,
           input.frame as number | undefined,
           (input.maxSize as number | undefined) ?? 512,
-          input.image !== false
+          input.image !== false,
+          input.force === true
         );
       }
       if (name === "ae_motion_graph") {

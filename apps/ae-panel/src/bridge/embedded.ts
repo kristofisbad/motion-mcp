@@ -1,6 +1,6 @@
 // Startup/reuse pattern adapted from verified figma-to-ae 1e6e178.
 import { randomBytes, randomUUID } from "node:crypto";
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { WebSocket } from "ws";
@@ -26,6 +26,7 @@ import {
 import { previewTemplate, type TemplatePreview } from "../../../mcp-server/src/template-preview";
 import { startMcpHttp, type McpHttpHandle } from "./mcp-http";
 import { panelApproval } from "../agent/approval";
+import { createConnectionLog, type ConnectionLog } from "../ui/connection-log";
 
 export interface Pairing {
   schemaVersion: 1;
@@ -112,6 +113,28 @@ function parsePairing(text: string, userFile?: string): Pairing {
 }
 export function instanceId(): string {
   return randomBytes(16).toString("hex");
+}
+
+// The panel's connection log lives in the per-user data folder (never in the
+// extension folder, so a panel update keeps it). Built here, in the Node
+// bundle: the browser bundle has no node builtins to resolve the folder or
+// touch the file. Best effort — the caller falls back to a silent log.
+export function openConnectionLog(): ConnectionLog {
+  const file = join(userPaths().dir, "logs", "connection.log");
+  try {
+    mkdirSync(dirname(file), { recursive: true });
+  } catch {
+    // The log's own writes fail softly too.
+  }
+  return createConnectionLog({
+    file,
+    fs: {
+      append: (target, text) => appendFileSync(target, text),
+      read: (target) => readFileSync(target, "utf8"),
+      write: (target, text) => writeFileSync(target, text),
+      size: (target) => statSync(target).size
+    }
+  });
 }
 export function createSocket(port: number): WebSocket {
   if (port !== BRIDGE_PORT) throw new Error("Invalid receiver port.");

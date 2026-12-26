@@ -415,6 +415,12 @@ function expressionTextProblem(source) {
     if (c === "\\") return "Backslash escapes outside strings are not supported.";
     if (c === "#" || c === "@")
       return "Directives (#include, @include, @target) are not supported.";
+    // V8 reads <!-- as a line comment anywhere and --> at a line start, so the
+    // scanner and the engine would disagree about what is code.
+    if (c === "<" && source.substr(i, 4) === "<!--")
+      return "HTML-like comment openers (<!--) are not supported in expressions.";
+    if (c === "-" && source.substr(i, 3) === "-->")
+      return "HTML-like comment closers (-->) are not supported in expressions; write a space, for example n-- > 0.";
     if (/[A-Za-z_$]/.test(c)) {
       j = i + 1;
       while (j < n && /[A-Za-z0-9_$]/.test(source.charAt(j))) j += 1;
@@ -619,7 +625,7 @@ function effectField(value, type) {
   return false;
 }
 function batchField(value, type) {
-  var i, key;
+  var i, key, seen;
   if (
     type === "boolean" ||
     type === "effectMatchName" ||
@@ -2278,7 +2284,13 @@ function validateEffectOperation(op, refs, effectRefs, index) {
   if (op.op === "addEffect" || op.op === "applyPreset") {
     if (op.effectRef === null) return;
     if (own(effectRefs, "$" + op.effectRef))
-      batchFail("VALIDATION_FAILED", "Duplicate effect reference.", index);
+      batchFail(
+        "VALIDATION_FAILED",
+        'Duplicate effect reference "' +
+          op.effectRef +
+          '": every effectRef must be unique in the whole plan, also across layers.',
+        index
+      );
     effectRefs["$" + op.effectRef] = identity;
     return;
   }
@@ -4222,6 +4234,16 @@ function nextBatchTiming(previous, patch, comp) {
     );
   return { startTime: start, inPoint: incoming, outPoint: outgoing, delta: delta };
 }
+// The readback setTiming and copyAnimation timing share: AE must hold the
+// requested interval within one frame-time epsilon.
+function checkTimingReadback(layer, timing) {
+  if (
+    Math.abs(layer.startTime - timing.startTime) > 0.0000001 ||
+    Math.abs(layer.inPoint - timing.inPoint) > 0.0000001 ||
+    Math.abs(layer.outPoint - timing.outPoint) > 0.0000001
+  )
+    fail("HOST_EXCEPTION", "Native timing readback did not match the requested interval.");
+}
 function editBatchTiming(layer, patch, comp) {
   var timing = nextBatchTiming(layer, patch, comp);
   if (own(patch, "startFrame")) layer.startTime = timing.startTime;
@@ -4232,12 +4254,7 @@ function editBatchTiming(layer, patch, comp) {
     layer.inPoint = timing.inPoint;
     layer.outPoint = timing.outPoint;
   }
-  if (
-    Math.abs(layer.startTime - timing.startTime) > 0.0000001 ||
-    Math.abs(layer.inPoint - timing.inPoint) > 0.0000001 ||
-    Math.abs(layer.outPoint - timing.outPoint) > 0.0000001
-  )
-    fail("HOST_EXCEPTION", "Native timing readback did not match the requested interval.");
+  checkTimingReadback(layer, timing);
 }
 function copyBatchKeyStates(states) {
   var copied = [],
@@ -6015,6 +6032,7 @@ function runCopyAnimation(
     j,
     p,
     dst,
+    dstLayer,
     dstTiming,
     dstStart,
     srcStart,
@@ -6104,7 +6122,15 @@ function runCopyAnimation(
       copiedLayerKey =
         "$comp:" + dst.comp.id + ":id:" + (dst.layer ? dst.layer.id : dst.refIdentity);
     }
-    if (!dst.layer) {
+    // A same-plan duplicate has no native layer yet in preflight: its native
+    // origin stands in for the structure checks (the clone equals its origin,
+    // and clone-of-clone origins are already flattened into originsMap). The
+    // clone's own identity still keys copiedProps, timing models and key
+    // budgets. Refs without a native origin keep today's skip.
+    dstLayer = dst.layer;
+    if (!mutate && !dstLayer && dst.refIdentity && originsMap && own(originsMap, dst.refIdentity))
+      dstLayer = originsMap[dst.refIdentity];
+    if (!dstLayer) {
       if (op.timing && dst.refIdentity && timingModels) {
         dstTiming = computeTargetTiming(srcTimingSource, dst.comp);
         timingModels[dst.refIdentity] = {
@@ -6128,7 +6154,7 @@ function runCopyAnimation(
     }
     dstTiming = null;
     if (op.timing) {
-      if (dst.layer.inPoint >= dst.layer.outPoint)
+      if (dstLayer.inPoint >= dstLayer.outPoint)
         fail(
           "UNSUPPORTED",
           "Copying timing onto a layer with reversed or empty timing is unsupported."
@@ -6136,17 +6162,17 @@ function runCopyAnimation(
       dstTiming = computeTargetTiming(srcTimingSource, dst.comp);
       dstStart = dstTiming.startTime;
       if (defaultComp && dst.comp.id === defaultComp.id && timingModels) {
-        dstKey = dst.refIdentity ? dst.refIdentity : "$id:" + dst.layer.id;
+        dstKey = dst.refIdentity ? dst.refIdentity : "$id:" + dstLayer.id;
         timingModels[dstKey] = {
           startTime: dstTiming.startTime,
           inPoint: dstTiming.inPoint,
           outPoint: dstTiming.outPoint,
-          shift: dstTiming.startTime - dst.layer.startTime
+          shift: dstTiming.startTime - dstLayer.startTime
         };
       }
     } else {
-      dstStart = dst.layer.startTime;
-      dstKey = dst.refIdentity ? dst.refIdentity : "$id:" + dst.layer.id;
+      dstStart = dstLayer.startTime;
+      dstKey = dst.refIdentity ? dst.refIdentity : "$id:" + dstLayer.id;
       if (
         defaultComp &&
         dst.comp.id === defaultComp.id &&
@@ -6157,10 +6183,13 @@ function runCopyAnimation(
     }
     pairs = [];
     for (p = 0; p < op.properties.length; p += 1)
-      collectCopyPairs(srcInfo.layer, dst.layer, op.properties[p], pairs);
+      collectCopyPairs(srcInfo.layer, dstLayer, op.properties[p], pairs);
     seenPaths = {};
     prepared = [];
-    dstKey = "$comp:" + dst.comp.id + ":id:" + dst.layer.id;
+    dstKey =
+      !dst.layer && dst.refIdentity
+        ? "$comp:" + dst.comp.id + ":ref:" + dst.refIdentity
+        : "$comp:" + dst.comp.id + ":id:" + dstLayer.id;
     for (j = 0; j < pairs.length; j += 1) {
       if (own(seenPaths, "$" + pairs[j].identity)) continue;
       seenPaths["$" + pairs[j].identity] = true;
@@ -6207,6 +6236,7 @@ function runCopyAnimation(
       if (dst.layer.outPoint <= dstTiming.inPoint) dst.layer.outPoint = dstTiming.outPoint;
       dst.layer.inPoint = dstTiming.inPoint;
       dst.layer.outPoint = dstTiming.outPoint;
+      checkTimingReadback(dst.layer, dstTiming);
     }
     keyedCount = 0;
     staticCount = 0;
@@ -6974,7 +7004,9 @@ function preflightBatch(batch) {
     // Lights whose Falloff this batch writes: identity -> true.
     falloffWritten = {},
     // Layers whose auto-orientation this batch sets: identity -> toward camera.
-    cameraFacing = {};
+    cameraFacing = {},
+    // Layers whose auto-orientation mode this batch sets: identity -> mode.
+    autoOrientModes = {};
   batchRefAliases = {};
   if (stateRevision(comp) !== batch.expectRevision)
     fail("STALE_STATE", "The project or comp changed since inspection. Inspect again.");
@@ -7017,11 +7049,68 @@ function preflightBatch(batch) {
       layer = own(target, "id") ? project().layerByID(target.id) : null,
       facing = false;
     if (own(cameraFacing, identity)) facing = cameraFacing[identity];
-    else if (layer && layer.threeDLayer && typeof AutoOrientType !== "undefined")
-      facing =
-        layer.autoOrient === AutoOrientType[contract.batch.autoOrient.towardCamera] &&
-        typeof layer.autoOrient !== "undefined";
+    else {
+      // A same-plan duplicate inherits its origin's facing: read the origin
+      // natively. A setAutoOrient on the origin before the duplicate was
+      // copied into cameraFacing; one after it must not reach the clone.
+      if (!layer && own(origins, identity)) layer = origins[identity];
+      if (layer && layer.threeDLayer && typeof AutoOrientType !== "undefined")
+        facing =
+          layer.autoOrient === AutoOrientType[contract.batch.autoOrient.towardCamera] &&
+          typeof layer.autoOrient !== "undefined";
+    }
     if (facing) fail("UNSUPPORTED", name + " refuses layers auto-oriented toward the camera.");
+  }
+  // AE turns an alongPath layer along its motion path only while its Position
+  // moves (keyed or expression-driven, X/Y also when separated). centerAnchor
+  // and fitFont compensate with Rotate Z alone, so the layer would jump.
+  function refuseAlongPath(target, name, models, expressionModels) {
+    var identity = targetIdentity(target),
+      layer = own(target, "id") ? project().layerByID(target.id) : null,
+      mode = null,
+      key,
+      paths = [
+        "ADBE Transform Group/ADBE Position",
+        "ADBE Transform Group/ADBE Position_0",
+        "ADBE Transform Group/ADBE Position_1",
+        "ADBE Transform Group/ADBE Position_2"
+      ],
+      k,
+      mkey,
+      group,
+      prop,
+      moving = false;
+    if (own(autoOrientModes, identity)) mode = autoOrientModes[identity];
+    else {
+      if (!layer && own(origins, identity)) layer = origins[identity];
+      if (layer && typeof AutoOrientType !== "undefined" && typeof layer.autoOrient !== "undefined")
+        for (key in contract.batch.autoOrient)
+          if (
+            own(contract.batch.autoOrient, key) &&
+            AutoOrientType[contract.batch.autoOrient[key]] === layer.autoOrient
+          )
+            mode = key;
+    }
+    if (mode !== "alongPath") return;
+    for (k = 0; k < paths.length && !moving; k += 1) {
+      mkey = identity + "/" + paths[k];
+      // The plan's own state wins, keys and expression each on their own: an
+      // earlier removeKeyframes leaves an empty list, an earlier setExpression
+      // replaces the native expression.
+      prop = null;
+      if (layer) {
+        group = layer.property("ADBE Transform Group");
+        prop = group ? group.property(paths[k].split("/")[1]) : null;
+      }
+      if (own(models, mkey)) moving = models[mkey].length > 0;
+      else moving = !!prop && prop.numKeys > 0;
+      if (!moving) {
+        if (expressionModels && own(expressionModels, mkey))
+          moving = expressionModels[mkey] === true;
+        else moving = !!prop && prop.expressionEnabled;
+      }
+    }
+    if (moving) fail("UNSUPPORTED", name + " refuses layers that auto-orient along a moving path.");
   }
   function refuseSwitchedCopy(target) {
     if (own(target, "compId") && target.compId !== comp.id) return;
@@ -7566,7 +7655,10 @@ function preflightBatch(batch) {
           if (isThreeD(identity, layer) !== op.switches.threeD) {
             threeDSwitched[identity] = true;
             // AE resets auto-orientation when the switch goes off.
-            if (!op.switches.threeD) cameraFacing[identity] = false;
+            if (!op.switches.threeD) {
+              cameraFacing[identity] = false;
+              autoOrientModes[identity] = "off";
+            }
           }
           threeDState[identity] = op.switches.threeD;
         }
@@ -7634,6 +7726,25 @@ function preflightBatch(batch) {
           createdTypes[identity]
         );
         replacedSources[identity] = replaceSourceItems["$" + i];
+        // A layer without its own name follows its new source's name, so the
+        // replace renames it: guard the layer("old") quotes like a rename.
+        if (
+          layer &&
+          layer.isNameSet === false &&
+          !own(renameGuard.names, identity) &&
+          String(layer.name) !== String(replaceSourceItems["$" + i].name)
+        )
+          checkRenameExpressions(
+            renameGuard,
+            { layer: op.layer, name: String(replaceSourceItems["$" + i].name) },
+            i,
+            identity,
+            layer,
+            comp,
+            expressionModels,
+            deleted,
+            "This replaceSource"
+          );
         placedTimed[identity] = sourceItemHasDuration(replaceSourceItems["$" + i]);
         if (replaceSourceItems["$" + i] instanceof CompItem) {
           addSimContains("$id:" + comp.id, "$id:" + replaceSourceItems["$" + i].id);
@@ -7764,6 +7875,7 @@ function preflightBatch(batch) {
         fonts["$op:" + i] = installedFont(op.font);
         for (j = 0; j < op.layers.length; j += 1) {
           refuseCameraFacing(op.layers[j], "fitFont");
+          refuseAlongPath(op.layers[j], "fitFont", models, expressionModels);
           if (hasCopiedPlacement(copiedProps, targetIdentity(op.layers[j])))
             fail(
               "VALIDATION_FAILED",
@@ -8054,6 +8166,8 @@ function preflightBatch(batch) {
         threeDState[cloneIdentity] = isThreeD(identity, layer);
         if (own(threeDSwitched, identity)) threeDSwitched[cloneIdentity] = true;
         if (own(cameraFacing, identity)) cameraFacing[cloneIdentity] = cameraFacing[identity];
+        if (own(autoOrientModes, identity))
+          autoOrientModes[cloneIdentity] = autoOrientModes[identity];
         if (own(createdLightTypes, identity))
           createdLightTypes[cloneIdentity] = createdLightTypes[identity];
         if (own(createdOneNode, identity)) createdOneNode[cloneIdentity] = createdOneNode[identity];
@@ -8160,6 +8274,7 @@ function preflightBatch(batch) {
             "Cannot run centerAnchor on a layer written by copyAnimation in the same plan; split into a later plan."
           );
         refuseCameraFacing(op.layer, "centerAnchor");
+        refuseAlongPath(op.layer, "centerAnchor", models, expressionModels);
         preflightCenterAnchor(layer, identity, models, expressionModels);
         continue;
       }
@@ -8354,6 +8469,7 @@ function preflightBatch(batch) {
       if (op.op === "setAutoOrient") {
         preflightAutoOrient(op, isThreeD(identity, layer));
         cameraFacing[identity] = op.mode === "towardCamera";
+        autoOrientModes[identity] = op.mode;
         continue;
       }
       property = null;
@@ -9599,7 +9715,10 @@ function vectorItem(layer, path, matchName) {
   return item;
 }
 function writeNamedKeys(property, keys, comp) {
-  var i, time, keyIndex;
+  var i,
+    time,
+    keyIndex,
+    spatial = spatialValue(property);
   clearEffectKeys(property);
   for (i = 0; i < keys.length; i += 1)
     property.setValueAtTime(frameTime(comp, keys[i].frame), keys[i].value);
@@ -9607,6 +9726,10 @@ function writeNamedKeys(property, keys, comp) {
     time = frameTime(comp, keys[i].frame);
     keyIndex = property.nearestKeyIndex(time);
     easeEffectKey(property, keyIndex, keys[i]);
+    // Spatial properties (gradient points, shape and repeater positions) bend
+    // the path between keys while spatial auto-bezier is on; write straight
+    // segments like applyKeySpatial "linear", after the temporal ease.
+    if (spatial) linearSpatialKey(property, keyIndex);
   }
 }
 function editBatchPaint(layer, op, comp) {
@@ -11884,6 +12007,11 @@ function validateTextAnimatorOperation(op, animatorRefs, index) {
     batchFail("INVALID_VALUE", "The selector index must be a positive integer.", index);
 }
 // Hold keys on Source Text; replaces every existing key.
+// AE stores line breaks as \r, so text reads compare with breaks normalized:
+// \r\n, \n and \r are the same break.
+function textBreaksNormalized(text) {
+  return String(text).replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+}
 function applyTextKeys(layer, op, comp) {
   var source = targetTextSource(layer),
     name = layer.name,
@@ -11913,7 +12041,7 @@ function applyTextKeys(layer, op, comp) {
     fail("HOST_EXCEPTION", "Source Text key count did not match the request.");
   for (i = 1; i <= source.numKeys; i += 1) {
     value = source.keyValue(i);
-    if (!value || value.text !== op.keys[i - 1].text)
+    if (!value || textBreaksNormalized(value.text) !== textBreaksNormalized(op.keys[i - 1].text))
       fail("HOST_EXCEPTION", "A Source Text key did not read back with its requested text.");
   }
   // Like editBatchText: AE may rename implicitly named text when its content
@@ -12465,6 +12593,7 @@ function collectRenameExpressions(firstComp) {
   var guard = contract.batch.renameGuard,
     started = new Date().getTime(),
     list = [],
+    layers = [],
     scanned = {},
     p = project(),
     i,
@@ -12473,8 +12602,8 @@ function collectRenameExpressions(firstComp) {
   function outOfBudget() {
     return new Date().getTime() - started > guard.scanBudgetMs;
   }
-  function walk(group, comp, layer, prefix, depth) {
-    var i, child, text, entry, key;
+  function walk(group, comp, layer, prefix, depth, effectIndex) {
+    var i, child, text, entry, key, childEffectIndex;
     if (depth > 12) return true;
     for (i = 1; i <= group.numProperties; i += 1) {
       if (outOfBudget()) return false;
@@ -12502,6 +12631,11 @@ function collectRenameExpressions(firstComp) {
           layerId: layer.id,
           layerName: String(layer.name),
           matchPath: key,
+          // Effect parameters key their expression model by the inspected
+          // index token, not by this matchName path (two effects of one type
+          // must not be confused).
+          effectIndex: effectIndex,
+          paramName: effectIndex > 0 ? String(child.matchName) : "",
           place: 'comp "' + String(comp.name) + '" > layer "' + String(layer.name) + '" > ' + key,
           layers: [],
           comps: [],
@@ -12513,13 +12647,17 @@ function collectRenameExpressions(firstComp) {
         if (entry.layers.length > 0 || entry.comps.length > 0 || entry.footages.length > 0)
           list[list.length] = entry;
       } else if (child.numProperties > 0) {
-        if (!walk(child, comp, layer, prefix + child.matchName + "/", depth + 1)) return false;
+        // Inside the effect parade, each child group is one effect: record its
+        // native position so the expression model lookup can use "i:<index>".
+        childEffectIndex = group.matchName === contract.batch.effects.parade ? i : effectIndex;
+        if (!walk(child, comp, layer, prefix + child.matchName + "/", depth + 1, childEffectIndex))
+          return false;
       }
     }
     return true;
   }
   function walkComp(c) {
-    var j, layer;
+    var j, layer, source;
     for (j = 1; j <= c.numLayers; j += 1) {
       if (outOfBudget()) return false;
       try {
@@ -12528,7 +12666,24 @@ function collectRenameExpressions(firstComp) {
         continue;
       }
       if (!layer) continue;
-      if (!walk(layer, c, layer, "", 0)) return false;
+      // Layers without their own name follow their source item's name: a
+      // renameItem on that source renames them too, so record nameSet and
+      // the source id for the renameItem guard.
+      try {
+        source = layer.source;
+      } catch (readError) {
+        source = null;
+      }
+      layers[layers.length] = {
+        compId: c.id,
+        compName: String(c.name),
+        layerId: layer.id,
+        index: j,
+        name: String(layer.name),
+        nameSet: layer.isNameSet !== false,
+        sourceId: source && typeof source.id === "number" ? source.id : 0
+      };
+      if (!walk(layer, c, layer, "", 0, 0)) return false;
     }
     scanned["$" + c.id] = true;
     return true;
@@ -12552,7 +12707,7 @@ function collectRenameExpressions(firstComp) {
     }
     if (item && item instanceof CompItem && !own(scanned, "$" + item.id)) unscanned += 1;
   }
-  return { list: list, unscanned: unscanned };
+  return { list: list, unscanned: unscanned, layers: layers };
 }
 // The scan, run lazily on the first rename operation of the batch.
 function renameGuardScan(state, firstComp) {
@@ -12610,7 +12765,9 @@ function renameGuardReport(state, op, index, what, oldName, places, total) {
       index +
       "): " +
       text +
-      '. Rename with expressions: "keep" and set the new expression text afterwards, or keep the old name.',
+      (what === "This replaceSource"
+        ? ". The layer has no name of its own and takes the new source's; rename it or set the new expression text first."
+        : '. Rename with expressions: "keep" and set the new expression text afterwards, or keep the old name.'),
     index
   );
 }
@@ -12626,7 +12783,8 @@ function checkRenameExpressions(
   layer,
   comp,
   expressionModels,
-  deleted
+  deleted,
+  what
 ) {
   var guard = contract.batch.renameGuard,
     scan,
@@ -12637,6 +12795,7 @@ function checkRenameExpressions(
     entry,
     places = [],
     total = 0;
+  if (!what) what = "This rename";
   if (!own(op.layer, "id")) {
     if (layer) state.names[identity] = op.name;
     return;
@@ -12660,8 +12819,17 @@ function checkRenameExpressions(
     entry = scan.list[i];
     if (deleted && own(deleted, "$id:" + entry.layerId)) continue;
     // An expression removed or replaced by an earlier setExpression in this
-    // plan no longer holds the scanned text.
-    if (own(expressionModels, "$id:" + entry.layerId + "/" + entry.matchPath)) continue;
+    // plan no longer holds the scanned text. Effect parameters key their
+    // model by the inspected index token, not by the scan's matchName path.
+    if (entry.effectIndex > 0) {
+      if (
+        own(
+          expressionModels,
+          "$id:" + entry.layerId + "/effect:i:" + entry.effectIndex + "/" + entry.paramName
+        )
+      )
+        continue;
+    } else if (own(expressionModels, "$id:" + entry.layerId + "/" + entry.matchPath)) continue;
     if (entry.compId === comp.id) {
       if (!listed(entry.layers, oldName)) continue;
     } else {
@@ -12671,11 +12839,14 @@ function checkRenameExpressions(
     total += 1;
     if (places.length < guard.maxPlaces) places[places.length] = entry.place;
   }
-  if (total > 0) renameGuardReport(state, op, index, "This rename", oldName, places, total);
+  if (total > 0) renameGuardReport(state, op, index, what, oldName, places, total);
   renameGuardBudgetWarning(state, scan);
 }
 // Project-batch renameItem: comp("old") when the item is a comp, footage("old")
 // when it is footage; folders are never scanned, and a no-op name is skipped.
+// Renaming a comp or footage also renames every layer that uses it as source
+// without its own name (AE follows the source name), so layer("old") quotes
+// break too, with the same rules as the comp-batch rename guard.
 function checkRenameItemExpressions(state, op, index, item) {
   var guard = contract.batch.renameGuard,
     scan,
@@ -12683,7 +12854,14 @@ function checkRenameItemExpressions(state, op, index, item) {
     what,
     quoted,
     i,
+    j,
     entry,
+    lay,
+    above,
+    aboveName,
+    layerOldName,
+    safe,
+    counted = {},
     places = [],
     total = 0;
   if (!own(op.item, "id")) return;
@@ -12698,11 +12876,53 @@ function checkRenameItemExpressions(state, op, index, item) {
     quoted = "footages";
   }
   scan = renameGuardScan(state, null);
+  // Each expression counts once, however many of its names break.
   for (i = 0; i < scan.list.length; i += 1) {
     entry = scan.list[i];
     if (!listed(entry[quoted], oldName)) continue;
+    counted["$" + i] = true;
     total += 1;
     if (places.length < guard.maxPlaces) places[places.length] = entry.place;
+  }
+  // Layers that follow this item's name: their layer("old") quotes break too.
+  for (i = 0; i < scan.layers.length; i += 1) {
+    lay = scan.layers[i];
+    if (lay.sourceId !== item.id || lay.nameSet) continue;
+    // A layer renamed earlier in this plan keeps its own name now.
+    if (own(state.names, "$id:" + lay.layerId)) continue;
+    layerOldName = lay.name;
+    // A same-name layer above that is NOT renamed with this item wins the
+    // name resolution, so this layer's rename is safe.
+    safe = false;
+    for (j = 0; j < scan.layers.length; j += 1) {
+      above = scan.layers[j];
+      if (above.compId !== lay.compId || above.index >= lay.index) continue;
+      // An above layer renamed with this item (same implicit source) does not
+      // win the name: both become the new name and the quote still breaks.
+      if (above.sourceId === item.id && !above.nameSet && !own(state.names, "$id:" + above.layerId))
+        continue;
+      aboveName = own(state.names, "$id:" + above.layerId)
+        ? state.names["$id:" + above.layerId]
+        : above.name;
+      if (aboveName === layerOldName) {
+        safe = true;
+        break;
+      }
+    }
+    if (safe) continue;
+    for (j = 0; j < scan.list.length; j += 1) {
+      if (own(counted, "$" + j)) continue;
+      entry = scan.list[j];
+      if (entry.compId === lay.compId) {
+        if (!listed(entry.layers, layerOldName)) continue;
+      } else {
+        if (!listed(entry.comps, lay.compName)) continue;
+        if (!listed(entry.layers, layerOldName)) continue;
+      }
+      counted["$" + j] = true;
+      total += 1;
+      if (places.length < guard.maxPlaces) places[places.length] = entry.place;
+    }
   }
   if (total > 0) renameGuardReport(state, op, index, what, oldName, places, total);
   renameGuardBudgetWarning(state, scan);
@@ -12898,12 +13118,27 @@ var THREE_D_ROTATION_PATHS = [
   "ADBE Transform Group/ADBE Rotate Y",
   "ADBE Transform Group/ADBE Orientation"
 ];
-function refuseAnimatedThreeDRotation(layer, group, name) {
+// The plan's own key list wins when it exists: an earlier removeKeyframes
+// leaves an empty list and the native keys are gone by apply time, so the
+// native count must not refuse. Native expressions still refuse.
+function modelKeyed(models, mkey, property) {
+  if (models && own(models, mkey)) return models[mkey].length > 0;
+  return property.numKeys > 0;
+}
+function refuseAnimatedThreeDRotation(layer, group, name, models, identity) {
   var i, property;
   if (!layer.threeDLayer) return;
   for (i = 0; i < contract.batch.threeDProperties.length; i += 1) {
     property = group.property(contract.batch.threeDProperties[i].path[1]);
-    if (property && (property.numKeys > 0 || property.expressionEnabled))
+    if (
+      property &&
+      (property.expressionEnabled ||
+        modelKeyed(
+          models,
+          identity + "/" + contract.batch.threeDProperties[i].path.join("/"),
+          property
+        ))
+    )
       fail("UNSUPPORTED", name + " refuses keyed or expression-driven 3D rotation.");
   }
 }
@@ -12986,13 +13221,22 @@ function preflightCenterAnchor(layer, identity, models, expressionModels) {
   rotProp = group.property("ADBE Rotate Z");
   if (!anchorProp || !posProp || !scaleProp || !rotProp)
     fail("PROPERTY_NOT_FOUND", "Required 2D transform property is unavailable.");
-  if (anchorProp.numKeys > 0 || anchorProp.expressionEnabled)
+  if (
+    modelKeyed(models, identity + "/ADBE Transform Group/ADBE Anchor Point", anchorProp) ||
+    anchorProp.expressionEnabled
+  )
     fail("UNSUPPORTED", "centerAnchor refuses keyed or expression-driven Anchor Point.");
-  if (scaleProp.numKeys > 0 || scaleProp.expressionEnabled)
+  if (
+    modelKeyed(models, identity + "/ADBE Transform Group/ADBE Scale", scaleProp) ||
+    scaleProp.expressionEnabled
+  )
     fail("UNSUPPORTED", "centerAnchor refuses keyed or expression-driven Scale.");
-  if (rotProp.numKeys > 0 || rotProp.expressionEnabled)
+  if (
+    modelKeyed(models, identity + "/ADBE Transform Group/ADBE Rotate Z", rotProp) ||
+    rotProp.expressionEnabled
+  )
     fail("UNSUPPORTED", "centerAnchor refuses keyed or expression-driven Rotation.");
-  refuseAnimatedThreeDRotation(layer, group, "centerAnchor");
+  refuseAnimatedThreeDRotation(layer, group, "centerAnchor", models, identity);
   if (posProp.dimensionsSeparated) {
     px = group.property("ADBE Position_0");
     py = group.property("ADBE Position_1");
@@ -13089,12 +13333,13 @@ function projectedBox(layer, comp, time) {
   }
   return [box[0], box[1], box[2] - box[0], box[3] - box[1]];
 }
-// Whether the layer or a parent is 3D: its comp box needs projection.
+// Whether the layer or a parent is 3D or turns along a moving path: its comp
+// box needs the native projection (layerMatrix returns null for such links).
 function hasThreeDLink(layer) {
   var cursor = layer,
     depth = 0;
   while (cursor && depth <= contract.limits.inspectLayers) {
-    if (spatialLayer(cursor)) return true;
+    if (spatialLayer(cursor) || turnsAlongPath(cursor)) return true;
     cursor = cursor.parent;
     depth += 1;
   }
@@ -14067,11 +14312,17 @@ function preflightFitFont(
     posProp = group.property("ADBE Position");
     if (!scaleProp || !rotProp || !posProp)
       fail("PROPERTY_NOT_FOUND", "Required 2D transform property is unavailable.");
-    if (scaleProp.numKeys > 0 || scaleProp.expressionEnabled)
+    if (
+      modelKeyed(models, ident + "/ADBE Transform Group/ADBE Scale", scaleProp) ||
+      scaleProp.expressionEnabled
+    )
       fail("UNSUPPORTED", "fitFont refuses keyed or expression-driven Scale.");
-    if (rotProp.numKeys > 0 || rotProp.expressionEnabled)
+    if (
+      modelKeyed(models, ident + "/ADBE Transform Group/ADBE Rotate Z", rotProp) ||
+      rotProp.expressionEnabled
+    )
       fail("UNSUPPORTED", "fitFont refuses keyed or expression-driven Rotation.");
-    refuseAnimatedThreeDRotation(layer, group, "fitFont");
+    refuseAnimatedThreeDRotation(layer, group, "fitFont", models, ident);
     if (posProp.dimensionsSeparated) {
       px = group.property("ADBE Position_0");
       py = group.property("ADBE Position_1");

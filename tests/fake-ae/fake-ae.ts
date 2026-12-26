@@ -1193,9 +1193,9 @@ function collectFakeExpressions(
   for (const comp of comps) {
     const compName = comp.name ?? "";
     for (const layer of comp.layers) {
-      const collect = (text: string | undefined, matchPath: string): void => {
+      const collect = (text: string | undefined, matchPath: string, touchedKey?: string): void => {
         if (!text) return;
-        if (touched.has("id:" + layer.id + "|" + matchPath)) return;
+        if (touched.has("id:" + layer.id + "|" + (touchedKey ?? matchPath))) return;
         const entry: FakeExpressionEntry = {
           compId: comp.id,
           compName,
@@ -1214,9 +1214,16 @@ function collectFakeExpressions(
       };
       for (const property of layer.properties)
         collect(property.expression, property.path.join("/"));
-      for (const effect of layer.effects ?? [])
+      // The touched key carries the effect index, not the matchName: two
+      // same-type effects must not be confused (mirrors the host's i:<index>
+      // model tokens). matchPath keeps the display form.
+      for (const [effectIndex, effect] of (layer.effects ?? []).entries())
         for (const param of effect.params ?? [])
-          collect(param.expression, "effect:" + effect.matchName + "/" + param.matchName);
+          collect(
+            param.expression,
+            "effect:" + effect.matchName + "/" + param.matchName,
+            "effect:" + effectIndex + "/" + param.matchName
+          );
       const M = BATCH_CONTRACT.masks;
       for (const mask of layer.maskList ?? [])
         for (const [prop, name] of [
@@ -3072,22 +3079,25 @@ export class FakeAe implements PlanHost {
   }
   // Independent geometry for post-apply checks: unparented, unrotated boxes
   // from position, scale and content size (text approximated from its size).
+  // Linear key interpolation of one transform property at a time, like the
+  // host's evaluated(): the value when unkeyed, else the surrounding keys mixed.
+  private atProperty(layer: FakeLayer, name: string, time: number): number | number[] {
+    const property = layer.properties.find((entry) => entry.path[1] === name)!;
+    const keys = property.keys;
+    if (keys.length === 0) return property.value as number | number[];
+    if (time <= keys[0]!.time) return keys[0]!.value as number | number[];
+    if (time >= keys.at(-1)!.time) return keys.at(-1)!.value as number | number[];
+    const next = keys.findIndex((key) => key.time > time);
+    const a = keys[next - 1]!,
+      b = keys[next]!,
+      t = (time - a.time) / (b.time - a.time);
+    const mix = (x: number, y: number) => x + (y - x) * t;
+    return Array.isArray(a.value)
+      ? (a.value as number[]).map((value, index) => mix(value, (b.value as number[])[index]!))
+      : mix(a.value as number, b.value as number);
+  }
   private checkFrame(layer: FakeLayer, time: number, frame: number): JsonValue {
-    const at = (name: string) => {
-      const property = layer.properties.find((entry) => entry.path[1] === name)!;
-      const keys = property.keys;
-      if (keys.length === 0) return property.value as number | number[];
-      if (time <= keys[0]!.time) return keys[0]!.value as number | number[];
-      if (time >= keys.at(-1)!.time) return keys.at(-1)!.value as number | number[];
-      const next = keys.findIndex((key) => key.time > time);
-      const a = keys[next - 1]!,
-        b = keys[next]!,
-        t = (time - a.time) / (b.time - a.time);
-      const mix = (x: number, y: number) => x + (y - x) * t;
-      return Array.isArray(a.value)
-        ? (a.value as number[]).map((value, index) => mix(value, (b.value as number[])[index]!))
-        : mix(a.value as number, b.value as number);
-    };
+    const at = (name: string) => this.atProperty(layer, name, time);
     const position = at("ADBE Position") as number[],
       scale = at("ADBE Scale") as number[];
     let size: number[] | null = null;
@@ -3379,6 +3389,10 @@ export class FakeAe implements PlanHost {
       ...(detail
         ? {
             ...(av ? { canSetCollapseTransformation: this.canCollapseLayer(layer) } : {}),
+            // Native switches like the host's layerDetail (D27, D30).
+            autoOrient: layer.autoOrient ?? "off",
+            stretch: layer.stretch ?? 100,
+            timeRemap: layer.timeRemap?.enabled ?? false,
             markers: (layer.markers ?? []).length,
             ownedMarkers: ownedMarkerCount(layer.markers),
             properties: listedProperties.map((property) => ({
@@ -4088,11 +4102,13 @@ export class FakeAe implements PlanHost {
             );
           } else {
             const param = expressionTargetProperty as FakeEffectParam;
-            const effect = (model.layer.effects ?? []).find((entry) =>
+            // Index-keyed like the scan (see collectFakeExpressions): a
+            // matchName key would mark every same-type effect as touched.
+            const effectIndex = (model.layer.effects ?? []).findIndex((entry) =>
               (entry.params ?? []).includes(param)
             );
             touchedExpressions.add(
-              identity(op.layer) + "|effect:" + (effect?.matchName ?? "?") + "/" + param.matchName
+              identity(op.layer) + "|effect:" + effectIndex + "/" + param.matchName
             );
           }
           editExpression(model.layer, op, tokens, this.expressionEnv, false);
@@ -7913,7 +7929,7 @@ export class FakeAe implements PlanHost {
           layers: request.params.layerIds.map((id) => {
             const layer = comp.layers.find((entry) => entry.id === id);
             if (!layer) return { id, missing: true };
-            return {
+            const entry: Record<string, JsonValue> = {
               id,
               name: layer.name,
               type: layer.type,
@@ -7923,6 +7939,26 @@ export class FakeAe implements PlanHost {
                 this.checkFrame(layer, frame * comp.frameDuration, frame)
               )
             };
+            // Mirror of the host: the drawn scale of file footage only (not
+            // solids, comps or collapse-transformed layers), over in-range frames.
+            const item = layer.sourceId !== undefined ? this.items.get(layer.sourceId) : undefined;
+            if (
+              item?.kind === "footage" &&
+              item.fill === null &&
+              !layer.collapseTransformation &&
+              !layer.threeD
+            ) {
+              let maxScale: number | null = null;
+              for (const frame of request.params.frames) {
+                const time = frame * comp.frameDuration;
+                if (time < layer.timing.inPoint || time >= layer.timing.outPoint) continue;
+                const scale = this.atProperty(layer, "ADBE Scale", time) as number[];
+                const drawn = Math.max(scale[0]!, scale[1]!) / 100;
+                if (maxScale === null || drawn > maxScale) maxScale = drawn;
+              }
+              entry.maxScale = maxScale;
+            } else entry.maxScale = null;
+            return entry;
           })
         };
       } else if (request.method === "sampleMotion") {
@@ -8091,7 +8127,10 @@ export class FakeAe implements PlanHost {
             comp: {
               ...(this.summary(comp) as Record<string, JsonValue>),
               compMarkers: (comp.markers ?? []).length,
-              ownedMarkers: ownedMarkerCount(comp.markers)
+              ownedMarkers: ownedMarkerCount(comp.markers),
+              // Next to the marker counts, out of summary() like the host, so
+              // the revision signature is unchanged.
+              pixelAspect: comp.pixelAspect
             },
             layers: comp.layers.map((layer) => this.layerData(layer, comp))
           };

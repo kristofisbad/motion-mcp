@@ -256,6 +256,9 @@ export async function capturePlanContext(
       ...(typeof entry.canSetCollapseTransformation === "boolean"
         ? { canSetCollapseTransformation: entry.canSetCollapseTransformation }
         : {}),
+      ...(entry.autoOrient === undefined ? {} : { autoOrient: entry.autoOrient }),
+      ...(typeof entry.stretch === "number" ? { stretch: entry.stretch } : {}),
+      ...(typeof entry.timeRemap === "boolean" ? { timeRemap: entry.timeRemap } : {}),
       trackMatte:
         entry.trackMatte === undefined
           ? fail("PROTOCOL_MISMATCH", "Missing track matte inspection.")
@@ -783,17 +786,25 @@ export async function applyPlan(
           : "The inspected comp or project changed before execution."
       );
     }
-    if (dryRun)
+    if (dryRun) {
+      const dryWarnings = [
+        "Dry run only. Native preflight still runs on apply; no layers or keys were changed."
+      ];
+      // The rename expression guard scans natively in the host, which a dry
+      // run never reaches.
+      if (compiled.batch.operations.some((op) => op.op === "rename" || op.op === "renameItem"))
+        dryWarnings.push(
+          "Dry run only: names quoted in expressions are checked by the rename guard only when the plan is applied."
+        );
       return {
         ...base,
         data: JSON.parse(
           JSON.stringify({ dryRun: true, batch: compiled.batch, assumptions: compiled.assumptions })
         ) as JsonValue,
-        warnings: [
-          "Dry run only. Native preflight still runs on apply; no layers or keys were changed."
-        ],
+        warnings: dryWarnings,
         durationMs: Date.now() - started
       };
+    }
     if (compiled.presets.length > 0) {
       const status = await read(host, request("status", {}), compiled.hostSessionId);
       const installPath = record(status.result.data).installPath;

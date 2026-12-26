@@ -1,7 +1,12 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { runInNewContext } from "node:vm";
-import { callHost, hostScript } from "@motion-mcp/core/host-call";
+import {
+  callHost,
+  hostReloadScript,
+  hostScript,
+  isHostNotLoaded
+} from "@motion-mcp/core/host-call";
 import { agentError, errorResult, type HostRequest } from "@motion-mcp/contracts";
 
 const request: HostRequest = { schemaVersion: 1, requestId: "req", method: "status", params: {} };
@@ -181,4 +186,58 @@ test("synchronous CEP exception becomes a structured failure", async () => {
     request
   );
   assert.equal(result.error?.code, "HOST_EXCEPTION");
+});
+
+test("the host reload script is fixed except for the URI-encoded file path", () => {
+  const file = "C:/Program Files (x86)/Adobe/CEP/extensions/local.ae-motion-agent/jsx/host.jsx";
+  const script = hostReloadScript(file);
+  // The path never appears raw: no backslash, quote or space can break out.
+  assert.ok(!script.includes(file));
+  assert.ok(!/['\\]/.test(script.replace(/^.*decodeURIComponent\(/, "")));
+  const evaluated = runInNewContext(script, {
+    $: {
+      evalFile(path: string) {
+        return path;
+      }
+    },
+    decodeURIComponent
+  });
+  assert.equal(evaluated, file);
+  // A path with quotes and non-ASCII round-trips too.
+  const odd = "C:/Users/Üser O'Brien/host.jsx";
+  const oddScript = hostReloadScript(odd);
+  const oddEvaluated = runInNewContext(oddScript, {
+    $: {
+      evalFile(path: string) {
+        return path;
+      }
+    },
+    decodeURIComponent
+  });
+  assert.equal(oddEvaluated, odd);
+});
+
+test("the not-loaded answer is recognised in one place", async () => {
+  const notLoaded = await callHost(
+    {
+      evalScript(_script, callback) {
+        callback("AEMOTIONAGENT_HOST_NOT_LOADED");
+      }
+    },
+    request
+  );
+  assert.equal(isHostNotLoaded(notLoaded), true);
+  const other = await callHost(
+    {
+      evalScript(_script, callback) {
+        callback("EvalScript error.");
+      }
+    },
+    request
+  );
+  assert.equal(isHostNotLoaded(other), false);
+  assert.equal(
+    isHostNotLoaded(errorResult("req", agentError("UNSUPPORTED", "Something else"))),
+    false
+  );
 });

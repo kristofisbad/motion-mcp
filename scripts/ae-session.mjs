@@ -5,6 +5,7 @@ import { randomUUID } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { mkdir, open, rm, lstat, writeFile } from "node:fs/promises";
 import { isAbsolute, resolve } from "node:path";
+import { cmdPath, powershellPath } from "./windows-tool-path.mjs";
 
 // Supported and tested: AE 2026 (primary, the owner's working version) and AE
 // 2027 (installed next to it, unused). The shared runner also defaults to 2026,
@@ -18,7 +19,7 @@ process.env.AE_AFTERFX ??=
 // launches or kills AE and has no project-state gate.
 export function requireRunningAe() {
   const check = spawnSync(
-    "powershell.exe",
+    powershellPath(),
     [
       "-NoProfile",
       "-NonInteractive",
@@ -49,7 +50,7 @@ export function windowsTemp(useOverride = true) {
       throw new Error("Cannot determine the Windows temp folder for After Effects");
     return result.stdout.trim();
   }
-  const canonical = command("cmd.exe", ["/c", "echo %TEMP%"]);
+  const canonical = command(cmdPath(), ["/c", "echo %TEMP%"]);
   if (!/^[A-Za-z]:[\\/]/.test(canonical) || /[\x00-\x1f]/.test(canonical))
     throw new Error("Cannot determine the Windows temp folder for After Effects");
   const leaseRoot =

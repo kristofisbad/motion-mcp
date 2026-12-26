@@ -25,6 +25,25 @@ export function hostScript(request: HostRequest): string {
     ")) : 'AEMOTIONAGENT_HOST_NOT_LOADED'"
   );
 }
+
+// True for the answer a missing host module gives (the sentinel above mapped
+// through callHost). Kept next to that mapping so the panel's reload path
+// recognises exactly this answer and no other.
+export function isHostNotLoaded(result: HostResult): boolean {
+  return (
+    result.status === "error" &&
+    result.error?.code === "UNSUPPORTED" &&
+    result.error.message === "AE host module is not loaded."
+  );
+}
+
+// Reloads the installed host file itself after a not-loaded answer: a FIXED
+// script whose only dynamic part is the URI-encoded file path (the same
+// browser-safe boundary as hostScript). The path comes from the CEP extension
+// path, never from received content, and nothing received is evaluated.
+export function hostReloadScript(hostFile: string): string {
+  return "$.evalFile(decodeURIComponent(" + JSON.stringify(encodeURIComponent(hostFile)) + "))";
+}
 export function callHost(host: CepHost, request: HostRequest): Promise<HostResult> {
   // No timeout here: freeing the in-host busy fence before the real callback is
   // unsafe. The bridge/client report timeouts without replaying or cancelling AE.

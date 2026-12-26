@@ -157,6 +157,7 @@ test("an unchanged comp returns no new sheet image; the key includes range and c
   const again = await call("ae_render_frame", args);
   assert.equal(imageCount(again), 0);
   assert.equal(bodyOf(again).unchanged, true);
+  assert.match(bodyOf(again).warnings.join(" "), /force: true/);
   assert.equal(ae.requests.filter((request) => request.method === "renderFrame").length, renders);
   // A different count is a different sheet and renders again.
   const other = await call("ae_render_frame", {
@@ -166,6 +167,10 @@ test("an unchanged comp returns no new sheet image; the key includes range and c
   });
   assert.equal(imageCount(other), 1);
   assert.notEqual(bodyOf(other).unchanged, true);
+  // force: true renders the same sheet again.
+  const forced = await call("ae_render_frame", { ...args, force: true });
+  assert.equal(imageCount(forced), 1);
+  assert.notEqual(bodyOf(forced).unchanged, true);
 });
 
 test("sheet with image: false writes the one sheet PNG to a generated file", async (t) => {

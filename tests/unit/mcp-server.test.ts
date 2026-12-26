@@ -135,9 +135,11 @@ test("lists exactly the Stage 3-4 tools with the contracts' EditPlan schema and 
   // about 17,789 with the ae_render_frame sheet input, about 17,946 with proofFrame;
   // about 19,410 with ae_motion_graph and ae_analyze_motion;
   // about 19,940 with the defaults the inspection replies leave out;
-  // about 21,280 with ae_save_template (the one tool this guardrail grew for).
+  // about 21,280 with ae_save_template (the one tool this guardrail grew for);
+  // about 21,331 with the force flag on ae_render_frame and ae_compare_frames;
+  // about 21,369 naming the autoOrient/stretch/timeRemap reply defaults.
   assert.ok(
-    JSON.stringify(tools).length < 21330,
+    JSON.stringify(tools).length < 21400,
     `tool definitions stay compact (${JSON.stringify(tools).length} chars)`
   );
   assert.ok(!apply.description!.includes("MaskSpec ="));
@@ -156,7 +158,7 @@ test("tool definitions stay compact when expressions are enabled", async () => {
     assert.ok(apply.description!.includes("setExpression"));
     // Stage 17 D23 + D28: detail op names are listed, signatures on demand.
     assert.ok(
-      JSON.stringify(tools).length < 21380,
+      JSON.stringify(tools).length < 21420,
       `tool definitions with expressions ON stay compact (${JSON.stringify(tools).length} chars)`
     );
   } finally {

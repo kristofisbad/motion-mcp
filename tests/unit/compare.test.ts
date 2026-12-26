@@ -76,6 +76,15 @@ for (const path of [
   "/Users/k/frame.gif",
   "C:\\frame.gif",
   "\\\\server\\frame.png",
+  "\\\\remote\\share\\frame.png",
+  "\\\\?\\C:\\frame.png",
+  "\\\\.\\C:\\frame.png",
+  "\\\\wsl.localhost\\Ubuntu\\..\\frame.png",
+  "\\\\wsl.localhost\\Ubuntu\\.\\frame.png",
+  "\\\\wsl.localhost\\Ubuntu\\frame.gif",
+  "\\\\wsl.localhost\\frame.png",
+  "\\\\wsl.localhost\\Ubuntu\\home/k\\frame.png",
+  "\\\\wsl$\\Ubuntu\\..\\frame.png",
   42
 ])
   test("readReference refuses the path " + JSON.stringify(path), () => {
@@ -84,6 +93,31 @@ for (const path of [
       (error: { detail?: { code: string } }) => error.detail?.code === "INVALID_VALUE"
     );
   });
+
+test("readReference accepts the two WSL UNC hosts and names them in refusals", () => {
+  const bytes = encodePng(solid(4, 4, BLUE));
+  for (const path of [
+    "\\\\wsl.localhost\\Ubuntu\\home\\k\\frame.png",
+    "\\\\wsl$\\Ubuntu\\home\\k\\frame.png",
+    "\\\\WSL.LOCALHOST\\Ubuntu-22.04\\home\\k\\frame.jpeg"
+  ])
+    assert.deepEqual(
+      [
+        readReference(
+          path,
+          () => bytes,
+          () => bytes.byteLength
+        ).width,
+        path
+      ],
+      [4, path]
+    );
+  assert.throws(
+    () => readReference("\\\\server\\frame.png", () => new Uint8Array()),
+    (error: { detail?: { code: string; message: string } }) =>
+      error.detail?.code === "INVALID_VALUE" && /wsl\.localhost/.test(error.detail.message)
+  );
+});
 
 test("readReference accepts a macOS POSIX PNG path", () => {
   const bytes = encodePng(solid(4, 4, BLUE));
@@ -155,7 +189,12 @@ test("ae_compare_frames renders the comp, scores it and returns one review image
   // The same comparison of an unchanged comp keeps the numbers, not the image.
   const again = await call({ reference, compId: 12, maxSize: 256 });
   assert.equal(again.content.filter((item) => item.type === "image").length, 0);
-  assert.match(JSON.parse((again.content[0] as { text: string }).text).warnings[0], /not changed/);
+  const againBody = JSON.parse((again.content[0] as { text: string }).text);
+  assert.match(againBody.warnings[0], /not changed/);
+  assert.match(againBody.warnings[0], /force: true/);
+  // force: true returns the review image again.
+  const forced = await call({ reference, compId: 12, maxSize: 256, force: true });
+  assert.equal(forced.content.filter((item) => item.type === "image").length, 1);
   const numbers = await call({ reference, compId: 12, maxSize: 512, image: false });
   assert.equal(numbers.content.length, 1);
   assert.deepEqual(JSON.parse((numbers.content[0] as { text: string }).text).warnings, []);

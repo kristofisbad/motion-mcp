@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createContext, runInContext } from "node:vm";
 import {
+  batchProblem,
   effectsProblem,
   validateHostResult,
   type BatchOperation,
@@ -376,5 +377,46 @@ test("ES3 host refuses a null effect key as invalid instead of throwing", () => 
   ]);
   assert.equal(result.status, "error", JSON.stringify(result));
   assert.notEqual(result.error!.code, "HOST_EXCEPTION", JSON.stringify(result.error));
+  assert.equal(result.error!.partialChanges, false);
+});
+
+test("a duplicate effectRef names the ref and refuses across layers, in Node and the ES3 host", () => {
+  const f = native();
+  f.evaluate(`var other = makeLayer("shape"); allLayers.push(other); var otherId = other.id;`);
+  const otherId = f.evaluate<number>("otherId");
+  const operations = [
+    {
+      op: "addEffect",
+      layer: { id: 431 },
+      effect: "ADBE Gaussian Blur 2",
+      effectRef: "shared",
+      name: null,
+      params: []
+    },
+    {
+      op: "addEffect",
+      layer: { id: otherId },
+      effect: "ADBE Gaussian Blur 2",
+      effectRef: "shared",
+      name: null,
+      params: []
+    }
+  ];
+  const batch = {
+    schemaVersion: 1,
+    taskId: "dup_ref",
+    summary: "Duplicate effect ref",
+    compId: 12,
+    expectRevision: f.call("inspectComp").revision!,
+    operations
+  };
+  const nodeProblem = batchProblem(batch as never);
+  assert.equal(nodeProblem?.code, "VALIDATION_FAILED", JSON.stringify(nodeProblem));
+  assert.match(nodeProblem?.message ?? "", /"shared"/);
+  assert.match(nodeProblem?.message ?? "", /unique in the whole plan, also across layers/);
+  const result = f.call("applyBatch", { batch });
+  assert.equal(result.status, "error", JSON.stringify(result));
+  assert.equal(result.error!.code, "VALIDATION_FAILED");
+  assert.equal(result.error!.message, nodeProblem!.message);
   assert.equal(result.error!.partialChanges, false);
 });

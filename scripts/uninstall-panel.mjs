@@ -3,9 +3,10 @@
 import { execFileSync } from "node:child_process";
 import { join } from "node:path";
 import { uninstallPanel } from "./install-artifacts.mjs";
+import { powershellPath } from "./windows-tool-path.mjs";
 
 const appData = execFileSync(
-  "powershell.exe",
+  powershellPath(),
   ["-NoProfile", "-NonInteractive", "-Command", "$env:APPDATA"],
   { encoding: "utf8", timeout: 15_000 }
 ).trim();

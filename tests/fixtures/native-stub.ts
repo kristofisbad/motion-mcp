@@ -45,6 +45,9 @@ var ParagraphJustification = { LEFT_JUSTIFY: 1, CENTER_JUSTIFY: 2, RIGHT_JUSTIFY
 // AE 24.0+: the one writable caps state; TextDocument allCaps/smallCaps are read-only.
 var FontCapsOption = { FONT_NORMAL_CAPS: 8001, FONT_SMALL_CAPS: 8002, FONT_ALL_CAPS: 8003, FONT_ALL_SMALL_CAPS: 8004 };
 var events = [], groupDepth = 0, nextLayerId = 100, failAt = "", menuLookups = [];
+// Test hook (like failAt): when true, inPoint writes are silently dropped so a
+// host timing readback can be exercised.
+var timingWriteRefused = false;
 function CompItem() {}
 function TextLayer() {}
 function ShapeLayer() {}
@@ -76,14 +79,28 @@ function ImportOptions(file) {
   };
 }
 function SolidSource() {}
+// Vector footage extensions the host's sourceItemIsVector accepts (D32); AE
+// keeps Collapse Transformation settable on these files.
+var stubVectorExtensions = ${JSON.stringify(BATCH_CONTRACT.convertToShapes.vectorExtensions)};
+function stubVectorSource(source) {
+  var path = source && source.file && source.file.fsName ? source.file.fsName : source && source.name, dot, ext, k;
+  if (!path) return false;
+  dot = path.lastIndexOf(".");
+  if (dot < 0) return false;
+  ext = path.substr(dot + 1).toLowerCase();
+  for (k = 0; k < stubVectorExtensions.length; k += 1)
+    if (stubVectorExtensions[k] === ext) return true;
+  return false;
+}
 function FileSource() {}
 function PlaceholderSource() {}
 function CameraLayer() {}
 function LightLayer() {}
 var KeyframeInterpolationType = { LINEAR: "linear", HOLD: "hold", BEZIER: "bezier" };
 // Stage 17 item 4 (D27): auto-orientation enum, keyed like AE's AutoOrientType
-// (native numbers probed on AE 26.5: NO_AUTO_ORIENT 4212, ALONG_PATH 4213).
-var AutoOrientType = { NO_AUTO_ORIENT: 4212, ALONG_PATH: 4213 };
+// (native numbers probed on AE 26.5: NO_AUTO_ORIENT 4212, ALONG_PATH 4213; the
+// towardCamera value is arbitrary here, like the other stub enum numbers).
+var AutoOrientType = { NO_AUTO_ORIENT: 4212, ALONG_PATH: 4213, CAMERA_OR_POINT_OF_INTEREST: 4214 };
 var PropertyType = { PROPERTY: "property", INDEXED_GROUP: "indexed", NAMED_GROUP: "named" };
 var PropertyValueType = { OneD: "1d", TwoD: "2d", TwoD_SPATIAL: "2ds", ThreeD: "3d", ThreeD_SPATIAL: "3ds", COLOR: "color", SHAPE: "shape", TEXT_DOCUMENT: "text", CUSTOM_VALUE: "custom", NO_VALUE: "none", LAYER_INDEX: "layer", MASK_INDEX: "mask" };
 // MarkerValue as AE exposes it: copyable parameters, seconds duration, label colour.
@@ -131,6 +148,31 @@ var app = { version: "27.0-stub", project: { revision: 1, numItems: 1, rootFolde
   beginUndoGroup: function () { if (failAt === "begin") throw { description: "Begin failed" }; events.push("begin"); groupDepth++; },
   endUndoGroup: function () { events.push("end"); groupDepth--; if (failAt === "end") throw { description: "End failed" }; }
 };
+// Non-solid file footage (importFile's shape) for replaceSource fixtures.
+function nativeFootage(name, fileName, isStill) {
+  var item = new FootageItem();
+  item.id = nextItemId++;
+  item.name = name;
+  item.width = 100;
+  item.height = 100;
+  item.hasVideo = true;
+  item.hasAudio = false;
+  item.frameRate = 30;
+  item.frameDuration = 1 / 30;
+  item.duration = isStill ? 0 : 2;
+  item.comment = "";
+  item.usedIn = [];
+  item.footageMissing = false;
+  item.parentFolder = rootFolder;
+  item.file = new File(fileName);
+  var src = new FileSource();
+  src.file = item.file;
+  src.isStill = !!isStill;
+  item.mainSource = src;
+  nativeItems.push(item);
+  app.project.numItems = nativeItems.length;
+  return item;
+}
 function nativeSource(name, size, fill, pixelAspect) {
   if (!solidFolder) {
     solidFolder = new FolderItem(); solidFolder.id = nextItemId++; solidFolder.name = 'Solids'; solidFolder.parentFolder = rootFolder;
@@ -193,7 +235,7 @@ function nativeProperty(initial, label) {
   p.fixtureClone = function() {
     var copy = nativeProperty(JSON.parse(JSON.stringify(p.value)), label);
     Object.keys(p).forEach(function(key) {if(typeof p[key] !== 'function' && key !== 'value')copy[key]=JSON.parse(JSON.stringify(p[key]));});
-    if (label === 'text') Object.defineProperty(copy.value, 'fontObject', {get:function(){return {postScriptName:copy.value.font};},set:function(font){copy.value.font=font.postScriptName;}});
+    if (label === 'text') { Object.defineProperty(copy.value, 'fontObject', {get:function(){return {postScriptName:copy.value.font};},set:function(font){copy.value.font=font.postScriptName;}}); wireTextBreaks(copy.value); }
     return copy;
   };
   Object.defineProperty(p, "numKeys", { get: function () { return p.keys.length; } }); return p;
@@ -359,6 +401,13 @@ function vectorNode(name) {
     node.properties["ADBE Vector Grad Type"] = nativeProperty(1, "gradient:type");
     node.properties["ADBE Vector Grad Start Pt"] = nativeProperty([0,0], "gradient:start");
     node.properties["ADBE Vector Grad End Pt"] = nativeProperty([100,0], "gradient:end");
+    // Gradient points are spatial in AE (keyed points bend the path between
+    // keys while spatial auto-bezier is on), so the host writes straight
+    // segments; inspection still slices their values to 2 elements.
+    ["ADBE Vector Grad Start Pt", "ADBE Vector Grad End Pt"].forEach(function (key) {
+      node.properties[key].isSpatial = true;
+      node.properties[key].propertyValueType = PropertyValueType.TwoD_SPATIAL;
+    });
     node.properties["ADBE Vector Grad HiLite Length"] = nativeProperty(0, "gradient:highlightLength");
     node.properties["ADBE Vector Grad HiLite Angle"] = nativeProperty(0, "gradient:highlightAngle");
     node.properties["ADBE Vector Grad Colors"] = nativeProperty(null, "gradient:colors");
@@ -925,6 +974,21 @@ function nativeComp(name, width, height, pixelAspect, duration, frameRate) {
   Object.defineProperty(created, "numLayers", {get: function () { return layers.length; }});
   nativeItems.push(created); app.project.numItems = nativeItems.length; return created;
 }
+// AE stores line breaks as CR (probed 26.5.4): a text write normalizes CRLF
+// and LF to CR, so reads never see the written break sequence back.
+function wireTextBreaks(doc) {
+  var stored = doc.text;
+  Object.defineProperty(doc, "text", {
+    enumerable: true,
+    configurable: true,
+    get: function () {
+      return stored;
+    },
+    set: function (value) {
+      stored = String(value).replace(/\\r\\n/g, "\\r").replace(/\\n/g, "\\r");
+    }
+  });
+}
 function makeLayer(type) {
   var isCamOrLight = type === "camera" || type === "light";
   var layer = type === "text" ? new TextLayer() : type === "shape" ? new ShapeLayer() : type === "camera" ? new CameraLayer() : type === "light" ? new LightLayer() : new AVLayer();
@@ -937,7 +1001,7 @@ function makeLayer(type) {
     Object.values(layer.transforms).concat([layer.sourceText, marker]).forEach(function(p) {p.keys.forEach(function(k) {k.time += delta;});});
     eachVectorProperty(layer.root.groups, function(p) {p.keys.forEach(function(k) {k.time += delta;});});
   }});
-  Object.defineProperty(layer, 'inPoint', {get: function() {return inPoint;}, set: function(value) {write('timing:in'); inPoint=value; if(outPoint<inPoint)outPoint=inPoint;}});
+  Object.defineProperty(layer, 'inPoint', {get: function() {return inPoint;}, set: function(value) {write('timing:in'); if (timingWriteRefused) return; inPoint=value; if(outPoint<inPoint)outPoint=inPoint;}});
   Object.defineProperty(layer, 'outPoint', {get: function() {return outPoint;}, set: function(value) {write('timing:out'); if(value<inPoint){outPoint=inPoint;inPoint=value;}else outPoint=value;}});
   var lockedVal = false, selectedVal = true, shyVal = false, labelVal = 0;
   function assertUnlocked() { if (groupDepth > 0 && lockedVal) throw { description: "After Effects error: Layer is locked." }; }
@@ -946,6 +1010,9 @@ function makeLayer(type) {
   Object.defineProperty(layer, "shy", {get: function () { return shyVal; }, set: function (value) { assertUnlocked(); if (groupDepth > 0) write("switch:shy"); shyVal = !!value; }});
   Object.defineProperty(layer, "label", {get: function () { return labelVal; }, set: function (value) { assertUnlocked(); if (groupDepth > 0) write("switch:label"); labelVal = value; }});
   layer.enabled = true; layer.threeDLayer = isCamOrLight;
+  // AE read-only: false while the layer name follows its source item's name.
+  // The stub defaults to an own name; fixtures set false to model implicit names.
+  layer.isNameSet = true;
   if (layer instanceof AVLayer && !layer.nullLayer) {
     layer.replaceSource = function (newSource) {
       write("replaceSource");
@@ -958,11 +1025,13 @@ function makeLayer(type) {
           !!newSource.mainSource &&
           newSource.mainSource.isStill === false &&
           newSource.duration > 0);
+      // AE keeps Collapse Transformation settable for vector files (ai, eps,
+      // pdf, svg), not only comps and solids (probed 26.5.4).
       layer.canSetCollapseTransformation =
         newSource instanceof CompItem ||
         (newSource instanceof FootageItem &&
           newSource.hasVideo === true &&
-          newSource.mainSource instanceof SolidSource);
+          (newSource.mainSource instanceof SolidSource || stubVectorSource(newSource)));
     };
   }
   // Fixture-only type tag: the stub cannot ask AE's classes for a source kind.
@@ -1121,6 +1190,7 @@ function makeLayer(type) {
     set: function (value) { if (groupDepth > 0) write("switch:autoOrient"); autoOrientVal = value; }
   });
   var doc = {text: "", font: "ArialMT", fontSize: 12, tracking: 0, justification: 1};
+  wireTextBreaks(doc);
   // AE 26.5 per-character text colours (recolor review finding): while doc.chars
   // is set — one {fill, stroke} entry per character, null = attribute not applied
   // there — the document-level colour reads the FIRST character's colour, a
@@ -1241,7 +1311,7 @@ function makeLayer(type) {
   // Animators enumerate only once an Expression selector exists: the range
   // selector stub is not walkable.
   function expressionAnimators() { return layer.animators ? layer.animators.nodes.filter(function (node) { return node.selectors.some(function (sel) { return !!sel.amount; }); }) : []; }
-  function topLevel() { var list = [marker, group(PropertyType.NAMED_GROUP, Object.values(layer.transforms), "Transform", "ADBE Transform Group")]; if (layer instanceof TextLayer) list.push(group(PropertyType.NAMED_GROUP, expressionAnimators().length ? [layer.sourceText, layer.animators] : [layer.sourceText], "Text", "ADBE Text Properties")); if (layer.masks.nodes.length) list.push(layer.masks); list.push(group(PropertyType.INDEXED_GROUP, [], "Contents", "ADBE Root Vectors Group")); return list; }
+  function topLevel() { var list = [marker, group(PropertyType.NAMED_GROUP, Object.values(layer.transforms), "Transform", "ADBE Transform Group")]; if (layer instanceof TextLayer) list.push(group(PropertyType.NAMED_GROUP, expressionAnimators().length ? [layer.sourceText, layer.animators] : [layer.sourceText], "Text", "ADBE Text Properties")); if (layer.masks.nodes.length) list.push(layer.masks); list.push(group(PropertyType.INDEXED_GROUP, [], "Contents", "ADBE Root Vectors Group")); if (layer.effects.nodes.length) list.push(layer.effects); return list; }
   Object.defineProperty(layer, "numProperties", {get: function() { return topLevel().length; }});
   layer.marker = marker;
   layer.property = function(name) { if (typeof name === "number") return topLevel()[name-1] || null; if (name === "ADBE Marker") return marker; if (name === "ADBE Time Remapping") return layer.canSetTimeRemapEnabled ? remapView() : null; if (name === "ADBE Transform Group") return {property: function(key) {return layer.transforms[key] || null;}}; if (name === "ADBE Text Properties") return {property: function(key) { if (key === "ADBE Text Document") return layer.sourceText; if (key === "ADBE Text Animators") return layer.animators || null; return null; }}; if (name === "ADBE Root Vectors Group") return layer.root; if (name === "ADBE Effect Parade") return layer.effects; if (name === "ADBE Mask Parade") return layer.masks; return null; };
@@ -1252,7 +1322,7 @@ function makeLayer(type) {
   layer.moveAfter = function (other) { write("order:after"); allLayers.splice(allLayers.indexOf(layer), 1); allLayers.splice(allLayers.indexOf(other) + 1, 0, layer); };
   layer.duplicate = function() {
     write('duplicate'); var copy=makeLayer(type), name=layer.name, comment=layer.comment;
-    ['enabled','parent','threeDLayer','nullLayer','stretch','source'].forEach(function(key){if(key in layer)copy[key]=layer[key];});
+    ['enabled','parent','threeDLayer','nullLayer','stretch','source','isNameSet'].forEach(function(key){if(key in layer)copy[key]=layer[key];});
     if (layer.locked) copy.locked = true;
     copy.fixtureTiming(layer.startTime,layer.inPoint,layer.outPoint);
     Object.keys(layer.transforms).forEach(function(key){copy.transforms[key]=layer.transforms[key].fixtureClone();});

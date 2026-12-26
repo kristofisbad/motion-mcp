@@ -24,7 +24,7 @@ import {
   validatePlan
 } from "@motion-mcp/core";
 import { createAeMcpServer } from "../../apps/mcp-server/src/server";
-import { FakeAe } from "../fake-ae/fake-ae";
+import { FakeAe, fakeEffect } from "../fake-ae/fake-ae";
 import { hostSource } from "../fixtures/host-source";
 import { nativeStub } from "../fixtures/native-stub";
 
@@ -419,6 +419,53 @@ test("fake AE and ES3 rename guards read mask and selector expressions", async (
     assert.ok(result.error!.message.includes(M.parade + "/" + M.atom + "/" + M.opacity));
     assert.ok(result.error!.message.includes(A.expressionSelector + "/" + A.expressionAmount));
   }
+});
+
+test("fake AE and ES3 rename guards tell same-type effects apart by index", async () => {
+  // Field report 3: an effect expression replaced earlier in the plan no
+  // longer refuses the rename, and two effects of the same type must not be
+  // confused. Both sides key the replaced slot by effect index.
+  const blur = "ADBE Gaussian Blur 2";
+  const blurriness = "ADBE Gaussian Blur 2-0001";
+  const quote = 'layer("Target").opacity';
+  const setFirst = (layer: unknown) => ({
+    op: "setExpression",
+    layer,
+    effect: { index: 1, matchName: blur },
+    property: blurriness,
+    expression: "time"
+  });
+  const rename = (layer: unknown) => ({ op: "rename", layer, name: "New" });
+
+  // Fake AE side.
+  const ae = new FakeAe();
+  const target = ae.addLayerTo(12, "shape", "Target");
+  target.effects = [fakeEffect(blur), fakeEffect(blur)];
+  for (const effect of target.effects) effect.params![0]!.expression = quote;
+  const fakeResult = await run(ae, [setFirst({ id: target.id }), rename({ id: target.id })]);
+  assert.equal(fakeResult.error?.code, "UNSUPPORTED", JSON.stringify(fakeResult));
+  assert.match(fakeResult.error!.message, /would break 1 expression/);
+
+  // ES3 host side, same scenario.
+  const f = es3();
+  f.evaluate(
+    'var targetLayer = makeLayer("shape"); targetLayer.name = "Target"; allLayers.push(targetLayer);' +
+      "targetLayer.effects.nodes.push(effectNode('" +
+      blur +
+      "'), effectNode('" +
+      blur +
+      "'));" +
+      "targetLayer.effects.nodes[0].params[0].expression = '" +
+      quote +
+      "';" +
+      "targetLayer.effects.nodes[1].params[0].expression = '" +
+      quote +
+      "';"
+  );
+  const targetId = f.evaluate<number>("targetLayer.id");
+  const hostResult = f.apply([setFirst({ id: targetId }), rename({ id: targetId })]);
+  assert.equal(hostResult.error?.code, "UNSUPPORTED", JSON.stringify(hostResult));
+  assert.match(hostResult.error!.message, /would break 1 expression/);
 });
 
 // ---- ES3 host ----

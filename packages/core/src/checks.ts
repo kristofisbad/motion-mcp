@@ -268,6 +268,9 @@ export function checkFrames(
     ? sampleFrames(inside)
     : [Math.max(0, Math.min(durationFrames - 1, currentFrame))];
 }
+// Footage drawn above this share of its own pixels looks soft. Slow zooms and
+// overshoots on full-size images stay below it.
+const SOFT_SCALE = 1.2;
 interface CheckedLayer {
   id: number;
   name?: string;
@@ -275,6 +278,9 @@ interface CheckedLayer {
   missing?: boolean;
   enabled?: boolean;
   threeD?: boolean;
+  // File footage only: the largest drawn scale factor over the in-range
+  // checked frames, from the 2D matrix column lengths; null when not measured.
+  maxScale?: number | null;
   frames?: {
     frame: number;
     inRange: boolean;
@@ -284,8 +290,7 @@ interface CheckedLayer {
   }[];
 }
 // Opacity keys per layer after a plan: inspected keys, replaced by keys this
-// plan wrote. A layer whose opacity rises after a checked frame is a later
-// fade-in, not a mistake.
+// plan wrote. Any key above 0, earlier or later, marks a fade, not a mistake.
 export function opacityKeys(
   context: PlanContext | null,
   operations: BatchOperation[],
@@ -348,11 +353,17 @@ export function structuralWarnings(
     if (!last) continue;
     const label = 'Check: layer "' + layer.name + '" (' + layer.id + ") ";
     if (last.emptyText) warnings.push(label + "has empty text at frame " + last.frame + ".");
-    const fadesInLater = (opacity.get(layer.id) ?? []).some(
-      (key) => key.frame > last.frame && key.value > 0
-    );
-    if (last.opacity <= 0 && !fadesInLater)
+    // Any opacity key above 0, earlier or later, means a fade, not a mistake.
+    const keyedAboveZero = (opacity.get(layer.id) ?? []).some((key) => key.value > 0);
+    if (last.opacity <= 0 && !keyedAboveZero)
       warnings.push(label + "is invisible (opacity 0) at frame " + last.frame + ".");
+    if (typeof layer.maxScale === "number" && layer.maxScale > SOFT_SCALE)
+      warnings.push(
+        label +
+          "is drawn at " +
+          Math.round(layer.maxScale * 100) +
+          "% of its source pixels, so it will look soft."
+      );
     if (last.bounds) {
       const [left, top, right, bottom] = last.bounds as [number, number, number, number];
       const area = Math.max(0, right - left) * Math.max(0, bottom - top);
@@ -364,7 +375,9 @@ export function structuralWarnings(
           ? visible === 0
           : left >= report.width || right <= 0 || top >= report.height || bottom <= 0;
       if (offscreen) warnings.push(label + "is completely off-screen at frame " + last.frame + ".");
-      else if (area > 0 && visible / area < 0.5)
+      // A cover background larger than the comp is not mostly off-screen: warn
+      // only when the visible part also covers less than half of the comp.
+      else if (area > 0 && visible / area < 0.5 && visible * 2 < report.width * report.height)
         warnings.push(
           label +
             "is mostly off-screen (" +

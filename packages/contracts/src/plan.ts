@@ -3240,7 +3240,14 @@ export function planProblem(
         if (!maskKeyValueValid(op.property, key.value))
           return issue(
             "INVALID_VALUE",
-            "Invalid " + op.property + " value at keys[" + keyIndex + "].",
+            "Invalid " +
+              op.property +
+              " value at keys[" +
+              keyIndex +
+              "]." +
+              (op.property === "path"
+                ? " A path key takes a mask shape {rect: {x, y, width, height}}, {ellipse: {x, y, width, height}} or {path: {vertices: [[x, y], ...], inTangents: [[x, y], ...], outTangents: [[x, y], ...], closed: bool}}."
+                : ""),
             index
           );
         if (op.property === "path") {

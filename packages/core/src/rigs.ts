@@ -1,3 +1,4 @@
+import { BATCH_CONTRACT } from "@motion-mcp/contracts";
 import type {
   Pair,
   PlanKey,
@@ -9,12 +10,25 @@ import type {
 
 type Rig = Extract<SceneElement, { type: "rig" }>;
 const round = (value: number) => Math.round(value * 100) / 100;
-function origin(rig: Rig, size: Pair): Pair {
+export function origin(rig: Rig, size: Pair): Pair {
   const offset = rig.layout?.offset ?? [0, 0];
   const base = rig.layout?.position ?? [size[0] / 2, size[1] / 2];
   return [base[0] + offset[0], base[1] + offset[1]];
 }
 const linear = (frame: number, value: number | Pair): PlanKey => ({ frame, value, ease: "linear" });
+
+// One property takes at most BATCH_CONTRACT.limits.keys keys in a plan: the
+// batch budget counts every setKeyframes operation on the property together,
+// so extra blocks cannot hold the rest. A long comp therefore re-spaces the
+// keys across the whole duration — the motion stays complete with fewer keys
+// instead of freezing at the limit.
+function fitFrames(frames: number[], end: number): number[] {
+  const limit = BATCH_CONTRACT.limits.keys;
+  if (frames.length <= limit) return frames;
+  const fitted: number[] = [];
+  for (let index = 0; index < limit; index++) fitted.push(Math.round((index * end) / (limit - 1)));
+  return fitted;
+}
 function line(from: Pair, to: Pair) {
   return {
     vertices: [from, to],
@@ -30,10 +44,14 @@ function line(from: Pair, to: Pair) {
   };
 }
 // Bicycle: a group travels; wheels turn by distance, the crank spins once per
-// second and the legs swing around the hip in opposite phase.
+// second and the legs swing around the hip in opposite phase. parentAt is the
+// parent's comp-space position: position keys of a parented element are
+// relative to its parent (the space scene.ts creates the group in), so the
+// travel keys shift by it and the rig follows the same comp-space path.
 function bicycle(
   rig: Rig,
-  scene: SceneSpec
+  scene: SceneSpec,
+  parentAt?: Pair
 ): { elements: SceneElement[]; animations: SceneAnimation[] } {
   const s = rig.scale ?? 1,
     color: SceneColor = rig.color ?? "text",
@@ -108,7 +126,20 @@ function bicycle(
     {
       target: group,
       property: "position",
-      keys: [linear(0, [round(travel[0]), oy]), linear(end, [round(travel[1]), oy])]
+      keys: [
+        linear(
+          0,
+          parentAt === undefined
+            ? [round(travel[0]), oy]
+            : [round(travel[0] - parentAt[0]), round(oy - parentAt[1])]
+        ),
+        linear(
+          end,
+          parentAt === undefined
+            ? [round(travel[1]), oy]
+            : [round(travel[1] - parentAt[0]), round(oy - parentAt[1])]
+        )
+      ]
     }
   ];
   for (const [name, point] of [
@@ -218,9 +249,12 @@ function bicycle(
       stroke: { color: accent, width: round(12 * s) },
       layout: { position: at(...hip) }
     });
-    const keys: { frame: number; value: number }[] = [];
-    for (let frame = 0, step = 0; frame <= end && keys.length < 60; frame += halfTurn, step++)
-      keys.push({ frame, value: phase * (step % 2 === 0 ? 18 : -18) });
+    const natural: number[] = [];
+    for (let frame = 0; frame <= end; frame += halfTurn) natural.push(frame);
+    const keys = fitFrames(natural, end).map((frame, step) => ({
+      frame,
+      value: phase * (step % 2 === 0 ? 18 : -18)
+    }));
     animations.push(
       keys.length > 1
         ? { target: id("leg_" + leg), property: "rotation", curve: "inOut", keys }
@@ -233,6 +267,40 @@ function bicycle(
   }
   return { elements, animations };
 }
+// fitLoaderKeys keeps every cycle's pulse inside the per-property key budget:
+// the cycle-base rest goes first (it only repeats the previous rest), then the
+// post-peak rest, and when not even one rest-and-peak pair per cycle fits,
+// every k-th pulse is kept — always the last — so the dots oscillate to the
+// final frame instead of freezing at key 60.
+function fitLoaderKeys(cycles: { frame: number; value: number }[][]) {
+  const limit = BATCH_CONTRACT.limits.keys;
+  const flat = cycles.flat();
+  if (flat.length <= limit) return flat;
+  const pair = (cycle: { frame: number; value: number }[]) => {
+    const peak = cycle.findIndex((entry) => entry.value > 100);
+    if (peak === -1) return cycle;
+    return peak === 0 ? cycle.slice(0, 1) : cycle.slice(peak - 1, peak + 1);
+  };
+  const perCycle = Math.floor(limit / cycles.length);
+  if (perCycle >= 2) {
+    return cycles.flatMap((cycle) => {
+      const peak = cycle.findIndex((entry) => entry.value > 100);
+      if (peak === -1) return cycle;
+      const keep = new Set<number>([peak]);
+      if (peak > 0) keep.add(peak - 1);
+      if (perCycle >= 3 && peak + 1 < cycle.length) keep.add(peak + 1);
+      if (perCycle >= 4) cycle.forEach((_, index) => keep.add(index));
+      return cycle.filter((_, index) => keep.has(index));
+    });
+  }
+  const step = Math.max(1, Math.ceil((cycles.length * 2) / limit));
+  const kept: { frame: number; value: number }[] = [];
+  for (let index = 0; index < cycles.length; index += step) kept.push(...pair(cycles[index]!));
+  const last = pair(cycles[cycles.length - 1]!);
+  if (kept[kept.length - 1]!.frame !== last[0]!.frame) kept.push(...last);
+  return kept.slice(Math.max(0, kept.length - limit));
+}
+
 // Loader: dots pulse in turn; each cycle starts and ends at rest, so it loops.
 function loader(
   rig: Rig,
@@ -267,9 +335,10 @@ function loader(
       layout: { position: [round(ox + (index - (count - 1) / 2) * 36 * s), oy] }
     });
     const start = Math.round((index * loop) / (2 * count));
-    const frames = new Map<number, number>();
+    const cycles: { frame: number; value: number }[][] = [];
     for (let cycle = 0; cycle * loop < scene.comp.durationFrames; cycle++) {
       const base = cycle * loop;
+      const frames = new Map<number, number>();
       for (const [frame, value] of [
         [base, 100],
         [base + start, 100],
@@ -277,11 +346,16 @@ function loader(
         [base + start + Math.round(loop / 2), 100]
       ] as const)
         if (frame < scene.comp.durationFrames) frames.set(frame, value);
+      cycles.push(
+        [...frames.entries()]
+          .sort((a, b) => a[0] - b[0])
+          .map(([frame, value]) => ({ frame, value }))
+      );
     }
-    const keys = [...frames.entries()]
-      .sort((a, b) => a[0] - b[0])
-      .slice(0, 60)
-      .map(([frame, value]) => ({ frame, value: [value, value] as Pair }));
+    const keys = fitLoaderKeys(cycles).map(({ frame, value }) => ({
+      frame,
+      value: [value, value] as Pair
+    }));
     animations.push(
       keys.length > 1
         ? { target: dot, property: "scale", curve: "inOutStrong", keys }
@@ -291,7 +365,15 @@ function loader(
   return { elements, animations };
 }
 // Replaces rig elements with ordinary elements and keys (in place, so z order holds).
-export function expandRigs(scene: SceneSpec): SceneSpec {
+// placedPosition maps element ids to the comp-space position each is created
+// at (text: baseline point; rigs: their group's position) — the same values
+// compileScene uses to turn layout positions into parent space. A rig's travel
+// keys are written in its parent's space, like any position keys of a
+// parented element.
+export function expandRigs(
+  scene: SceneSpec,
+  placedPosition?: ReadonlyMap<string, Pair>
+): SceneSpec {
   if (!scene.elements.some((element) => element.type === "rig")) return scene;
   const elements: SceneElement[] = [];
   const animations: SceneAnimation[] = [];
@@ -302,7 +384,12 @@ export function expandRigs(scene: SceneSpec): SceneSpec {
       elements.push(element);
       continue;
     }
-    const expanded = element.rig === "bicycle" ? bicycle(element, scene) : loader(element, scene);
+    const parentAt =
+      element.parent !== undefined && placedPosition !== undefined
+        ? placedPosition.get(element.parent)
+        : undefined;
+    const expanded =
+      element.rig === "bicycle" ? bicycle(element, scene, parentAt) : loader(element, scene);
     if (element.effects !== undefined) expanded.elements[0]!.effects = element.effects;
     groups.set(element.id, expanded.elements[0]!.id);
     elements.push(...expanded.elements);

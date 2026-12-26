@@ -245,3 +245,77 @@ test("host ES3 refuses highlight writes unless the gradient is radial after the 
   ]);
   assert.equal(ok.status, "ok", JSON.stringify(ok));
 });
+
+// Field report 3: keyed gradient points are spatial in AE, so the host writes
+// straight spatial segments after the temporal ease.
+test("FR5: keyed gradient points get straight spatial segments, temporal ease kept", () => {
+  const f = fixture(SHAPE_WITH_GRADIENTS);
+  const res = f.apply([
+    {
+      op: "setGradient",
+      layer: { id: 55 },
+      vector: [1, 2],
+      gradient: {
+        start: [
+          { frame: 0, value: [0, 0], ease: "linear" },
+          { frame: 10, value: [100, 50], ease: "easeOut" }
+        ],
+        end: [
+          { frame: 0, value: [100, 0], ease: "linear" },
+          { frame: 10, value: [200, 50], ease: "linear" }
+        ]
+      }
+    }
+  ]);
+  assert.equal(res.status, "ok", JSON.stringify(res.error));
+  const keys = JSON.parse(
+    f.evaluate<string>(
+      "JSON.stringify(g.children[1].properties['ADBE Vector Grad Start Pt'].keys.map(function (k) {" +
+        " return { spatialAuto: !!k.spatialAuto, spatialContinuous: !!k.spatialContinuous," +
+        " incoming: k.incoming, outgoing: k.outgoing, in: k.spatialIncoming, out: k.spatialOutgoing }; }))"
+    )
+  ) as {
+    spatialAuto: boolean;
+    spatialContinuous: boolean;
+    incoming: string;
+    outgoing: string;
+    in: number[];
+    out: number[];
+  }[];
+  assert.equal(keys.length, 2);
+  for (const key of keys) {
+    assert.equal(key.spatialAuto, false);
+    assert.equal(key.spatialContinuous, false);
+    assert.deepEqual(key.in, [0, 0, 0]);
+    assert.deepEqual(key.out, [0, 0, 0]);
+  }
+  // The temporal ease is untouched by the spatial write: the linear key keeps
+  // linear sides, the easeOut key keeps its bezier outgoing side.
+  assert.equal(keys[0]!.incoming, "linear");
+  assert.equal(keys[0]!.outgoing, "linear");
+  assert.equal(keys[1]!.incoming, "linear");
+  assert.equal(keys[1]!.outgoing, "bezier");
+  // A non-spatial keyed gradient field (highlight length) takes no tangents.
+  const res2 = f.apply([
+    {
+      op: "setGradient",
+      layer: { id: 55 },
+      vector: [1, 2],
+      gradient: {
+        type: "radial",
+        highlightLength: [
+          { frame: 0, value: 10, ease: "linear" },
+          { frame: 10, value: 40, ease: "linear" }
+        ]
+      }
+    }
+  ]);
+  assert.equal(res2.status, "ok", JSON.stringify(res2.error));
+  const hl = JSON.parse(
+    f.evaluate<string>(
+      "JSON.stringify(g.children[1].properties['ADBE Vector Grad HiLite Length'].keys.map(function (k) {" +
+        " return !!k.spatialAuto; }))"
+    )
+  ) as boolean[];
+  assert.deepEqual(hl, [false, false]);
+});

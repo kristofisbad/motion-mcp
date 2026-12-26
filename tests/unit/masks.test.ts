@@ -1108,6 +1108,26 @@ test("setMaskKeys path keys enforce matching closed flag across plan, validator,
   assert.equal(validatePlan(bothOpen, ctx), undefined);
 });
 
+test("a setMaskKeys path key refusal names the mask shape forms it wants", () => {
+  const ctx = planContext();
+  const bad = editPlan(ctx, [
+    { op: "addMask", layer: { id: 431 }, ref: "m1", mask: rectMask },
+    {
+      op: "setMaskKeys",
+      layer: { id: 431 },
+      mask: { ref: "m1" },
+      property: "path",
+      keys: [{ frame: 0, value: 42 }]
+    }
+  ]);
+  const problem = planProblem(bad);
+  assert.equal(problem?.code, "INVALID_VALUE", JSON.stringify(problem));
+  assert.match(problem?.message ?? "", /keys\[0\]/);
+  assert.match(problem?.message ?? "", /\{rect: \{x, y, width, height\}\}/);
+  assert.match(problem?.message ?? "", /\{ellipse: \{x, y, width, height\}\}/);
+  assert.match(problem?.message ?? "", /\{path: \{vertices/);
+});
+
 test("ES3 host addMask binds via returned propertyIndex and fails HOST_EXCEPTION on mismatch", () => {
   const f = native();
   f.evaluate("user.masks.nodes.push(maskNode(1));");

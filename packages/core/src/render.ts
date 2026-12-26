@@ -136,7 +136,22 @@ export function sweepStaleRenders(now = Date.now()): void {
   }
 }
 // A reference image the user gave: the same local PNG/JPEG path rule as
-// createImage, read only to compare against a render.
+// createImage, read only to compare against a render. The Windows server can
+// also read the WSL filesystems through exactly these two UNC hosts; every
+// other UNC host stays refused (a remote host would leak credentials), and so
+// do device paths (\\?\, \\.\), which match neither host. createImage and
+// importFile keep the local-path rule.
+function wslReferenceFile(value: unknown): value is string {
+  if (typeof value !== "string" || value.length > BATCH_CONTRACT.imageFile.maxLength) return false;
+  const match = /^\\\\(?:wsl\.localhost|wsl\$)\\(.+)$/i.exec(value);
+  if (!match || match[1]!.includes("/")) return false;
+  const segments = match[1]!.split("\\");
+  // A distro share plus at least one file segment, PNG/JPEG only, and no "."
+  // or ".." segments.
+  if (segments.length < 2) return false;
+  if (segments.some((part) => part === "" || part === "." || part === "..")) return false;
+  return /\.(?:png|jpe?g)$/i.test(segments[segments.length - 1]!);
+}
 export function readReference(
   path: unknown,
   read: (path: string) => Uint8Array = readFileSync,
@@ -145,9 +160,9 @@ export function readReference(
   const refuse = (message: string): never => {
     throw new MotionAgentError(agentError("INVALID_VALUE", message));
   };
-  if (!imageFile(path))
+  if (!imageFile(path) && !wslReferenceFile(path))
     return refuse(
-      "reference must be an absolute local path to a PNG or JPEG file, such as C:\\Users\\you\\frame.png or /Users/you/frame.png."
+      "reference must be an absolute local path to a PNG or JPEG file, such as C:\\Users\\you\\frame.png, /Users/you/frame.png or a WSL UNC path like \\\\wsl.localhost\\distro\\home\\you\\frame.png (\\\\wsl$\\distro\\... also works)."
     );
   let bytesOnDisk = 0;
   try {

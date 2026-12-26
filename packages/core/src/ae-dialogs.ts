@@ -16,6 +16,7 @@
 // explaining, never on the happy path.
 
 import { execFile } from "node:child_process";
+import { win32 } from "node:path";
 
 export interface AeDialog {
   /** AfterFX.exe process that owns the dialog. */
@@ -77,10 +78,22 @@ foreach ($h in [MotionMcpWin]::Tops()) {
 ConvertTo-Json -Compress -Depth 3 -InputObject @($found)
 `;
 
+// The full path, never a bare name: another program on PATH must not run
+// instead, and the scan only ever runs on Windows, where %SystemRoot% exists.
+export function powershellExe(env: Record<string, string | undefined> = process.env): string {
+  return win32.join(
+    env.SystemRoot || env.windir || "C:\\Windows",
+    "System32",
+    "WindowsPowerShell",
+    "v1.0",
+    "powershell.exe"
+  );
+}
+
 function runPowerShell(script: string): Promise<string> {
   return new Promise((resolve, reject) => {
     execFile(
-      "powershell.exe",
+      powershellExe(),
       ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script],
       { timeout: SCAN_TIMEOUT_MS, windowsHide: true, maxBuffer: 1024 * 1024 },
       (error, stdout) => (error ? reject(error) : resolve(stdout))

@@ -183,6 +183,7 @@ Unsupported state is refused rather than approximated.
 | --------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
 | Panel not listed in Window → Extensions | Restart After Effects after installing; reinstall if it is still missing.                                   |
 | `ae_status` says `connected: false`     | Open **Window → Extensions → Motion MCP** and wait for **● Connected**; follow the returned `recovery`.     |
+| The panel keeps losing the connection   | Read or attach `%APPDATA%\ae-motion-agent\logs\connection.log`: it names each loss and its cause.           |
 | `AUTH_FAILED` / "Local pairing failed"  | Close older Motion MCP panels and reopen the panel; check the client's token against `pairing.json`.        |
 | `PROTOCOL_MISMATCH` / "Build mismatch"  | Panel and server builds differ: update both, reopen the panel, restart the MCP client.                      |
 | `AE_BUSY`                               | Close any After Effects dialog and wait for the running task; then ask again.                               |

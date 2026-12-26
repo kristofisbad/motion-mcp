@@ -1,5 +1,10 @@
 import type { WebSocket } from "ws";
-import { callHost, type CepHost } from "@motion-mcp/core/host-call";
+import {
+  callHost,
+  hostReloadScript,
+  isHostNotLoaded,
+  type CepHost
+} from "@motion-mcp/core/host-call";
 import {
   BUILD_ID,
   LIMITS,
@@ -12,8 +17,11 @@ import {
 } from "@motion-mcp/contracts";
 import type * as BridgeModule from "../bridge/embedded";
 import { cepExtensionPath, cepPickedImagePath } from "./cep-path";
+import { createProbeGate } from "./connect-probe";
+import { sanitizeDetail, type ConnectionLog } from "./connection-log";
 import { blockFileDrops } from "./drop-guard";
 import { createBusyFlag } from "./host-busy";
+import { createMcpHttpRetry, type McpHttpRetry } from "./mcp-http-retry";
 import { startChat, type Chat, type CompEntry, type PanelContext } from "./chat";
 
 // The page's own file picker. CEP's showOpenDialogEx is not used: in After
@@ -71,14 +79,67 @@ let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
 let chat: Chat | undefined;
 let reads = 0;
 let mcpHttpReady = false;
+let mcpHttpDetail = "MCP HTTP not started";
+let pairing: ReturnType<typeof BridgeModule.readPairing> | undefined;
+let reloadAttempted = false;
+let finishing = false;
+let lastStatus = { text: "", kind: "idle", detail: "" };
+
+// The connection log: one line per event in the per-user data folder, so a
+// loss keeps its cause. It is opened by the bridge bundle (the browser bundle
+// has no node builtins); without it the panel connects exactly as before.
+let connectionLog: ConnectionLog = { log: () => undefined };
+let logOpened = false;
+function ensureConnectionLog(): void {
+  if (logOpened || bridge === undefined) return;
+  logOpened = true;
+  try {
+    connectionLog = bridge.openConnectionLog();
+    connectionLog.log("panel started");
+  } catch {
+    // Best effort: the connection works without the log.
+  }
+}
+
+// The status probe is the panel's only host call with a time limit: a hung
+// After Effects must not pin the panel on "Connecting…" forever. After the
+// limit the next reconnect asks again; a late answer still connects at once.
+const PROBE_TIMEOUT_MS = 20_000;
+const probeGate = createProbeGate({
+  timeoutMs: PROBE_TIMEOUT_MS,
+  setTimer: (fn, ms) => setTimeout(fn, ms),
+  clearTimer: (handle) => clearTimeout(handle),
+  onTimeout: () => {
+    connectionLog.log("probe timed out");
+    status("● Waiting for After Effects…", "idle");
+    scheduleReconnect();
+  },
+  onAnswer: (result) => onProbeAnswer(result)
+});
+
+// A busy MCP HTTP port is retried in the background while the panel is
+// connected; the bridge connection is never touched.
+const mcpRetry: McpHttpRetry = createMcpHttpRetry({
+  firstDelayMs: 10_000,
+  maxDelayMs: 60_000,
+  setTimer: (fn, ms) => setTimeout(fn, ms),
+  clearTimer: (handle) => clearTimeout(handle),
+  attempt: () => retryMcpHttp()
+});
 
 function status(text: string, kind = "idle", detail = text): void {
+  lastStatus = { text, kind, detail };
   if (statusNode !== null) {
     statusNode.textContent = text;
     statusNode.dataset.kind = kind;
     statusNode.title = detail;
   }
   chat?.connection(kind);
+}
+// Re-show the current status with a new detail (the MCP HTTP endpoint came up).
+function refreshStatusDetail(): void {
+  if (lastStatus.kind === "ok")
+    status(lastStatus.text, lastStatus.kind, "Build " + BUILD_ID + " · " + mcpHttpDetail);
 }
 // The chat's own read-only host calls, skipped while a bridge request is in flight.
 async function readHost(
@@ -223,33 +284,121 @@ async function dispatch(target: WebSocket, sessionId: string, request: HostReque
           : "Last task: " + request.method + "."
         : (result.error?.message ?? "Host call failed.");
 }
-async function connect(): Promise<void> {
+// Starts the read-only status probe. The gate refuses a second probe while an
+// earlier one is unanswered; connect() checks the gate before calling here.
+function startProbe(host: CepHost): void {
+  if (bridge === undefined) return;
+  const request = {
+    schemaVersion: 1,
+    requestId: bridge.instanceId(),
+    method: "status",
+    params: {}
+  } as HostRequest;
+  probeGate.start(callPanelHost(host, request).catch(() => undefined));
+}
+
+// Reloads the installed host file once per connect() after a not-loaded
+// answer: a fixed evalScript on <extension>/jsx/host.jsx (the CEP manifest's
+// ScriptPath). Nothing received is evaluated. CEP runs evalScript calls in
+// order, so the probe sent right after it sees the result, and the probe's time
+// limit also covers a reload that never answers.
+function reloadHost(host: CepHost): void {
+  try {
+    host.evalScript(hostReloadScript(extensionPath() + "/jsx/host.jsx"), (raw) =>
+      connectionLog.log(/^EvalScript error/i.test(raw) ? "host reload failed" : "host reloaded")
+    );
+  } catch {
+    // The probe that follows reports the state.
+  }
+}
+
+function onProbeAnswer(result: HostResult | undefined): void {
   if (disposed) return;
-  let opened: WebSocket | undefined;
+  const host = window.__adobe_cep__;
+  if (result !== undefined && result.status === "ok") {
+    void finishConnect();
+    return;
+  }
+  if (result !== undefined && host !== undefined && isHostNotLoaded(result) && !reloadAttempted) {
+    reloadAttempted = true;
+    reloadHost(host);
+    startProbe(host);
+    return;
+  }
+  status("● Error — " + (result?.error?.message ?? "The status probe could not run."), "error");
+  scheduleReconnect();
+}
+
+// One background attempt at the MCP HTTP endpoint. Success updates the ready
+// flag and the status tooltip; any failure keeps the retry loop alive.
+async function retryMcpHttp(): Promise<boolean> {
+  if (disposed || bridge === undefined || pairing === undefined || socket === undefined)
+    return true;
+  try {
+    const http = await bridge.ensureMcpHttp(pairing);
+    mcpHttpReady = true;
+    mcpHttpDetail = "MCP HTTP http://127.0.0.1:" + http.port + "/mcp";
+    refreshStatusDetail();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function connect(): Promise<void> {
+  // A late probe answer may have connected while the reconnect timer ran.
+  if (disposed || finishing || socket !== undefined || probeGate.inFlight) return;
   try {
     status("Connecting…");
     bridge ??= requireNode(extensionPath() + "/bridge/embedded.cjs") as typeof BridgeModule;
-    const pairing = bridge.readPairing(extensionPath());
+    ensureConnectionLog();
+    pairing = bridge.readPairing(extensionPath());
     const host = window.__adobe_cep__;
     if (host === undefined) throw new Error("CEP host API is unavailable.");
-    const probe = await callPanelHost(host, {
-      schemaVersion: 1,
-      requestId: bridge.instanceId(),
-      method: "status",
-      params: {}
-    });
-    if (probe.status !== "ok") throw new Error(probe.error?.message ?? "AE host is not ready.");
-    await bridge.ensureBridge(pairing);
+    reloadAttempted = false;
+    startProbe(host);
+  } catch (error) {
+    status(
+      "● Error — " + (error instanceof Error ? error.message : "Panel startup failed."),
+      "error"
+    );
+    scheduleReconnect();
+  }
+}
+
+// Everything after an answered probe: the bridge, the MCP HTTP endpoint (with
+// its background retry) and the socket itself. One run and one socket at a time.
+async function finishConnect(): Promise<void> {
+  if (finishing || socket !== undefined) return;
+  finishing = true;
+  if (reconnectTimer !== undefined) {
+    clearTimeout(reconnectTimer);
+    reconnectTimer = undefined;
+  }
+  try {
+    await openConnection();
+  } finally {
+    finishing = false;
+  }
+}
+async function openConnection(): Promise<void> {
+  let opened: WebSocket | undefined;
+  try {
+    if (disposed || bridge === undefined || pairing === undefined) return;
+    const active = pairing;
+    await bridge.ensureBridge(active);
     // Stage 19: also serve the MCP tools on loopback HTTP. A failure here never
-    // breaks the chat or bridge; the status line says so instead.
-    let mcpHttp = "MCP HTTP not started";
+    // breaks the chat or bridge; the status line says so and a background
+    // retry takes over once the panel is connected.
+    mcpHttpDetail = "MCP HTTP not started";
     try {
-      const http = await bridge.ensureMcpHttp(pairing);
+      const http = await bridge.ensureMcpHttp(active);
       mcpHttpReady = true;
-      mcpHttp = "MCP HTTP http://127.0.0.1:" + http.port + "/mcp";
+      mcpHttpDetail = "MCP HTTP http://127.0.0.1:" + http.port + "/mcp";
+      mcpRetry.stop();
     } catch (error) {
       mcpHttpReady = false;
-      mcpHttp =
+      mcpHttpDetail =
         "MCP HTTP unavailable (" + (error instanceof Error ? error.message : "unknown") + ")";
     }
     if (disposed) {
@@ -260,7 +409,7 @@ async function connect(): Promise<void> {
     }
     const sessionId = bridge.instanceId();
     const registrationId = bridge.instanceId();
-    opened = bridge.createSocket(pairing.port);
+    opened = bridge.createSocket(active.port);
     socket = opened;
     const current = opened;
     const handshake = setTimeout(() => {
@@ -273,7 +422,7 @@ async function connect(): Promise<void> {
         frame("register", registrationId, {
           role: "panel",
           instanceId: sessionId,
-          token: pairing.token,
+          token: active.token,
           build: BUILD_ID
         })
       )
@@ -286,7 +435,9 @@ async function connect(): Promise<void> {
         if (message.kind === "registered" && message.replyTo === registrationId) {
           clearTimeout(handshake);
           attempt = 0;
-          status("● Connected · v" + VERSION, "ok", "Build " + BUILD_ID + " · " + mcpHttp);
+          connectionLog.log("connected");
+          status("● Connected · v" + VERSION, "ok", "Build " + BUILD_ID + " · " + mcpHttpDetail);
+          if (!mcpHttpReady) mcpRetry.start();
         } else if (message.kind === "request") {
           void dispatch(current, sessionId, message.payload.request);
         } else if (message.kind === "cancel") {
@@ -302,10 +453,18 @@ async function connect(): Promise<void> {
     current.on("error", () => {
       status("● Error — bridge unavailable", "error");
     });
-    current.on("close", () => {
+    current.on("close", (code, reason) => {
       clearTimeout(handshake);
       if (socket === current) {
         socket = undefined;
+        mcpRetry.stop();
+        const detail =
+          typeof reason === "string"
+            ? reason
+            : ((reason as { toString?: () => string } | undefined)?.toString?.() ?? "");
+        connectionLog.log(
+          "disconnected code=" + code + (detail === "" ? "" : " reason=" + sanitizeDetail(detail))
+        );
         status("● Disconnected", "error");
         scheduleReconnect();
       }
@@ -322,6 +481,9 @@ async function connect(): Promise<void> {
 window.addEventListener("beforeunload", () => {
   disposed = true;
   mcpHttpReady = false;
+  connectionLog.log("page unloading");
+  probeGate.cancel();
+  mcpRetry.stop();
   if (reconnectTimer !== undefined) clearTimeout(reconnectTimer);
   socket?.terminate();
   void bridge?.shutdownOwnedBridge();

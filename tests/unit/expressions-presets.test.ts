@@ -95,7 +95,13 @@ const ACCEPTED = [
   '["one", "two"][0]',
   '["a" + "b", "c"][idx]',
   'items[effect("Radius")("Slider")]',
-  "this.position"
+  "this.position",
+  // HTML-like comment markers inside strings and real comments are text, and a
+  // spaced decrement compares fine.
+  "n-- > 0",
+  'a = "<!--" + "-->"',
+  "// <!-- opener in a real comment\nvalue",
+  "/* --> closer in a real comment */ value"
 ];
 const REFUSED: [string, RegExp][] = [
   ["system.callSystem('calc')", /system/],
@@ -159,7 +165,14 @@ const REFUSED: [string, RegExp][] = [
   ['k = "con\\\nstructor"', /constructor/],
   ['k = "\\143onstructor"', /Octal/],
   ["", /1-4000/],
-  ["x".repeat(4001), /1-4000/]
+  ["x".repeat(4001), /1-4000/],
+  // C2: HTML-like comments — V8 treats <!-- as a line comment anywhere and -->
+  // at a line start, so scanner and engine would disagree about what is code.
+  ["<!-- system.callSystem('x')", /HTML-like/],
+  ["value <!-- hidden code", /HTML-like/],
+  ["n-->0", /write a space/],
+  ["-->", /HTML-like/],
+  ["a = 1; --> trailing", /HTML-like/]
 ];
 test("expression guard accepts plain expression code and refuses blocked tokens, escapes and ambiguous literals", () => {
   for (const text of ACCEPTED) assert.equal(expressionTextProblem(text), undefined, text);
