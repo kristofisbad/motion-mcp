@@ -9,21 +9,21 @@ import {
 import {
   compilePlan,
   expandTemplates,
-  loadTemplates,
   setExpressionsOverride,
   templateNeeds,
   type TemplateMeasures
 } from "@motion-mcp/core";
 import { editPlan, planContext } from "../fixtures/plans";
+import { loadFixtureTemplates } from "../fixtures/template-files";
 
-// Every bundled template expands and validates through compilePlan at 24, 30
+// Every fixture template expands and validates through compilePlan at 24, 30
 // and 60 fps, in 1920x1080 and 1080x1920 comps, with its minimum number of
 // targets and with 5 (or its maximum), at default params; every key frame lies
 // inside the comp. float-rig needs expressions, so they are enabled here (the
 // expressions-off refusal is covered in template-expander.test.ts).
 setExpressionsOverride(true);
 
-const bundled = loadTemplates({ includeDrafts: true });
+const bundled = loadFixtureTemplates({ includeDrafts: true });
 const DURATION_SECONDS = 12;
 
 function setProp(
@@ -108,7 +108,7 @@ function keyFramesOutOfComp(operations: unknown, lastFrame: number): number[] {
   return bad;
 }
 
-test("every bundled template expands and compiles across fps, comp sizes and target counts", () => {
+test("every fixture template expands and compiles across fps, comp sizes and target counts", () => {
   assert.ok(bundled.length >= 16, "bundled templates loaded: " + bundled.length);
   let runs = 0;
   for (const fps of [24, 30, 60]) {

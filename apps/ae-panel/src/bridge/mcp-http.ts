@@ -18,7 +18,8 @@ import type { AuditSink, PlanHost } from "@motion-mcp/core";
 import {
   createAeMcpServer,
   createToolGate,
-  type ApproveProvider
+  type ApproveProvider,
+  type ToolGate
 } from "../../../mcp-server/src/server";
 import { PANEL_CHAT_HEADER, PANEL_CHAT_HEADER_VALUE } from "../agent/approval";
 
@@ -55,6 +56,8 @@ export interface McpHttpHandle {
   port: number;
   isListening(): boolean;
   close(): Promise<void>;
+  /** The gate every session's tool calls share; the panel's own preview uses it too. */
+  toolGate: ToolGate;
 }
 
 // Fixed bodies: errors never echo request content or name the token.
@@ -456,6 +459,7 @@ export async function startMcpHttp(options: McpHttpOptions): Promise<McpHttpHand
   return {
     port: boundPort,
     isListening: () => httpServer.listening,
-    close
+    close,
+    toolGate
   };
 }

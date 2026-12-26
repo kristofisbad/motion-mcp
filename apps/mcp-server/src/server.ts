@@ -30,8 +30,10 @@ import {
   abbreviate,
   schemaSignature,
   agentError,
+  isPlainJson,
   isRecord,
   listCoveredOwnerActions,
+  templateProblem,
   type AgentError,
   type EditPlan,
   type HostMethod,
@@ -109,10 +111,16 @@ import {
   type PlanHost,
   expandTemplates,
   templateNeeds,
-  loadTemplates,
+  usableTemplates,
+  measureTemplate,
+  saveDraftTemplate,
+  TemplateLibraryError,
+  type MeasureCategory,
+  type MeasureLayer,
   type TemplateMeasure,
   type TemplateMeasures,
-  type TemplateNeed
+  type TemplateNeed,
+  type TemplatePaths
 } from "@motion-mcp/core";
 import usageGuide from "../../../guides/using-motion-mcp.md";
 import selfCheckGuide from "../../../guides/self-check.md";
@@ -739,6 +747,32 @@ export const TOOLS = [
     description:
       "How the user reverts the last applied plan: one manual Ctrl+Z in After Effects. Changes nothing; never runs Undo.",
     inputSchema: emptySchema
+  },
+  {
+    name: "ae_save_template",
+    description:
+      "Save the user's own animation as a draft template, measured from the listed layers (the first is the source): its position, scale, rotation and opacity keys become a template with amount, speed and stagger params. Only when the user asks to save an animation; ask which layers when unclear; name and summary in the user's words. It stays a draft: never claim it is usable before the user previews and approves it in the panel (\"⋯\" > Templates). Reads AE; writes one file in the user's template folder.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        compId: idSchema,
+        layers: { type: "array", minItems: 1, maxItems: 50, uniqueItems: true, items: idSchema },
+        name: { type: "string", minLength: 1, maxLength: 40 },
+        category: { type: "string", enum: ["entrance", "exit", "emphasis", "loop"] },
+        summary: { type: "string", minLength: 1, maxLength: 60 },
+        description: { type: "string", minLength: 1, maxLength: 300 },
+        frames: {
+          type: "array",
+          minItems: 2,
+          maxItems: 2,
+          items: { type: "integer", minimum: 0 },
+          description:
+            "First and last comp frame to save, when a layer has more than one animation."
+        }
+      },
+      required: ["layers", "name", "category", "summary", "description"],
+      additionalProperties: false
+    }
   }
 ] as const;
 
@@ -1156,10 +1190,12 @@ export interface ServerOptions {
   dialogWatch?: DialogWatchOptions;
   /** The user's own skills (tests replace the per-user folder). */
   skills?: SkillPaths;
-  /** Templates (tests inject raw values; the bundled ones load otherwise). */
+  /** Templates (tests and the preview inject raw values; the user's library loads otherwise). */
   templates?: unknown[];
   /** Include draft templates (or set MOTION_MCP_TEMPLATE_DRAFTS=1). */
   templateDrafts?: boolean;
+  /** The user's template library (tests pass a temporary dir). */
+  templatePaths?: TemplatePaths;
   /**
    * "Ask before applying" (Stage 1, owner-approved option 2B): when defined
    * and begin() returns an ask function, ae_apply_plan and ae_build_scene
@@ -1193,6 +1229,8 @@ export const READ_SKILL_TOOL = "ae_read_skill";
 // Stage 3 templates: offered as one extra read-only tool, only while at least
 // one template is available, so a server without templates pays no tokens.
 export const LIST_TEMPLATES_TOOL = "ae_list_templates";
+// Saving a template is always offered: it is how the user's library grows.
+export const SAVE_TEMPLATE_TOOL = "ae_save_template";
 function templateListEntry(template: TemplateFile, withSummary: boolean): JsonValue {
   return {
     id: template.id,
@@ -1311,19 +1349,25 @@ export function createAeMcpServer(host: PlanHost, options: ServerOptions = {}): 
   // panel's HTTP server come through here.
   host = withDialogWatch(host, options.scanDialogs ?? scanAeDialogs, options.dialogWatch);
   const skillNames = enabledSkills(options.skills).map((skill) => skill.name);
-  // Stage 3: bundled templates, or the test-injected ones, validated on load;
-  // drafts only through the developer switch.
-  const templates = loadTemplates({
-    ...(options.templates === undefined
-      ? {}
-      : {
-          sources: options.templates.map((value, index) => ({
-            file: "injected-" + index + ".json",
-            value
-          }))
-        }),
-    includeDrafts: options.templateDrafts === true || process.env.MOTION_MCP_TEMPLATE_DRAFTS === "1"
-  });
+  // Stage 3: injected templates (tests and the preview) are the whole set when
+  // given; otherwise the user's library is read FRESH for every tools/list,
+  // ae_list_templates, ae_capabilities and applyTemplate apply, so a template
+  // approved in the panel works at once without a restart (like enabledSkills).
+  const includeDrafts =
+    options.templateDrafts === true || process.env.MOTION_MCP_TEMPLATE_DRAFTS === "1";
+  const injected =
+    options.templates === undefined
+      ? null
+      : options.templates.filter((value): value is TemplateFile => {
+          if (!isPlainJson(value)) return false;
+          if (templateProblem(value) !== undefined) return false;
+          return (value as TemplateFile).status !== "draft" || includeDrafts;
+        });
+  const freshTemplates = (): TemplateFile[] =>
+    injected ?? usableTemplates(options.templatePaths, { includeDrafts });
+  // The instructions name the template tools only while at least one template
+  // exists at connect time.
+  const templatesAtConnect = freshTemplates();
   const server = new Server(
     { name: "motion-mcp", version: VERSION },
     {
@@ -1336,7 +1380,7 @@ export function createAeMcpServer(host: PlanHost, options: ServerOptions = {}): 
           : "") +
         // Only while a template is available: the advice names a tool that is
         // not offered otherwise.
-        (templates.length > 0
+        (templatesAtConnect.length > 0
           ? `\n- For entrances, exits, loops and layouts prefer applyTemplate (${LIST_TEMPLATES_TOOL}, guide ${TEMPLATES_GUIDE_URI}) over hand-written keys.`
           : "")
     }
@@ -1639,6 +1683,92 @@ export function createAeMcpServer(host: PlanHost, options: ServerOptions = {}): 
       layers: shown,
       ...(omitted.length > 0 ? { omittedLayerIds: omitted } : {}),
       ...(warnings.length > 0 ? { warnings } : {})
+    });
+  }
+  // ae_save_template: read the comp and the listed layers fresh (one pinned
+  // session, one revision), measure them into a draft and write it to the
+  // user's library. Refusals from the measurement or the library are ordinary
+  // tool errors with their reason.
+  async function saveTemplate(input: Record<string, unknown>): Promise<CallToolResult> {
+    const compId = input.compId as number | undefined;
+    const layerIds = input.layers as number[];
+    const summary = await read("inspectComp", compId === undefined ? {} : { compId });
+    const data = summary.result.data as {
+      comp: {
+        id: number;
+        name?: string;
+        width?: number;
+        height?: number;
+        frameRate?: number;
+        durationFrames?: number;
+      };
+      layers: { id: number }[];
+    };
+    const comp = data.comp;
+    if (
+      typeof comp.name !== "string" ||
+      typeof comp.width !== "number" ||
+      typeof comp.height !== "number" ||
+      typeof comp.frameRate !== "number" ||
+      typeof comp.durationFrames !== "number"
+    )
+      throw new MotionAgentError(
+        agentError("PROTOCOL_MISMATCH", "The comp inspection missed its settings.")
+      );
+    const known = new Set(data.layers.map((layer) => layer.id));
+    const missing = layerIds.filter((id) => !known.has(id));
+    if (missing.length > 0)
+      throw new MotionAgentError(
+        agentError(
+          "LAYER_NOT_FOUND",
+          "No layer " + missing.join(", ") + " in this comp; inspect it again for current ids."
+        )
+      );
+    const detail = await read(
+      "inspectLayers",
+      { compId: comp.id, layerIds },
+      summary.hostSessionId
+    );
+    if (detail.result.revision !== summary.result.revision)
+      throw new MotionAgentError(
+        agentError("STALE_STATE", "The comp changed during inspection; inspect again.")
+      );
+    const layers = (detail.result.data as { layers: Record<string, JsonValue>[] }).layers;
+    const measured = measureTemplate({
+      layers: layers as unknown as MeasureLayer[],
+      comp: {
+        name: comp.name,
+        width: comp.width,
+        height: comp.height,
+        frameRate: comp.frameRate,
+        durationFrames: comp.durationFrames
+      },
+      name: input.name as string,
+      category: input.category as MeasureCategory,
+      summary: input.summary as string,
+      description: input.description as string,
+      ...(input.frames === undefined ? {} : { frames: input.frames as [number, number] })
+    });
+    try {
+      saveDraftTemplate(measured.template, options.templatePaths);
+    } catch (error) {
+      if (error instanceof TemplateLibraryError)
+        return refusal(agentError("INVALID_VALUE", error.message));
+      throw error;
+    }
+    const kept = measured.template.steps.flatMap((step) =>
+      step.do
+        .filter((op) => op.op === "setKeyframes" && typeof op.property === "string")
+        .map((op) => op.property as string)
+    );
+    return text({
+      id: measured.template.id,
+      name: measured.template.name,
+      status: "draft",
+      kept,
+      params: measured.template.params,
+      warnings: measured.warnings,
+      next: 'The user previews and approves it in the panel: "⋯" > Templates.'
     });
   }
   function undoLast(): CallToolResult {
@@ -2639,6 +2769,8 @@ export function createAeMcpServer(host: PlanHost, options: ServerOptions = {}): 
       "layers" in context &&
       current.operations.some((op) => op.op === "applyTemplate")
     ) {
+      // One snapshot of the set for the whole call.
+      const templates = freshTemplates();
       const needs = templateNeeds(current, context, templates);
       const measures = await measureTemplateBoxes(target.compId, context, needs);
       const expanded = expandTemplates(current, context, measures, templates);
@@ -2831,6 +2963,7 @@ export function createAeMcpServer(host: PlanHost, options: ServerOptions = {}): 
       : [...TOOLS];
   server.setRequestHandler(ListToolsRequestSchema, () => {
     const skills = enabledSkills(options.skills);
+    const templates = freshTemplates();
     return {
       tools: [
         ...aeTools(),
@@ -2969,9 +3102,9 @@ export function createAeMcpServer(host: PlanHost, options: ServerOptions = {}): 
     {
       uri: TEMPLATES_GUIDE_URI,
       name: "templates",
-      title: "Templates and motion basics",
+      title: "Motion basics and the user's templates",
       description:
-        "Entrances, exits, loops and layouts from applyTemplate templates (ae_list_templates), and the motion rules for using them.",
+        "How far and how fast things should move, using the user's saved templates (applyTemplate), and saving an animation as one.",
       mimeType: "text/markdown",
       text: templatesGuide
     }
@@ -3106,7 +3239,7 @@ export function createAeMcpServer(host: PlanHost, options: ServerOptions = {}): 
       }
       if (name === "ae_capabilities") {
         const input = args(raw, ["ops"]);
-        if (input.ops === undefined) return text(capabilities(templates.length));
+        if (input.ops === undefined) return text(capabilities(freshTemplates().length));
         const valid = operationNames(expressionsEnabled());
         if (
           !Array.isArray(input.ops) ||
@@ -3145,6 +3278,7 @@ export function createAeMcpServer(host: PlanHost, options: ServerOptions = {}): 
       }
       if (name === LIST_TEMPLATES_TOOL) {
         const input = args(raw, ["category", "id"]);
+        const templates = freshTemplates();
         if (
           (input.category !== undefined && typeof input.category !== "string") ||
           (input.id !== undefined &&
@@ -3172,6 +3306,43 @@ export function createAeMcpServer(host: PlanHost, options: ServerOptions = {}): 
         return text({
           templates: selected.map((template) => templateListEntry(template, input.id !== undefined))
         });
+      }
+      if (name === SAVE_TEMPLATE_TOOL) {
+        const input = args(raw, [
+          "compId",
+          "layers",
+          "name",
+          "category",
+          "summary",
+          "description",
+          "frames"
+        ]);
+        const textArg = (value: unknown, max: number): boolean =>
+          typeof value === "string" && value.length >= 1 && value.length <= max;
+        if (
+          (input.compId !== undefined && !isPositiveId(input.compId)) ||
+          !Array.isArray(input.layers) ||
+          input.layers.length < 1 ||
+          input.layers.length > 50 ||
+          !input.layers.every(isPositiveId) ||
+          new Set(input.layers).size !== input.layers.length ||
+          !textArg(input.name, 40) ||
+          (input.category !== "entrance" &&
+            input.category !== "exit" &&
+            input.category !== "emphasis" &&
+            input.category !== "loop") ||
+          !textArg(input.summary, 60) ||
+          !textArg(input.description, 300) ||
+          (input.frames !== undefined &&
+            (!Array.isArray(input.frames) ||
+              input.frames.length !== 2 ||
+              !input.frames.every((frame) => Number.isSafeInteger(frame) && frame >= 0)))
+        )
+          throw new McpError(
+            ErrorCode.InvalidParams,
+            "Pass layers (1-50 unique layer ids), name (1-40 chars), category (entrance|exit|emphasis|loop), summary (1-60) and description (1-300); compId and frames [first, last] optional."
+          );
+        return await saveTemplate(input);
       }
       if (name === "ae_undo_last") {
         args(raw, []);

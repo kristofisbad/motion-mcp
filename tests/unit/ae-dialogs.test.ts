@@ -57,6 +57,7 @@ class StuckHost implements PlanHost {
 async function call(host: PlanHost, dialogs: AeDialog[], counter: { scans: number }) {
   const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
   await createAeMcpServer(host, {
+    templatePaths: { dir: "/nonexistent/templates" },
     scanDialogs: async () => {
       counter.scans += 1;
       return dialogs;

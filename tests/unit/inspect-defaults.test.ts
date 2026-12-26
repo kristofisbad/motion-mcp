@@ -20,7 +20,10 @@ async function connect(ae: FakeAe, patch?: (layer: Layer) => void) {
     return copy;
   };
   const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
-  await createAeMcpServer(bridge, { skills: { dir: "/nonexistent/skills" } }).connect(serverSide);
+  await createAeMcpServer(bridge, {
+    skills: { dir: "/nonexistent/skills" },
+    templatePaths: { dir: "/nonexistent/templates" }
+  }).connect(serverSide);
   const client = new Client({ name: "test", version: "0.0.0" });
   await client.connect(clientSide);
   return async (name: string, args: Record<string, unknown> = {}) => {

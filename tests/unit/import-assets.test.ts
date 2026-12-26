@@ -48,7 +48,9 @@ test("importFile, placeItem, replaceSource and replaceFootage are in DETAIL_OPER
   }
   const fake = new FakeAe();
   const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
-  await createAeMcpServer(fake).connect(serverSide);
+  await createAeMcpServer(fake, { templatePaths: { dir: "/nonexistent/templates" } }).connect(
+    serverSide
+  );
   const client = new Client({ name: "test", version: "0.0.0" });
   await client.connect(clientSide);
   const caps = (await client.callTool({

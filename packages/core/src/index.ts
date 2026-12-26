@@ -59,7 +59,30 @@ export {
   type TemplateMeasures,
   type TemplateNeed
 } from "./template-expander";
-export { loadTemplates, type LoadTemplatesOptions, type TemplateSource } from "./template-store";
+export {
+  LIBRARY_LIMITS,
+  TemplateLibraryError,
+  approveTemplate,
+  deleteTemplate,
+  exportTemplate,
+  importTemplate,
+  listLibraryTemplates,
+  readLibraryTemplate,
+  saveDraftTemplate,
+  templateIdFrom,
+  usableTemplates,
+  type LibraryTemplate,
+  type TemplatePaths
+} from "./template-library";
+export {
+  measureTemplate,
+  type MeasureCategory,
+  type MeasureComp,
+  type MeasureInput,
+  type MeasureKey,
+  type MeasureLayer,
+  type MeasureProperty
+} from "./template-measure";
 export { explainComp } from "./explain";
 export {
   buildScene,

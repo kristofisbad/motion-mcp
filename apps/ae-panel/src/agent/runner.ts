@@ -5,18 +5,26 @@
 import { spawn as nodeSpawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { listCoveredOwnerActions } from "@motion-mcp/contracts";
+import { listCoveredOwnerActions, type TemplateFile } from "@motion-mcp/contracts";
 import {
   askBeforeApplying,
+  approveTemplate,
+  deleteTemplate,
   enabledSkills,
   ensureSkillsFolder,
+  exportTemplate,
   expressionsEnabled,
+  importTemplate,
+  listLibraryTemplates,
   listSkills,
+  readLibraryTemplate,
   setSkillOn,
   userPaths,
   writeAskSetting,
   writeExpressionsSetting,
+  type LibraryTemplate,
   type SkillPaths,
+  type TemplatePaths,
   type UserSkill
 } from "@motion-mcp/core";
 import { writeKeyFileAtomically } from "../../../../scripts/api-key-path.mjs";
@@ -554,6 +562,27 @@ export function openSkillsFolder(paths?: SkillPaths, spawn: Spawn = nodeSpawn as
   const dir = ensureSkillsFolder(paths);
   const command = process.platform === "win32" ? "explorer.exe" : "open";
   spawn(command, [dir], { windowsHide: false }).on("error", () => undefined);
+}
+// The Templates page (Stage 3). Like skills, the user's own template files are
+// read from disk each time; only the panel approves, imports, exports or
+// deletes them, never the model.
+export function readTemplates(paths?: TemplatePaths): LibraryTemplate[] {
+  return listLibraryTemplates(paths);
+}
+export function approveTemplateFile(id: string, paths?: TemplatePaths): void {
+  approveTemplate(id, paths);
+}
+export function deleteTemplateFile(file: string, paths?: TemplatePaths): void {
+  deleteTemplate(file, paths);
+}
+export function importTemplateFile(path: string, paths?: TemplatePaths): TemplateFile {
+  return importTemplate(path, paths);
+}
+export function exportTemplateFile(id: string, path: string, paths?: TemplatePaths): void {
+  exportTemplate(id, path, paths);
+}
+export function readTemplate(id: string, paths?: TemplatePaths): TemplateFile | null {
+  return readLibraryTemplate(id, paths);
 }
 export function getModelCaps(filePath: string = userPaths().modelCapsFile): ModelCaps {
   return readModelCaps(filePath);

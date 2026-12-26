@@ -371,7 +371,14 @@ const INTRO: CompEntry = {
   layerCount: 5,
   active: true
 };
-function fakeHost(context: PanelContext | null = null) {
+function fakeHost(
+  context: PanelContext | null = null,
+  options: {
+    pickTemplate?: () => string | null;
+    pickTemplateTarget?: (name: string) => string | null;
+    previewTemplate?: (id: string) => Promise<{ compId: number; plans: number }>;
+  } = {}
+) {
   const calls: string[] = [];
   const host: ChatHost = {
     listComps: async () => {
@@ -383,6 +390,9 @@ function fakeHost(context: PanelContext | null = null) {
       return context;
     },
     pickImage: () => "C:\\Users\\me\\frame.png",
+    pickTemplate: options.pickTemplate ?? (() => null),
+    pickTemplateTarget: options.pickTemplateTarget ?? (() => null),
+    previewTemplate: options.previewTemplate ?? (() => Promise.resolve({ compId: 99, plans: 1 })),
     layerNames: async (compId, layerIds) => {
       calls.push("layerNames:" + compId + ":" + layerIds.join(","));
       return Object.fromEntries(layerIds.map((id) => [id, "Layer " + id]));
@@ -711,7 +721,7 @@ test("the settings pill shows Model · Level and its menu switches model and lev
   assert.equal(rowOf(account, "API key").disabled, true);
 });
 
-test("the ⋯ menu holds two switches, instructions, skills and the account", async () => {
+test("the ⋯ menu holds two switches, instructions, skills, templates and the account", async () => {
   const { module } = fakeRunner(false);
   const { elements } = setup();
   const { startChat } = await import("../../apps/ae-panel/src/ui/chat");
@@ -728,6 +738,7 @@ test("the ⋯ menu holds two switches, instructions, skills and the account", as
       "hr: ",
       "item drill: InstructionsOff",
       "item drill: SkillsOff",
+      "item drill: TemplatesNone",
       "hr: ",
       "item drill: AccountAPI key"
     ]
@@ -1859,6 +1870,400 @@ test("skills row counts what is on and the page switches skills, shows problems 
   row(0).children[0]!.click();
   assert.match(rowOf(popup, "Skills").textContent, /2 on/);
   assert.ok(state);
+});
+
+// One library row as the runner reports it; overrides shape the state under test.
+function tpl(overrides: Record<string, unknown> = {}) {
+  return {
+    file: "pop-in.json",
+    id: "pop-in",
+    name: "Pop in",
+    summary: "Grows past its size and settles back.",
+    category: "entrance",
+    status: "approved",
+    origin: null as unknown,
+    usesExpressions: false,
+    problem: null as string | null,
+    ...overrides
+  };
+}
+// A page button by its label; the back arrow carries no text.
+function pageButton(menu: Node, label: string): Node {
+  const found = menu.querySelectorAll("button").find((node) => node.textContent === label);
+  assert.ok(found, "no button " + label + " in " + menu.textContent);
+  return found;
+}
+const templateRows = (menu: Node) =>
+  menu.querySelectorAll("button").filter((node) => node.classList.contains("template"));
+const notes = (menu: Node) =>
+  menu.querySelectorAll("p").filter((node) => node.className.includes("menu-note"));
+
+test("the templates row counts approved templates and the page lists drafts first, then by name", async () => {
+  const entries = [
+    tpl({ file: "zeta.json", id: "zeta", name: "Zeta" }),
+    tpl({ file: "alpha.json", id: "alpha", name: "Alpha" }),
+    tpl({
+      file: "draft-b.json",
+      id: "draft-b",
+      name: "Beta draft",
+      status: "draft",
+      origin: { kind: "measured", layers: 3, comp: "Pricing" }
+    }),
+    tpl({ file: "draft-a.json", id: "draft-a", name: "Alpha draft", status: "draft" }),
+    tpl({
+      file: "broken.json",
+      id: "broken",
+      name: "broken.json",
+      summary: "",
+      status: null,
+      problem: "Cannot be read"
+    })
+  ];
+  const { module } = fakeRunner();
+  const runner = { ...module, readTemplates: () => entries };
+  const { elements } = setup();
+  const { startChat } = await import("../../apps/ae-panel/src/ui/chat");
+  startChat(() => runner, "C:/ext", { host: fakeHost().host });
+  const menu = openMore(elements);
+  // Two approved templates count; drafts and unusable files add nothing.
+  assert.match(rowOf(menu, "Templates").textContent, /Templates2/);
+  rowOf(menu, "Templates").click();
+  // Drafts first by name, then the rest by name.
+  assert.deepEqual(
+    templateRows(menu).map((row) => row.getAttribute("data-template")),
+    ["draft-a.json", "draft-b.json", "alpha.json", "broken.json", "zeta.json"]
+  );
+  const [draftA, draftB, alpha, broken] = templateRows(menu);
+  // Each row keeps one line per text, with the full text as its tooltip.
+  assert.equal(draftA!.className, "item template");
+  assert.match(draftA!.textContent, /Alpha draftTo approve/);
+  assert.equal(draftA!.title, "Alpha draft\nTo approve");
+  assert.match(draftB!.textContent, /Beta draftTo approve/);
+  assert.match(alpha!.textContent, /AlphaGrows past its size and settles back\./);
+  assert.equal(alpha!.title, "Alpha\nGrows past its size and settles back.");
+  assert.match(broken!.textContent, /broken\.jsonCannot be read/);
+  // The yellow state lines carry the warn class the narrow layout keeps.
+  const about = (row: Node) =>
+    row.querySelectorAll("span").find((s) => s.className.includes("about"))!;
+  assert.equal(about(draftA!).className, "about warn");
+  assert.equal(about(alpha!).className, "about");
+  assert.equal(about(broken!).className, "about warn");
+  // The empty page says how to make the first template.
+  const emptyRunner = { ...module, readTemplates: () => [] };
+  const empty = setup();
+  startChat(() => emptyRunner, "C:/ext", { host: fakeHost().host });
+  const emptyMenu = openMore(empty.elements);
+  assert.match(rowOf(emptyMenu, "Templates").textContent, /None/);
+  rowOf(emptyMenu, "Templates").click();
+  assert.deepEqual(
+    emptyMenu.querySelectorAll("p").map((p) => p.className + ": " + p.textContent),
+    [
+      "skills-empty: No templates yet",
+      "skills-empty: Select an animated layer and ask me to save it as a template."
+    ]
+  );
+});
+
+test("a draft approves only after a preview of the same file ran in this session", async () => {
+  const draft = tpl({
+    status: "draft",
+    origin: { kind: "measured", layers: 3, comp: "Pricing" }
+  });
+  let list = [draft];
+  const approved: string[] = [];
+  let resolvePreview!: (value: { compId: number; plans: number }) => void;
+  const previewPromise = new Promise<{ compId: number; plans: number }>((resolve) => {
+    resolvePreview = resolve;
+  });
+  const { module } = fakeRunner();
+  const runner = {
+    ...module,
+    readTemplates: () => list,
+    approveTemplateFile: (id: string) => {
+      approved.push(id);
+      list = [{ ...draft, status: "approved" }];
+    }
+  };
+  const { elements } = setup();
+  const { startChat } = await import("../../apps/ae-panel/src/ui/chat");
+  startChat(() => runner, "C:/ext", {
+    host: fakeHost(null, { previewTemplate: () => previewPromise }).host
+  });
+  const menu = openMore(elements, "Templates");
+  rowOf(menu, "Pop in").click();
+  // The page shows the name, the summary and the measured line.
+  assert.equal(menu.children[0]!.children[1]!.textContent, "Pop in");
+  assert.match(menu.textContent, /Grows past its size and settles back\./);
+  assert.match(
+    menu.textContent,
+    /Measured from 3 layers in Pricing\. Preview it, then approve it so the AI can use it\./
+  );
+  // Approve waits for a preview; Preview is the blue button; no Export on a draft.
+  assert.equal(pageButton(menu, "Approve").disabled, true);
+  assert.equal(pageButton(menu, "Preview in AE").className, "pill save");
+  assert.equal(
+    menu.querySelectorAll("button").some((node) => node.textContent === "Export…"),
+    false
+  );
+  pageButton(menu, "Preview in AE").click();
+  assert.match(menu.textContent, /Making preview…/);
+  assert.equal(pageButton(menu, "Approve").disabled, true);
+  assert.equal(pageButton(menu, "Delete").disabled, true);
+  resolvePreview({ compId: 99, plans: 2 });
+  await tick();
+  await tick();
+  assert.match(menu.textContent, /Preview comp opened\. Ctrl\+Z ×2 removes it\./);
+  // The preview unlockes Approve, which takes the blue button; Preview greys.
+  assert.equal(pageButton(menu, "Approve").disabled, false);
+  assert.equal(pageButton(menu, "Approve").className, "pill save");
+  assert.equal(pageButton(menu, "Preview in AE").className, "pill");
+  pageButton(menu, "Approve").click();
+  assert.deepEqual(approved, ["pop-in"]);
+  // Approved: Export appears, Approve is gone, Preview is blue again.
+  assert.equal(pageButton(menu, "Export…").disabled, false);
+  assert.equal(
+    menu.querySelectorAll("button").some((node) => node.textContent === "Approve"),
+    false
+  );
+  assert.equal(pageButton(menu, "Preview in AE").className, "pill save");
+});
+
+test("delete asks on the same page, and cancel keeps the template", async () => {
+  let list = [tpl()];
+  const deleted: string[] = [];
+  const { module } = fakeRunner();
+  const runner = {
+    ...module,
+    readTemplates: () => list,
+    deleteTemplateFile: (file: string) => {
+      deleted.push(file);
+      list = [];
+    }
+  };
+  const { elements } = setup();
+  const { startChat } = await import("../../apps/ae-panel/src/ui/chat");
+  startChat(() => runner, "C:/ext", { host: fakeHost().host });
+  const menu = openMore(elements, "Templates");
+  rowOf(menu, "Pop in").click();
+  pageButton(menu, "Delete").click();
+  assert.match(menu.textContent, /Delete this template\?/);
+  // Delete first, then Cancel.
+  const labels = menu
+    .querySelectorAll("button")
+    .map((node) => node.textContent)
+    .filter((text) => text === "Delete" || text === "Cancel");
+  assert.deepEqual(labels, ["Delete", "Cancel"]);
+  pageButton(menu, "Cancel").click();
+  assert.equal(
+    menu.textContent.includes("Delete this template?"),
+    false,
+    "cancel returns to the page"
+  );
+  assert.deepEqual(deleted, []);
+  pageButton(menu, "Delete").click();
+  pageButton(menu, "Delete").click();
+  assert.deepEqual(deleted, ["pop-in.json"]);
+  assert.match(menu.textContent, /No templates yet/);
+});
+
+test("import shows the library's refusal, a prefixed reason, or nothing on cancel", async () => {
+  const libError = (message: string) => {
+    const error = new Error(message);
+    error.name = "TemplateLibraryError";
+    return error;
+  };
+  let failure: Error | null = libError("This file is not a template.");
+  const imported: string[] = [];
+  let picked: string | null = "C:\\Templates\\pop-in.json";
+  const { module } = fakeRunner();
+  const runner = {
+    ...module,
+    readTemplates: () => [tpl()],
+    importTemplateFile: (path: string) => {
+      imported.push(path);
+      if (failure !== null) throw failure;
+      return tpl({ status: "draft" });
+    }
+  };
+  const { elements } = setup();
+  const { startChat } = await import("../../apps/ae-panel/src/ui/chat");
+  startChat(() => runner, "C:/ext", {
+    host: fakeHost(null, { pickTemplate: () => picked }).host
+  });
+  const menu = openMore(elements, "Templates");
+  const importBtn = pageButton(menu, "Import…");
+  importBtn.click();
+  assert.deepEqual(imported, ["C:\\Templates\\pop-in.json"]);
+  assert.deepEqual(
+    notes(menu).map((node) => node.textContent),
+    ["This file is not a template."]
+  );
+  assert.equal(notes(menu)[0]!.getAttribute("role"), "status");
+  failure = libError("You already have a template called Pop in.");
+  pageButton(menu, "Import…").click();
+  assert.deepEqual(
+    notes(menu).map((node) => node.textContent),
+    ["You already have a template called Pop in."]
+  );
+  failure = new Error("disk full");
+  pageButton(menu, "Import…").click();
+  assert.deepEqual(
+    notes(menu).map((node) => node.textContent),
+    ["Could not import: disk full."]
+  );
+  // Cancel picks nothing and changes nothing.
+  picked = null;
+  const before = imported.length;
+  pageButton(menu, "Import…").click();
+  assert.equal(imported.length, before);
+  assert.deepEqual(
+    notes(menu).map((node) => node.textContent),
+    ["Could not import: disk full."]
+  );
+});
+
+test("export writes where the user picked, and cancel exports nothing", async () => {
+  const exported: [string, string][] = [];
+  let failure: Error | null = null;
+  let target: string | null = "C:\\Out\\pop-in.json";
+  const { module } = fakeRunner();
+  const runner = {
+    ...module,
+    readTemplates: () => [tpl()],
+    exportTemplateFile: (id: string, path: string) => {
+      exported.push([id, path]);
+      if (failure !== null) throw failure;
+    }
+  };
+  const { elements } = setup();
+  const { startChat } = await import("../../apps/ae-panel/src/ui/chat");
+  startChat(() => runner, "C:/ext", {
+    host: fakeHost(null, {
+      pickTemplateTarget: (name) => {
+        assert.equal(name, "pop-in", "the dialog suggests the template id");
+        return target;
+      }
+    }).host
+  });
+  const menu = openMore(elements, "Templates");
+  rowOf(menu, "Pop in").click();
+  pageButton(menu, "Export…").click();
+  assert.deepEqual(exported, [["pop-in", "C:\\Out\\pop-in.json"]]);
+  assert.deepEqual(
+    notes(menu).map((node) => node.textContent),
+    ["Exported."]
+  );
+  failure = new Error("disk full.");
+  pageButton(menu, "Export…").click();
+  // One full stop, even when the reason already ends in one.
+  assert.deepEqual(
+    notes(menu).map((node) => node.textContent),
+    ["Exported.", "Could not export: disk full."]
+  );
+  target = null;
+  pageButton(menu, "Export…").click();
+  assert.equal(exported.length, 2);
+});
+
+test("template buttons disable while the AI replies or a preview runs", async () => {
+  const draft = tpl({ status: "draft" });
+  let list = [draft, tpl({ file: "zeta.json", id: "zeta", name: "Zeta" })];
+  let resolvePreview!: (value: { compId: number; plans: number }) => void;
+  const previewPromise = new Promise<{ compId: number; plans: number }>((resolve) => {
+    resolvePreview = resolve;
+  });
+  const { module, state } = fakeRunner();
+  const runner = {
+    ...module,
+    readTemplates: () => list,
+    importTemplateFile: () => tpl({ status: "draft" })
+  };
+  const { elements } = setup();
+  const { startChat } = await import("../../apps/ae-panel/src/ui/chat");
+  startChat(() => runner, "C:/ext", {
+    host: fakeHost(null, { previewTemplate: () => previewPromise }).host
+  });
+  // While the AI replies, Preview, Approve, Delete and Import are disabled.
+  state.busy = true;
+  const menu = openMore(elements, "Templates");
+  assert.equal(pageButton(menu, "Import…").disabled, true);
+  rowOf(menu, "Pop in").click();
+  assert.equal(pageButton(menu, "Preview in AE").disabled, true);
+  assert.equal(pageButton(menu, "Approve").disabled, true);
+  assert.equal(pageButton(menu, "Delete").disabled, true);
+  // Export is a file write, not an AE call: it stays enabled on an approved page.
+  back(menu);
+  rowOf(menu, "Zeta").click();
+  assert.equal(pageButton(menu, "Export…").disabled, false);
+  assert.equal(pageButton(menu, "Preview in AE").disabled, true);
+  state.busy = false;
+  // A running preview disables the list's Import too, and leaving the page
+  // mid-preview breaks nothing: the result never writes into the list.
+  back(menu);
+  rowOf(menu, "Pop in").click();
+  pageButton(menu, "Preview in AE").click();
+  back(menu);
+  assert.equal(pageButton(menu, "Import…").disabled, true);
+  resolvePreview({ compId: 99, plans: 1 });
+  await tick();
+  await tick();
+  assert.equal(menu.textContent.includes("Preview comp opened"), false);
+  assert.equal(pageButton(menu, "Import…").disabled, false);
+  // The preview still counted for its file: Approve is unlocked on return.
+  rowOf(menu, "Pop in").click();
+  assert.equal(pageButton(menu, "Approve").disabled, false);
+  // One plan reads without the ×N.
+  pageButton(menu, "Preview in AE").click();
+  await tick();
+  await tick();
+  assert.match(menu.textContent, /Preview comp opened\. Ctrl\+Z removes it\./);
+});
+
+test("a preview failure names the reason with one full stop", async () => {
+  let rejectPreview!: (error: Error) => void;
+  const previewPromise = new Promise<{ compId: number; plans: number }>((_, reject) => {
+    rejectPreview = reject;
+  });
+  const { module } = fakeRunner();
+  const runner = { ...module, readTemplates: () => [tpl()] };
+  const { elements } = setup();
+  const { startChat } = await import("../../apps/ae-panel/src/ui/chat");
+  startChat(() => runner, "C:/ext", {
+    host: fakeHost(null, { previewTemplate: () => previewPromise }).host
+  });
+  const menu = openMore(elements, "Templates");
+  rowOf(menu, "Pop in").click();
+  pageButton(menu, "Preview in AE").click();
+  rejectPreview(new Error("After Effects is busy."));
+  await tick();
+  await tick();
+  assert.deepEqual(
+    notes(menu).map((node) => node.textContent),
+    ["Could not make the preview: After Effects is busy."]
+  );
+  // The file was not previewed, so an approved template keeps its buttons.
+  assert.equal(pageButton(menu, "Preview in AE").disabled, false);
+});
+
+test("a template that writes expressions waits for the Allow expressions setting", async () => {
+  const { module } = fakeRunner();
+  const runner = {
+    ...module,
+    readTemplates: () => [tpl({ status: "draft", usesExpressions: true })],
+    readExpressions: () => false
+  };
+  const { elements } = setup();
+  const { startChat } = await import("../../apps/ae-panel/src/ui/chat");
+  startChat(() => runner, "C:/ext", { host: fakeHost().host });
+  const menu = openMore(elements, "Templates");
+  rowOf(menu, "Pop in").click();
+  assert.deepEqual(
+    notes(menu).map((node) => node.textContent),
+    ["Turn on Allow expressions to use this template."]
+  );
+  assert.equal(pageButton(menu, "Preview in AE").disabled, true);
+  assert.equal(pageButton(menu, "Approve").disabled, true);
+  assert.equal(pageButton(menu, "Delete").disabled, false);
 });
 
 test("failed key check rolls back to previous key file bytes when one existed", async () => {
@@ -3267,7 +3672,8 @@ test("the old slash commands still open their page when typed", async () => {
     ["/backend", "Account"],
     ["/key", "API key"],
     ["/instructions", "Instructions"],
-    ["/skills", "Skills"]
+    ["/skills", "Skills"],
+    ["/templates", "Templates"]
   ] as const) {
     const menu = run(command);
     assert.equal(menu.hidden, false);
@@ -4010,4 +4416,60 @@ test("with Codex in WSL the Ask row says it needs Codex on Windows", async () =>
   assert.match(row.textContent, /Needs Codex on Windows/);
   row.click();
   assert.deepEqual(state.ask.saved, [], "a WSL row cannot be switched");
+});
+
+test("an open template page unlocks its buttons when the AI's reply ends", async () => {
+  const { module, state } = fakeRunner();
+  const runner = { ...module, readTemplates: () => [tpl()] };
+  const { elements } = setup();
+  const { startChat } = await import("../../apps/ae-panel/src/ui/chat");
+  startChat(() => runner, "C:/ext", { host: fakeHost().host });
+  await tick();
+  elements.prompt!.value = "Fade it in";
+  elements.composer!.listeners.get("submit")!({ preventDefault() {} });
+  await tick();
+  state.busy = true;
+  const menu = openMore(elements, "Templates");
+  rowOf(menu, "Pop in").click();
+  assert.equal(pageButton(menu, "Preview in AE").disabled, true);
+  state.busy = false;
+  state.emit({ type: "turn-end", ok: true, error: null });
+  await tick();
+  assert.equal(pageButton(menu, "Preview in AE").disabled, false);
+});
+
+test("a template imported again under the same name needs a new preview", async () => {
+  const draft = tpl({ status: "draft", origin: { kind: "imported" } });
+  let list = [draft];
+  const { module } = fakeRunner();
+  const runner = {
+    ...module,
+    readTemplates: () => list,
+    deleteTemplateFile: () => {
+      list = [];
+    },
+    importTemplateFile: () => {
+      list = [draft];
+      return draft;
+    }
+  };
+  const { elements } = setup();
+  const { startChat } = await import("../../apps/ae-panel/src/ui/chat");
+  startChat(() => runner, "C:/ext", {
+    host: fakeHost(null, {
+      pickTemplate: () => "C:\\Templates\\pop-in.json",
+      previewTemplate: async () => ({ compId: 99, plans: 3 })
+    }).host
+  });
+  const menu = openMore(elements, "Templates");
+  rowOf(menu, "Pop in").click();
+  pageButton(menu, "Preview in AE").click();
+  await tick();
+  await tick();
+  assert.equal(pageButton(menu, "Approve").disabled, false);
+  pageButton(menu, "Delete").click();
+  pageButton(menu, "Delete").click();
+  pageButton(menu, "Import…").click();
+  rowOf(menu, "Pop in").click();
+  assert.equal(pageButton(menu, "Approve").disabled, true);
 });

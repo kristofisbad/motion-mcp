@@ -1,57 +1,50 @@
-# Templates and motion basics
+# Motion basics and the user's templates
 
-Read this when something should come in, leave, loop or be arranged. A template
-gives tested timing in one operation, so use one before writing your own keys.
-`ae_list_templates` shows every id; pass `id` for its parameters.
-Without that tool no template is approved yet: write the keys yourself.
+Read this when something should come in, leave, loop or be arranged, or when the
+user wants to save an animation or use a saved one.
 
-```json
-{
-  "operations": [
-    { "op": "applyTemplate", "template": "grid", "layers": [{ "id": 12 }, { "id": 13 }] },
-    { "op": "applyTemplate", "template": "stagger-in", "layers": [{ "id": 12 }, { "id": 13 }] },
-    { "op": "applyTemplate", "template": "scale-out", "layers": [{ "id": 12 }, { "id": 13 }] }
-  ]
-}
-```
+## Motion basics
 
-Arrange first, then the entrance, then the exit; they can share one plan.
-Create layers in an earlier plan: a template needs layers that already exist,
-resting where they should end up.
-
-## Which one
-
-| The user wants                                     | Template                                                                                                           |
-| -------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
-| Text, cards or UI to come in, nothing special said | `slide-in`                                                                                                         |
-| One icon, badge or button to click into place      | `pop-in`                                                                                                           |
-| An image, screen or panel to appear calmly         | `scale-in`                                                                                                         |
-| A list, cards or icons, one after another          | `stagger-in`                                                                                                       |
-| A logo opening or ending                           | `logo-reveal`                                                                                                      |
-| Text being typed                                   | `typewriter`                                                                                                       |
-| A name bar                                         | `lower-third`                                                                                                      |
-| Something that keeps turning                       | `spin-loop`                                                                                                        |
-| Layers to leave                                    | the exit that matches: `slide-in` with `slide-out`, the growing ones with `scale-out`, backgrounds with `fade-out` |
-| Layers arranged                                    | `grid`, `row`, `column`, `circle`, `stack`                                                                         |
-
-## Rules
-
-- Give `layers` in the order the eye should read them; that is the order they move in.
-- An entrance starts at the layer's first visible frame and an exit ends at its
-  last one. `frame` moves the start of an entrance or the end of an exit. For a
-  scene that builds up, prefer trimming the layers or `frame` over changing durations.
-- Change a parameter only for a reason the user gave. "Faster" means a shorter
-  `duration`, "softer" a longer one, "more" a larger `distance` or `overshoot`.
-- One playful move at a time: a scene with several `pop-in` layers feels noisy.
-  Use it on the one thing that matters and `slide-in` on the rest.
+- Keep moves small and let them settle: in a 1080p comp about 17 px of travel (half
+  for small text) over 0.5 s, a start size of 82–96%, an overshoot of 3%, and most
+  of the time spent slowing down. Long travel in a short time looks rushed. Go
+  bigger only when the user wants a big move.
+- An arriving layer starts fast and slows down for long: `custom` ease, outgoing
+  influence 0.1 on the first key, incoming 90–100 on the last, speed 0 on both.
+  Fade it in over the first 0.13 s with `ease`.
+- A leaving layer does the reverse, takes less time than its entrance and fades
+  over its last 0.13 s.
+- Move layers in the order the eye should read them, about 0.07 s apart.
+- One playful move at a time: overshoot only on the one thing that matters.
 - Keep the same entrance for the same kind of thing through the whole video.
 - Text must hold still long enough to read: about 0.35 s per word plus 0.3 s, at
   least 1.2 s, between its entrance and its exit.
-- An exit is shorter than its entrance.
-- Keep moves small and let them settle: in a 1080p comp about 17 px of travel (half
-  for small text) over 0.5 s, a start size of 82–96%, an overshoot of 3%, and most
-  of the time spent slowing down. Long travel in a short time looks rushed. Use the
-  same values when you write keys yourself, unless the user wants a big move.
+
+## The user's templates
+
+A template is an animation the user made once and saved: exact keys, easing,
+overshoot and delays. `ae_list_templates` lists the approved ones; without that
+tool there are none, so write the keys yourself. When a saved template fits the
+request, use it instead of writing keys.
+
+```json
+{ "op": "applyTemplate", "template": "card-opening", "layers": [{ "id": 12 }, { "id": 13 }] }
+```
+
+- The layers must already exist and rest where they should end up. Give them in
+  the order they should move.
+- An entrance starts at the layer's first visible frame and an exit ends at its last
+  one. `frame` moves the start of an entrance or the end of an exit.
+- `params`: `speed` 50 is half as fast, `amount` 50 moves half as far, `stagger` is
+  the delay between layers in frames. Change one only when the user asks for it.
 - A template never changes keys that are already there. If it refuses because a
   layer moves at that moment, pick another `frame` or ask before removing keys.
-- Values in `frames` are comp frames; the defaults already fit the frame rate.
+
+## Save an animation
+
+Only when the user asks. Use the layers they selected (`ae_inspect_layers` reads
+the selection) and call `ae_save_template` with a name in their words. The first
+layer gives the movement, the others only the delay between them. It keeps
+Position, Scale, Rotation and Opacity; tell the user about every warning. Then say
+that they have to preview and approve it in the panel under "⋯" › Templates before
+it can be used.

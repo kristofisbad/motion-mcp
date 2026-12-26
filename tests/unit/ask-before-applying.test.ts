@@ -45,6 +45,7 @@ async function connect(
 ) {
   const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
   await createAeMcpServer(ae, {
+    templatePaths: { dir: "/nonexistent/templates" },
     ...(options.approve ? { approve: options.approve } : {}),
     ...(options.audit ? { audit: (entry) => void options.audit!.push(entry) } : {}),
     // The owner's own skills must not change these tests.

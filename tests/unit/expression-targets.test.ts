@@ -238,7 +238,7 @@ test("while expressions are off both forms refuse and the AI is not told about t
   const ae = new FakeAe();
   const line = { id: ae.addLayerTo(12, "text", "Line").id };
   const describe = async () => {
-    const server = createAeMcpServer(ae);
+    const server = createAeMcpServer(ae, { templatePaths: { dir: "/nonexistent/templates" } });
     const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
     const client = new Client({ name: "test", version: "1" });
     await Promise.all([server.connect(serverSide), client.connect(clientSide)]);

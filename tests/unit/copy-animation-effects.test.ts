@@ -39,7 +39,7 @@ function projectPlan(operations: unknown[], expectRevision = projectContext().re
 }
 
 async function connectMcp(ae: FakeAe) {
-  const server = createAeMcpServer(ae);
+  const server = createAeMcpServer(ae, { templatePaths: { dir: "/nonexistent/templates" } });
   const client = new Client({ name: "copy-test", version: "1.0.0" });
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
   await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);

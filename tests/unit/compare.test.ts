@@ -116,6 +116,7 @@ test("readReference refuses an oversized file from its size before reading it", 
 async function connect(ae: FakeAe, files: Record<string, Uint8Array>) {
   const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
   await createAeMcpServer(ae, {
+    templatePaths: { dir: "/nonexistent/templates" },
     readFile: (path) => {
       const file = files[path];
       if (!file) throw new Error("ENOENT");

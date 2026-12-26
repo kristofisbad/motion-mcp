@@ -124,7 +124,11 @@ test("the server offers ae_read_skill only while a skill is on, and answers whil
   const gate = createToolGate();
   const connect = async () => {
     const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
-    await createAeMcpServer(new FakeAe(), { skills: paths, toolGate: gate }).connect(serverSide);
+    await createAeMcpServer(new FakeAe(), {
+      skills: paths,
+      toolGate: gate,
+      templatePaths: { dir: "/nonexistent/templates" }
+    }).connect(serverSide);
     const client = new Client({ name: "test", version: "0" });
     await client.connect(clientSide);
     return client;

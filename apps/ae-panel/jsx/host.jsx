@@ -519,9 +519,9 @@
     ) {
       exact = true;
       for (i = 0; i < key.incoming.length; i += 1)
-        if (key.incoming[i].influence < 0.1 || key.incoming[i].speed < 0) exact = false;
+        if (key.incoming[i].influence < 0.1) exact = false;
       for (i = 0; i < key.outgoing.length; i += 1)
-        if (key.outgoing[i].influence < 0.1 || key.outgoing[i].speed < 0) exact = false;
+        if (key.outgoing[i].influence < 0.1) exact = false;
       if (exact) key.planEase = { ease: "custom", incoming: key.incoming, outgoing: key.outgoing };
     }
     return key;
@@ -553,6 +553,36 @@
   // their count instead, so one heavy layer never hides the rest of its comp.
   function keysOmitted(property) {
     return property.numKeys > contract.limits.inspectKeys ? property.numKeys : 0;
+  }
+  // Whether spatial tangents bend the path between two keys. A tangent along
+  // the straight line changes nothing, so only its distance from it counts.
+  function bendsAway(tangent, from, to) {
+    var line = 0,
+      along = 0,
+      size = 0,
+      i,
+      step;
+    for (i = 0; i < tangent.length; i += 1) {
+      step = to[i] - from[i];
+      line += step * step;
+      along += step * tangent[i];
+      size += tangent[i] * tangent[i];
+    }
+    if (line > 0) size -= (along * along) / line;
+    return size > 0.0025;
+  }
+  function curvedPath(property) {
+    var i, from, to;
+    for (i = 1; i < property.numKeys; i += 1) {
+      from = property.keyValue(i);
+      to = property.keyValue(i + 1);
+      if (
+        bendsAway(property.keyOutSpatialTangent(i), from, to) ||
+        bendsAway(property.keyInSpatialTangent(i + 1), from, to)
+      )
+        return true;
+    }
+    return false;
   }
   function propertySnapshot(layer, path, comp) {
     var property = layer,
@@ -601,6 +631,8 @@
       dimensionsSeparated: !!(property.isSeparationLeader && property.dimensionsSeparated)
     };
     if (omitted > 0) snap.keysOmitted = omitted;
+    if (path[path.length - 1] === "ADBE Position" && keys.length > 1 && curvedPath(property))
+      snap.curvedPath = true;
     expressionMeta(property, comp, snap, function (v) {
       return propertyValue(v, dimensions);
     });

@@ -183,7 +183,8 @@ Unsupported state is refused rather than approximated.
   motion quality.
 - Ask before applying (built, in the next release): a panel switch that shows
   each plan for your OK first.
-- A curated template library for good-looking motion.
+- Your own templates (built, in the next release): save an animation you made,
+  approve it in the panel, and the AI can use it on other layers.
 
 ## Development
 

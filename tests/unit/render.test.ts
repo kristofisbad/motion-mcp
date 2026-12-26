@@ -36,7 +36,9 @@ import { hostSource } from "../fixtures/host-source";
 
 async function connect(ae: FakeAe) {
   const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
-  await createAeMcpServer(ae).connect(serverSide);
+  await createAeMcpServer(ae, { templatePaths: { dir: "/nonexistent/templates" } }).connect(
+    serverSide
+  );
   const client = new Client({ name: "render-test", version: "0.0.0" });
   await client.connect(clientSide);
   return (name: string, args: Record<string, unknown> = {}) =>

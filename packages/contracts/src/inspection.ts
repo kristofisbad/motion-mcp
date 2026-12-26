@@ -24,6 +24,8 @@ export interface PropertyState {
   dimensionsSeparated: boolean;
   canVaryOverTime: boolean;
   rovingKeys: boolean;
+  /** Present and true only when spatial tangents bend the path between keys. */
+  curvedPath?: boolean;
 }
 export interface VectorValueState<T> {
   value: T;
@@ -932,6 +934,7 @@ export function contextProblem(value: unknown): AgentError | undefined {
         typeof property.dimensionsSeparated !== "boolean" ||
         typeof property.canVaryOverTime !== "boolean" ||
         typeof property.rovingKeys !== "boolean" ||
+        (property.curvedPath !== undefined && property.curvedPath !== true) ||
         !Object.prototype.hasOwnProperty.call(property, "value")
       )
         return invalid(at + "a transform or text property");

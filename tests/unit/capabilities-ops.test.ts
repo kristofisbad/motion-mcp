@@ -11,7 +11,9 @@ setExpressionsOverride(false);
 
 async function connect(ae = new FakeAe()) {
   const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
-  await createAeMcpServer(ae).connect(serverSide);
+  await createAeMcpServer(ae, { templatePaths: { dir: "/nonexistent/templates" } }).connect(
+    serverSide
+  );
   const client = new Client({ name: "test", version: "0.0.0" });
   await client.connect(clientSide);
   const call = async (name: string, args: Record<string, unknown> = {}) => {

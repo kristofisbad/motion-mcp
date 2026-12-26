@@ -313,6 +313,7 @@ async function connect(ae: DialogAe) {
   const scans = { count: 0 };
   const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
   await createAeMcpServer(ae, {
+    templatePaths: { dir: "/nonexistent/templates" },
     scanDialogs: async () => {
       scans.count += 1;
       return ae.dialog === null ? [] : [ae.dialog];

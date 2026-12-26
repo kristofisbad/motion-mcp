@@ -50,7 +50,7 @@ Read `motion-mcp://guides/<name>` before you write that kind of plan.
 | Folders, import, file swaps, placing comps, copying between comps                      | `project-and-assets`  |
 | Effects, adjustment layers, glow, shadow, layer styles                                 | `effects`             |
 | Glass, eased letters, click, moving cut, button to scene, camera push, soft background | `recipes`             |
-| Entrances, exits, loops, layouts from templates, and motion basics                     | `templates`           |
+| Motion basics, using the user's templates, and saving an animation as one              | `templates`           |
 | `setExpression`, springs, hops, `.ffx` presets                                         | `expressions`         |
 | A whole new comp from one SceneSpec                                                    | `scene-building`      |
 | Layers that follow a leader, react to a layer, or form a carousel                      | `owner-tools`         |

@@ -2175,6 +2175,15 @@ function validTextStyle(value, create) {
     (!own(value, "strokeOverFill") || typeof value.strokeOverFill === "boolean")
   );
 }
+// Speed along a path has no direction, so it is never negative.
+var FALLING_PATH = "Position and anchorPoint speeds run along the path and cannot be negative.";
+function fallingPath(ease, spec) {
+  var sides = ease.incoming.concat(ease.outgoing),
+    i;
+  if (!spec.spatial) return false;
+  for (i = 0; i < sides.length; i += 1) if (sides[i].speed < 0) return true;
+  return false;
+}
 function validTemporalArray(value) {
   var i, ease;
   if (!(value instanceof Array) || value.length < 1 || value.length > 3) return false;
@@ -2182,7 +2191,7 @@ function validTemporalArray(value) {
     ease = value[i];
     if (
       !exactFields(ease, ["speed", "influence"]) ||
-      !boundedNumber(ease.speed, 0, 1000000) ||
+      !boundedNumber(ease.speed, -contract.batch.easeSpeed, contract.batch.easeSpeed) ||
       !boundedNumber(ease.influence, 0.1, 100)
     )
       return false;
@@ -3377,6 +3386,9 @@ function validateBatch(batch) {
                 op.keys[j].outgoing.length !== easeDimensions)
             )
               batchFail("INVALID_VALUE", "Temporal ease dimensions do not match the property.", i);
+          for (j = 0; j < op.keys.length; j += 1)
+            if (op.keys[j].interpolation === "bezier" && fallingPath(op.keys[j], spec))
+              batchFail("INVALID_VALUE", FALLING_PATH, i);
           identity = "$ref:" + op.layer.ref;
           if (own(op.layer, "id")) identity = "$id:" + op.layer.id;
           identity += "/" + spec.path.join("/");
@@ -3390,6 +3402,8 @@ function validateBatch(batch) {
           (op.ease.incoming.length !== easeDimensions || op.ease.outgoing.length !== easeDimensions)
         )
           batchFail("INVALID_VALUE", "Temporal ease dimensions do not match the property.", i);
+        else if (op.ease.interpolation === "bezier" && fallingPath(op.ease, spec))
+          batchFail("INVALID_VALUE", FALLING_PATH, i);
       }
     }
   }

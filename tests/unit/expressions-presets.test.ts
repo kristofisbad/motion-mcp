@@ -420,7 +420,9 @@ test("setExpression sets, evaluates, reports and removes an expression in one un
 });
 async function connect(ae: FakeAe) {
   const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
-  await createAeMcpServer(ae).connect(serverSide);
+  await createAeMcpServer(ae, { templatePaths: { dir: "/nonexistent/templates" } }).connect(
+    serverSide
+  );
   const client = new Client({ name: "test", version: "0.0.0" });
   await client.connect(clientSide);
   return { client };
@@ -1589,7 +1591,9 @@ test("Colorama dropdown names pass the MCP pre-check; bad values name the param 
   const ae = new FakeAe();
   const layer = ae.addLayerTo(12, "shape", "Tint");
   const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
-  await createAeMcpServer(ae, {}).connect(serverSide);
+  await createAeMcpServer(ae, { templatePaths: { dir: "/nonexistent/templates" } }).connect(
+    serverSide
+  );
   const client = new Client({ name: "test", version: "0.0.0" });
   await client.connect(clientSide);
   const context = await capturePlanContext(ae, 12);

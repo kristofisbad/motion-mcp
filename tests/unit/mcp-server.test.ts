@@ -59,8 +59,9 @@ async function connect(
   const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
   await createAeMcpServer(ae, {
     ...(audit ? { audit: (entry) => void audit.push(entry) } : {}),
-    // The owner's own skills must not change these tests.
-    skills
+    // The owner's own skills and template library must not change these tests.
+    skills,
+    templatePaths: { dir: "/nonexistent/templates" }
   }).connect(serverSide);
   const client = new Client({ name: "test", version: "0.0.0" });
   await client.connect(clientSide);
@@ -106,7 +107,8 @@ test("lists exactly the Stage 3-4 tools with the contracts' EditPlan schema and 
       "ae_describe_effect",
       "ae_apply_plan",
       "ae_build_scene",
-      "ae_undo_last"
+      "ae_undo_last",
+      "ae_save_template"
     ]
   );
   const apply = tools.find((tool) => tool.name === "ae_apply_plan")!;
@@ -132,9 +134,10 @@ test("lists exactly the Stage 3-4 tools with the contracts' EditPlan schema and 
   // about 17,437 with copyLayers, setExpression vector and the paths section;
   // about 17,789 with the ae_render_frame sheet input, about 17,946 with proofFrame;
   // about 19,410 with ae_motion_graph and ae_analyze_motion;
-  // about 19,940 with the defaults the inspection replies leave out.
+  // about 19,940 with the defaults the inspection replies leave out;
+  // about 21,280 with ae_save_template (the one tool this guardrail grew for).
   assert.ok(
-    JSON.stringify(tools).length < 20000,
+    JSON.stringify(tools).length < 21330,
     `tool definitions stay compact (${JSON.stringify(tools).length} chars)`
   );
   assert.ok(!apply.description!.includes("MaskSpec ="));
@@ -153,7 +156,7 @@ test("tool definitions stay compact when expressions are enabled", async () => {
     assert.ok(apply.description!.includes("setExpression"));
     // Stage 17 D23 + D28: detail op names are listed, signatures on demand.
     assert.ok(
-      JSON.stringify(tools).length < 20050,
+      JSON.stringify(tools).length < 21380,
       `tool definitions with expressions ON stay compact (${JSON.stringify(tools).length} chars)`
     );
   } finally {
@@ -294,7 +297,10 @@ test("ae_status reports builds, and recovery steps instead of failing when disco
       request: () => Promise.reject(new MotionAgentError(agentError(code, "offline")))
     };
     const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
-    await createAeMcpServer(offline, { panelBuild: () => undefined }).connect(serverSide);
+    await createAeMcpServer(offline, {
+      panelBuild: () => undefined,
+      templatePaths: { dir: "/nonexistent/templates" }
+    }).connect(serverSide);
     const client = new Client({ name: "test", version: "0.0.0" });
     await client.connect(clientSide);
     const result = (await client.callTool({ name: "ae_status", arguments: {} })) as {
@@ -670,7 +676,7 @@ test("the usage and self-check guides are served as resources and prompts", asyn
   const templatesGuide = (
     (await client.readResource({ uri: TEMPLATES_GUIDE_URI })).contents[0] as { text: string }
   ).text;
-  assert.match(templatesGuide, /^# Templates and motion basics/);
+  assert.match(templatesGuide, /^# Motion basics and the user's templates/);
   // Every JSON block in the templates guide must pass plan validation; the
   // helper wraps a block's operations in a plan shape (blocks may also be a
   // single operation).

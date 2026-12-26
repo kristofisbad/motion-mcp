@@ -15,7 +15,10 @@ interface ProofCallResult {
 }
 async function connect(host: PlanHost) {
   const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
-  await createAeMcpServer(host, { skills: { dir: "/nonexistent/skills" } }).connect(serverSide);
+  await createAeMcpServer(host, {
+    skills: { dir: "/nonexistent/skills" },
+    templatePaths: { dir: "/nonexistent/templates" }
+  }).connect(serverSide);
   const client = new Client({ name: "proof-test", version: "0.0.0" });
   await client.connect(clientSide);
   return (name: string, args: Record<string, unknown> = {}) =>

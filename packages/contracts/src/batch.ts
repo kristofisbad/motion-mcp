@@ -1223,6 +1223,8 @@ export const BATCH_CONTRACT = {
   textStyleBounds: { leadingMax: 10000, baselineShiftBound: 10000, strokeWidthMax: 1000 },
   trimOffset: 360000,
   timingSeconds: 10800,
+  // Units per second either way: AE reports a falling value's speed as negative.
+  easeSpeed: 1000000,
   // Stage 17 item 10 (D30): Time Remapping is one PROPERTY directly on the AV
   // layer whose source it remaps (AE 26.5: `propertyType` PROPERTY, the same
   // property `layer.timeRemap` returns); it is not a group and has no `ADBE Time
@@ -4304,6 +4306,18 @@ function paint(value: unknown, kind: string): boolean {
     (!own(value, "dashes") || strokeDashesValue(value.dashes))
   );
 }
+// Speed along a path has no direction, so it is never negative.
+const FALLING_PATH = "Position and anchorPoint speeds run along the path and cannot be negative.";
+function fallingPath(
+  ease: { incoming: TemporalEase[]; outgoing: TemporalEase[] },
+  spec: object
+): boolean {
+  return (
+    "spatial" in spec &&
+    spec.spatial === true &&
+    [...ease.incoming, ...ease.outgoing].some((side) => side.speed < 0)
+  );
+}
 export function temporalArray(value: unknown): value is TemporalEase[] {
   return (
     Array.isArray(value) &&
@@ -4313,7 +4327,7 @@ export function temporalArray(value: unknown): value is TemporalEase[] {
       (ease) =>
         record(ease) &&
         exact(ease, ["speed", "influence"]) &&
-        number(ease.speed, 0, 1000000) &&
+        number(ease.speed, -BATCH_CONTRACT.easeSpeed, BATCH_CONTRACT.easeSpeed) &&
         number(ease.influence, 0.1, 100)
     )
   );
@@ -5434,6 +5448,8 @@ export function batchProblem(
                 " in incoming and outgoing (scale 3, other properties 1).",
               index
             );
+          if (keys.some((key) => key.interpolation === "bezier" && fallingPath(key, spec)))
+            return problem("INVALID_VALUE", FALLING_PATH, index);
           const identity =
             ("id" in layer ? "id:" + layer.id : "ref:" + layer.ref) + "/" + spec.path.join("/");
           // replace true removes every existing key first, so the budget restarts.
@@ -5462,6 +5478,8 @@ export function batchProblem(
                 " in incoming and outgoing (scale 3, other properties 1).",
               index
             );
+          if (ease.interpolation === "bezier" && fallingPath(ease, spec))
+            return problem("INVALID_VALUE", FALLING_PATH, index);
         }
       }
     }

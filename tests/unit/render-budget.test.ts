@@ -57,7 +57,10 @@ class SlowHost implements PlanHost {
 }
 async function connect(host: PlanHost, audit?: (entry: AuditEntry) => void) {
   const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
-  await createAeMcpServer(host, audit === undefined ? {} : { audit }).connect(serverSide);
+  await createAeMcpServer(host, {
+    templatePaths: { dir: "/nonexistent/templates" },
+    ...(audit === undefined ? {} : { audit })
+  }).connect(serverSide);
   const client = new Client({ name: "render-budget-test", version: "0.0.0" });
   await client.connect(clientSide);
   const call = (name: string, args: Record<string, unknown> = {}) =>

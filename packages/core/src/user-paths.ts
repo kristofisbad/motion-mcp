@@ -17,6 +17,7 @@ export interface UserPaths {
   instructionsFile: string;
   modelCapsFile: string;
   skillsDir: string;
+  templatesDir: string;
   claudeWorkdir: string;
   codexHome: string;
   codexWorkdir: string;
@@ -46,6 +47,7 @@ export function userPaths(dir: string = userDataDir()): UserPaths {
     instructionsFile: path.join(dir, "instructions.txt"),
     modelCapsFile: path.join(dir, "model-caps.json"),
     skillsDir: path.join(dir, "skills"),
+    templatesDir: path.join(dir, "templates"),
     claudeWorkdir: path.join(dir, "claude-workdir"),
     codexHome: path.join(dir, "codex"),
     codexWorkdir: path.join(dir, "codex-workdir"),

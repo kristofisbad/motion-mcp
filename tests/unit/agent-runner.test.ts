@@ -6,12 +6,18 @@ import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { test } from "node:test";
 import {
+  approveTemplateFile,
   claudeArgs,
   createAgent,
+  deleteTemplateFile,
+  exportTemplateFile,
   hasSubscriptionBackend,
+  importTemplateFile,
   listModels,
   readAgentConfig,
   readKeyFileBytes,
+  readTemplate,
+  readTemplates,
   restoreKeyFileBytes,
   saveInstructions,
   saveKeyFile,
@@ -1366,4 +1372,135 @@ test("the approval turn follows the API backend's message lifecycle", async () =
   assert.ok(currentApprovalTurn() !== null);
   agent.dispose();
   assert.equal(currentApprovalTurn(), null, "closed on dispose");
+});
+
+// A minimal valid template file (checked against templateProblem): one
+// setProperty over the targets. Variants add origin, expressions or approval.
+const TEMPLATE_FILE = {
+  template: 1,
+  id: "pop-in",
+  version: 1,
+  name: "Pop in",
+  category: "entrance",
+  summary: "Grows past its size.",
+  description: "A test template.",
+  targets: { type: "any", min: 1, max: 3 },
+  anchor: "in",
+  params: [],
+  let: [],
+  steps: [
+    {
+      repeat: "targets",
+      do: [
+        {
+          op: "setProperty",
+          layer: "target",
+          path: ["ADBE Transform Group", "ADBE Opacity"],
+          value: 100
+        }
+      ]
+    }
+  ],
+  status: "draft"
+} as const;
+
+test("the template wrappers list, read, approve, import, export and delete the user's own files", () => {
+  const dir = mkdtempSync(join(tmpdir(), "runner-templates-"));
+  const outside = mkdtempSync(join(tmpdir(), "runner-template-import-"));
+  const paths = { dir };
+  const write = (id: string, extra: Record<string, unknown> = {}) =>
+    writeFileSync(join(dir, id + ".json"), JSON.stringify({ ...TEMPLATE_FILE, id, ...extra }));
+
+  assert.deepEqual(readTemplates(paths), [], "an empty folder lists nothing");
+  write("pop-in", { origin: { kind: "measured", layers: 3, comp: "Pricing" } });
+  write("zeta", { name: "Zeta", status: "approved", approvedAt: "2026-12-30" });
+  writeFileSync(join(dir, "broken.json"), "{ not json");
+  write("with-expression", {
+    steps: [
+      {
+        repeat: "targets",
+        do: [
+          {
+            op: "setExpression",
+            layer: "target",
+            path: ["ADBE Transform Group", "ADBE Opacity"],
+            expression: "time"
+          }
+        ]
+      }
+    ]
+  });
+
+  const listed = readTemplates(paths);
+  assert.deepEqual(
+    listed.map((entry) => entry.file),
+    ["broken.json", "pop-in.json", "with-expression.json", "zeta.json"]
+  );
+  const popIn = listed.find((entry) => entry.id === "pop-in")!;
+  assert.equal(popIn.status, "draft");
+  assert.equal(popIn.problem, null);
+  assert.deepEqual(popIn.origin, { kind: "measured", layers: 3, comp: "Pricing" });
+  assert.equal(popIn.usesExpressions, false);
+  assert.equal(listed.find((entry) => entry.id === "with-expression")!.usesExpressions, true);
+  assert.equal(listed.find((entry) => entry.id === "zeta")!.status, "approved");
+  const broken = listed.find((entry) => entry.file === "broken.json")!;
+  assert.notEqual(broken.problem, null, "an unusable file is listed with its problem");
+
+  // readTemplate reads one file fresh; a missing id gives null.
+  assert.equal(readTemplate("pop-in", paths)?.name, "Pop in");
+  assert.equal(readTemplate("missing", paths), null);
+
+  // Approve writes the status and an ISO date; approving again changes nothing.
+  approveTemplateFile("pop-in", paths);
+  const approved = readTemplate("pop-in", paths)!;
+  assert.equal(approved.status, "approved");
+  assert.match(approved.approvedAt ?? "", /^\d{4}-\d{2}-\d{2}/);
+  const again = readFileSync(join(dir, "pop-in.json"), "utf8");
+  approveTemplateFile("pop-in", paths);
+  assert.equal(readFileSync(join(dir, "pop-in.json"), "utf8"), again);
+  assert.throws(() => approveTemplateFile("missing", paths), /no longer there/);
+
+  // Import always lands as a draft, whatever the file says, with its origin.
+  const sourcePath = join(outside, "whatever.json");
+  writeFileSync(
+    sourcePath,
+    JSON.stringify({
+      ...TEMPLATE_FILE,
+      id: "imported-one",
+      name: "Imported one",
+      status: "approved",
+      approvedAt: "2026-12-30"
+    })
+  );
+  const imported = importTemplateFile(sourcePath, paths);
+  assert.equal(imported.status, "draft");
+  assert.deepEqual(imported.origin, { kind: "imported" });
+  assert.equal(readTemplate("imported-one", paths)?.status, "draft");
+  assert.throws(
+    () => importTemplateFile(sourcePath, paths),
+    /You already have a template called Imported one\./
+  );
+  const badPath = join(outside, "bad.json");
+  writeFileSync(badPath, '{"nope": true}');
+  assert.throws(
+    () => importTemplateFile(badPath, paths),
+    (error: unknown) =>
+      error instanceof Error &&
+      error.name === "TemplateLibraryError" &&
+      error.message === "This file is not a template."
+  );
+
+  // Export writes a shareable draft: no origin, no approvedAt, draft status.
+  const outPath = join(outside, "pop-in.json");
+  exportTemplateFile("pop-in", outPath, paths);
+  const exported = JSON.parse(readFileSync(outPath, "utf8")) as Record<string, unknown>;
+  assert.equal(exported.id, "pop-in");
+  assert.equal(exported.status, "draft");
+  assert.equal("origin" in exported, false);
+  assert.equal("approvedAt" in exported, false);
+
+  // Delete removes the listed file; a second delete refuses.
+  deleteTemplateFile("zeta.json", paths);
+  assert.equal(readTemplate("zeta", paths), null);
+  assert.throws(() => deleteTemplateFile("zeta.json", paths), /no longer there/);
 });

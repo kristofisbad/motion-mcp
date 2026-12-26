@@ -3725,7 +3725,11 @@ const temporalSchema = {
   minItems: 1,
   maxItems: 3,
   items: objectSchema({
-    speed: { type: "number", minimum: 0, maximum: 1000000 },
+    speed: {
+      type: "number",
+      minimum: -BATCH_CONTRACT.easeSpeed,
+      maximum: BATCH_CONTRACT.easeSpeed
+    },
     influence: { type: "number", minimum: 0.1, maximum: 100 }
   })
 };

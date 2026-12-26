@@ -37,6 +37,7 @@ test("userPaths uses the folder's own separator and includes settingsFile and in
     instructionsFile: "C:\\d\\ae-motion-agent\\instructions.txt",
     modelCapsFile: "C:\\d\\ae-motion-agent\\model-caps.json",
     skillsDir: "C:\\d\\ae-motion-agent\\skills",
+    templatesDir: "C:\\d\\ae-motion-agent\\templates",
     claudeWorkdir: "C:\\d\\ae-motion-agent\\claude-workdir",
     codexHome: "C:\\d\\ae-motion-agent\\codex",
     codexWorkdir: "C:\\d\\ae-motion-agent\\codex-workdir",

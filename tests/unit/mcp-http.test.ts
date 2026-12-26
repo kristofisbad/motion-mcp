@@ -659,6 +659,62 @@ test("shared toolGate: ae_status answers busy during another session's tool and 
   assert.equal(resA.isError, false);
 });
 
+test("the handle exposes the tool gate the sessions share, so a panel preview queues behind them", async (t) => {
+  const fake = new FakeAe();
+  let releaseSlow!: () => void;
+  const slowStarted = new Promise<void>((resolve) => {
+    const origRequest = fake.request.bind(fake);
+    fake.request = async (req: HostRequest, pin?: string): Promise<HostReply> => {
+      if (req.method === "applyBatch") {
+        resolve();
+        await new Promise<void>((done) => {
+          releaseSlow = done;
+        });
+      }
+      return origRequest(req, pin);
+    };
+  });
+  const handle = await setup(t, fake);
+  const client = await sdkClient(handle);
+  t.after(() => client.close().catch(() => undefined));
+
+  const inspected = await client.callTool({ name: "ae_inspect_comp", arguments: {} });
+  const inspectedData = JSON.parse((inspected.content as { text: string }[])[0]!.text) as {
+    compId: number;
+    revision: string;
+  };
+  const callA = client.callTool({
+    name: "ae_apply_plan",
+    arguments: {
+      plan: {
+        schemaVersion: 1,
+        intent: "slow plan",
+        target: { compId: inspectedData.compId, expectRevision: inspectedData.revision },
+        assumptions: [],
+        operations: [title]
+      }
+    }
+  });
+  await slowStarted;
+  // The session's tool call holds the very gate the handle exposes.
+  assert.equal(handle.toolGate.holder()?.tool, "ae_apply_plan");
+  // A preview-style acquire (template-preview.ts passes this gate to its
+  // server) waits instead of running alongside the session.
+  let acquired = false;
+  const waiting = handle.toolGate.acquire("previewTemplate").then((ok) => {
+    acquired = ok;
+    return ok;
+  });
+  await new Promise((resolve) => setTimeout(resolve, 25));
+  assert.equal(acquired, false);
+  releaseSlow();
+  await callA;
+  assert.equal(await waiting, true);
+  assert.equal(handle.toolGate.holder()?.tool, "previewTemplate");
+  handle.toolGate.release();
+  assert.equal(handle.toolGate.holder(), undefined);
+});
+
 test("close() with open keep-alive and GET /mcp SSE stream resolves within 1 s and frees the port", async (t) => {
   const handle = await startMcpHttp({ port: 0, token, host: new FakeAe() });
   const port = handle.port;

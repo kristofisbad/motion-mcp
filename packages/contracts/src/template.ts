@@ -181,7 +181,11 @@ export interface TemplateFile {
   steps: TemplateStep[];
   status: "draft" | "approved";
   approvedAt?: string;
+  /** Where a personal template came from; shown to the user, never used to expand. */
+  origin?: TemplateOrigin;
 }
+export type TemplateOrigin =
+  { kind: "measured"; layers: number; comp: string } | { kind: "imported" };
 
 function record(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -200,6 +204,18 @@ function isText(value: unknown, max: number): value is string {
 }
 function isNumber(value: unknown): value is number {
   return typeof value === "number" && Number.isFinite(value);
+}
+
+function validOrigin(value: unknown): boolean {
+  if (!record(value)) return false;
+  if (value.kind === "imported") return exact(value, ["kind"]);
+  return (
+    value.kind === "measured" &&
+    exact(value, ["kind", "layers", "comp"]) &&
+    Number.isSafeInteger(value.layers) &&
+    (value.layers as number) >= 1 &&
+    isText(value.comp, 255)
+  );
 }
 
 interface Scope {
@@ -396,8 +412,12 @@ export function templateProblem(value: unknown): string | undefined {
     "steps",
     "status"
   ];
-  if (!exact(value, required, ["approvedAt"]))
-    return "Template fields are " + required.join(", ") + " (approvedAt only when approved).";
+  if (!exact(value, required, ["approvedAt", "origin"]))
+    return (
+      "Template fields are " +
+      required.join(", ") +
+      " (approvedAt only when approved, origin optional)."
+    );
   if (value.template !== 1) return "template is the format version, 1.";
   if (typeof value.id !== "string" || !TEMPLATE_ID_PATTERN.test(value.id))
     return "id matches " + TEMPLATE_ID_PATTERN.source + " and equals the file name.";
@@ -445,6 +465,8 @@ export function templateProblem(value: unknown): string | undefined {
     if (typeof value.approvedAt !== "string" || !/^\d{4}-\d{2}-\d{2}/.test(value.approvedAt))
       return "an approved template carries approvedAt as an ISO date.";
   } else if (own(value, "approvedAt")) return "approvedAt exists only on an approved template.";
+  if (own(value, "origin") && !validOrigin(value.origin))
+    return 'origin is {kind: "measured", layers, comp} or {kind: "imported"}.';
 
   // Params.
   if (!Array.isArray(value.params) || value.params.length > TEMPLATE_LIMITS.params)

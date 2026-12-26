@@ -766,6 +766,8 @@ test("Node and ES3 agree on malformed temporal descriptors", () => {
     { incoming: [] },
     { incoming: [{ speed: NaN, influence: 33 }] },
     { incoming: [{ speed: 0, influence: 0 }] },
+    { incoming: [{ speed: -1000001, influence: 33 }] },
+    // Speed along a path is never negative.
     { incoming: [{ speed: -1, influence: 33 }] },
     { outgoing: [{ speed: 0, influence: 101 }] },
     { inInterpolation: ["linear"] },

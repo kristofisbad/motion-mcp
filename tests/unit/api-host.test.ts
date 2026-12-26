@@ -61,7 +61,10 @@ function makeTempEnv() {
 async function createFakeAeHost(auditDir: string, auditId: string) {
   const ae = new FakeAe();
   const audit = createAuditLog(auditDir, auditId);
-  const server = createAeMcpServer(ae, { audit: audit.write });
+  const server = createAeMcpServer(ae, {
+    audit: audit.write,
+    templatePaths: { dir: "/nonexistent/templates" }
+  });
   const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
   await server.connect(serverSide);
   const mcp = new Client({ name: "test-inpanel", version: "1" });
@@ -637,7 +640,10 @@ test("InPanelChild Stop while real in-memory MCP callTool is in flight closes wi
       fetch: fakeFetch,
       createHost: async (auditDir, auditId) => {
         const audit = createAuditLog(auditDir, auditId);
-        const server = createAeMcpServer(hangingAe, { audit: audit.write });
+        const server = createAeMcpServer(hangingAe, {
+          audit: audit.write,
+          templatePaths: { dir: "/nonexistent/templates" }
+        });
         const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
         await server.connect(serverSide);
         const mcp = new Client({ name: "test-hang", version: "1" });

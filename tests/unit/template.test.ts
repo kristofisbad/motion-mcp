@@ -1,8 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { templateProblem, classifyLets, type TemplateFile } from "@motion-mcp/contracts";
-import { loadTemplates } from "@motion-mcp/core";
-import { BUNDLED_TEMPLATE_SOURCES } from "../../templates/index";
+import { TEMPLATE_FIXTURES, loadFixtureTemplates } from "../fixtures/template-files";
 
 function valid(): Record<string, unknown> {
   return {
@@ -77,8 +76,8 @@ test("every option of one choice param may give the same number names (review 7a
   assert.equal(templateProblem(template), undefined);
 });
 
-test("every bundled template passes templateProblem and its id equals the file name", () => {
-  for (const source of BUNDLED_TEMPLATE_SOURCES) {
+test("every fixture template passes templateProblem and its id equals the file name", () => {
+  for (const source of TEMPLATE_FIXTURES) {
     assert.equal(templateProblem(source.value), undefined, source.file);
     assert.equal(
       (source.value as { id: string }).id,
@@ -88,9 +87,9 @@ test("every bundled template passes templateProblem and its id equals the file n
   }
 });
 
-test("loadTemplates validates, keeps drafts out unless asked and injects sources", () => {
-  assert.deepEqual(loadTemplates(), []);
-  const drafts = loadTemplates({ includeDrafts: true });
+test("loadFixtureTemplates validates and keeps drafts out unless asked", () => {
+  assert.deepEqual(loadFixtureTemplates(), []);
+  const drafts = loadFixtureTemplates({ includeDrafts: true });
   assert.deepEqual(drafts.map((template) => template.id).sort(), [
     "circle",
     "column",
@@ -110,21 +109,6 @@ test("loadTemplates validates, keeps drafts out unless asked and injects sources
     "stagger-in",
     "typewriter"
   ]);
-  const injected = loadTemplates({
-    sources: [
-      { file: "good.json", value: { ...valid(), status: "approved", approvedAt: "2026-12-30" } },
-      { file: "bad.json", value: { ...valid(), id: "BAD ID" } },
-      { file: "draft.json", value: valid() }
-    ]
-  });
-  assert.deepEqual(
-    injected.map((template) => template.id),
-    ["test-template"]
-  );
-  assert.equal(
-    loadTemplates({ sources: [{ file: "d.json", value: valid() }], includeDrafts: true }).length,
-    1
-  );
 });
 
 const cases: [string, (template: Record<string, unknown>) => void, RegExp][] = [

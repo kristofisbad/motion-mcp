@@ -16,11 +16,14 @@ import {
 import {
   AeBridgeClient,
   MotionAgentError,
+  TemplateLibraryError,
   createAuditLog,
+  readLibraryTemplate,
   startBridge,
   userPaths,
   type BridgeHandle
 } from "@motion-mcp/core";
+import { previewTemplate, type TemplatePreview } from "../../../mcp-server/src/template-preview";
 import { startMcpHttp, type McpHttpHandle } from "./mcp-http";
 import { panelApproval } from "../agent/approval";
 
@@ -160,15 +163,18 @@ export async function shutdownOwnedBridge(): Promise<void> {
   if (active?.isListening()) await active.close();
 }
 
+// The refusal every panel call that needs the bridge gives while it is down.
+function bridgeNotRunning(): MotionAgentError {
+  return new MotionAgentError(
+    agentError("AE_NOT_CONNECTED", "The panel's own bridge is not running.", {
+      hint: "Check the panel's status line; another After Effects or app may hold its port."
+    })
+  );
+}
 // A token supplier that refuses while the panel's own bridge is not running.
 export function ownBridgeToken(read: () => string, ready: () => boolean): () => string {
   return () => {
-    if (!ready())
-      throw new MotionAgentError(
-        agentError("AE_NOT_CONNECTED", "The panel's own bridge is not running.", {
-          hint: "Check the panel's status line; another After Effects or app may hold its port."
-        })
-      );
+    if (!ready()) throw bridgeNotRunning();
     return read();
   };
 }
@@ -223,6 +229,35 @@ export async function shutdownMcpHttp(): Promise<void> {
   ownedHttpClient = undefined;
   if (active?.isListening()) await active.close();
   if (client !== undefined) await client.close();
+}
+
+// The Templates page's "Preview in AE" (Stage 3): reads the template fresh,
+// builds its demo comp through the same server path, shared client and tool
+// gate the HTTP sessions use, then opens the comp in the viewer.
+export async function previewTemplateInAe(id: string): Promise<TemplatePreview> {
+  if (!ownsBridge()) throw bridgeNotRunning();
+  const client = ownedHttpClient;
+  const http = ownedHttp;
+  if (client === undefined || http === undefined)
+    throw new Error("The panel's MCP endpoint is not running; reopen the panel.");
+  const template = readLibraryTemplate(id);
+  if (template === null) throw new TemplateLibraryError("This template is no longer there.");
+  const preview = await previewTemplate(client, template, { toolGate: http.toolGate });
+  // selectLayers is marked mutating, so the call pins the host session an
+  // inspection just reported; an empty list only opens the comp in the viewer.
+  // The comp exists by now, so a busy After Effects here is no failed preview.
+  try {
+    const seen = await client.call("inspectComp", { compId: preview.compId });
+    if (seen.result.status === "ok")
+      await client.call(
+        "selectLayers",
+        { compId: preview.compId, layerIds: [] },
+        seen.hostSessionId
+      );
+  } catch (error) {
+    if (!(error instanceof MotionAgentError)) throw error;
+  }
+  return preview;
 }
 
 // Cancel markers (Stage 8b): the host checks for this file between operations.

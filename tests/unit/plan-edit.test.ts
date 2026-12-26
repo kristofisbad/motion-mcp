@@ -187,7 +187,7 @@ for (const [index, spec] of BATCH_CONTRACT.properties.entries())
   );
 for (const [label, patch] of [
   ["empty descriptor", { incoming: [] }],
-  ["negative speed", { incoming: [{ speed: -1, influence: 30 }] }],
+  ["negative speed along a path", { incoming: [{ speed: -1, influence: 30 }] }],
   ["zero influence", { incoming: [{ speed: 0, influence: 0 }] }],
   ["too much influence", { outgoing: [{ speed: 0, influence: 101 }] }],
   ["extra easing field", { outgoing: [{ speed: 0, influence: 30, code: "evil" }] }],
@@ -229,6 +229,31 @@ for (const [label, patch] of [
     assert.equal(issue?.code, "INVALID_VALUE");
     assert.equal(issue?.operationIndex, 0);
   });
+test("a falling value takes the negative speed After Effects reports for it", () => {
+  const context = planContext();
+  const plan = (speed: number) => ({
+    ...editPlan(context),
+    operations: [
+      {
+        op: "setKeyframes",
+        layer: { id: 431 },
+        property: "rotation",
+        keys: [
+          {
+            frame: 0,
+            value: 10,
+            ease: "custom",
+            incoming: [{ speed: 0, influence: 20 }],
+            outgoing: [{ speed, influence: 80 }]
+          },
+          { frame: 10, value: 0, ease: "linear" }
+        ]
+      }
+    ]
+  });
+  assert.equal(planProblem(plan(-90)), undefined);
+  assert.equal(planProblem(plan(-1000001))?.code, "INVALID_VALUE");
+});
 test("custom descriptors are forbidden on a named ease; custom Scale requires three entries", () => {
   const context = planContext();
   for (const property of ["position", "scale"]) {

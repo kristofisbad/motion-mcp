@@ -8,7 +8,7 @@ import { FakeAe, fakeMask } from "./fake-ae";
 import { card, editPlan } from "../fixtures/plans";
 
 async function connect(ae: FakeAe) {
-  const server = createAeMcpServer(ae);
+  const server = createAeMcpServer(ae, { templatePaths: { dir: "/nonexistent/templates" } });
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
   await server.connect(serverTransport);
   const client = new Client({ name: "mask-test", version: "0.0.1" });

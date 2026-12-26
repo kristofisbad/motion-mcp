@@ -30,6 +30,15 @@ declare global {
           initial: string,
           types: string[]
         ): { err: number; data: string[] };
+        showSaveDialogEx(
+          title: string,
+          initialPath: string,
+          fileTypes: string[],
+          defaultName: string,
+          friendlyFilePrefix: string,
+          prompt: string,
+          nameFieldLabel: string
+        ): { err: number; data: string };
       };
       util?: {
         openURLInDefaultBrowser(url: string): void;
@@ -344,6 +353,30 @@ try {
         ]);
         const path = result && result.err === 0 ? result.data[0] : undefined;
         return path ? cepPickedImagePath(path) : null;
+      },
+      pickTemplate() {
+        const result = window.cep?.fs?.showOpenDialogEx(false, false, "Template", "", ["json"]);
+        const path = result && result.err === 0 ? result.data[0] : undefined;
+        return path ? cepPickedImagePath(path) : null;
+      },
+      pickTemplateTarget(name) {
+        // The exported file keeps the template's id as its name, so the library
+        // accepts it back on import.
+        const result = window.cep?.fs?.showSaveDialogEx(
+          "Export template",
+          "",
+          ["json"],
+          name + ".json",
+          "",
+          "",
+          ""
+        );
+        const path = result && result.err === 0 ? result.data : undefined;
+        return path ? cepPickedImagePath(path) : null;
+      },
+      async previewTemplate(id) {
+        if (bridge === undefined) throw new Error("The panel's own bridge is not running.");
+        return bridge.previewTemplateInAe(id);
       },
       async layerNames(compId, layerIds) {
         const data = (await readHost("inspectComp", { compId })) as {

@@ -17,7 +17,6 @@ import {
   compilePlan,
   expandPlan,
   expandTemplates,
-  loadTemplates,
   setExpressionsOverride,
   templateNeeds,
   validatePlan,
@@ -29,11 +28,12 @@ import {
   type TemplateMeasures
 } from "@motion-mcp/core";
 import { editPlan, planContext } from "../fixtures/plans";
+import { loadFixtureTemplates } from "../fixtures/template-files";
 import { FakeAe } from "../fake-ae/fake-ae";
 
 setExpressionsOverride(false);
 
-const bundled = loadTemplates({ includeDrafts: true });
+const bundled = loadFixtureTemplates({ includeDrafts: true });
 
 function tpl(value: Record<string, unknown>): TemplateFile {
   const problem = templateProblem(value);

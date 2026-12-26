@@ -28,6 +28,7 @@ function fixture() {
     layer.enabled = true; layer.selected = true; layer.parent = null; layer.locked = false;
     var KeyframeInterpolationType = { LINEAR: 1, BEZIER: 2, HOLD: 3 };
     var position = { value: [960,700,0], numKeys: 2, keyTime: function (i) { return i === 1 ? 0 : 0.5; }, keyValue: function (i) { return i === 1 ? [960,700,0] : [960,500,0]; },
+      keyInSpatialTangent: function () { return [0,0,0]; }, keyOutSpatialTangent: function () { return [0,0,0]; },
       keyInInterpolationType: function (i) { return i === 1 ? 1 : 2; }, keyOutInterpolationType: function (i) { return i === 1 ? 2 : 2; },
       keyInTemporalEase: function (i) { return [{ speed: i === 1 ? 0 : 40, influence: i === 1 ? 16.67 : 75 }]; },
       keyOutTemporalEase: function (i) { return [{ speed: 0, influence: i === 1 ? 33 : 0.05 }]; },

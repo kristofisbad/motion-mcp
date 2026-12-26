@@ -250,7 +250,9 @@ test("ae_inspect_layers fields paths returns points and names layers over the bu
   const made = await runComp(ae, [{ ...route, fill: "#FFFFFF" }]);
   const id = made.createdLayerIds[0]!;
   const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
-  await createAeMcpServer(ae).connect(serverSide);
+  await createAeMcpServer(ae, { templatePaths: { dir: "/nonexistent/templates" } }).connect(
+    serverSide
+  );
   const client = new Client({ name: "test", version: "0.0.0" });
   await client.connect(clientSide);
   const inspect = async (fields?: string[]) => {

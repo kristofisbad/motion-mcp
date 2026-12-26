@@ -47,6 +47,12 @@ export interface ChatHost {
   panelContext(compId: number | null): Promise<PanelContext | null>;
   // CEP file dialog; null when cancelled or unavailable.
   pickImage(): string | null;
+  // CEP file dialogs for the Templates page; null when cancelled or unavailable.
+  // pickTemplateTarget's name is the template id; the dialog suggests <id>.json.
+  pickTemplate(): string | null;
+  pickTemplateTarget(name: string): string | null;
+  // Builds the template's preview comp in AE and opens it in the viewer.
+  previewTemplate(id: string): Promise<{ compId: number; plans: number }>;
   // Layer names by ID for the "Changed:" line; null while AE is busy.
   layerNames(compId: number, layerIds: number[]): Promise<Record<number, string> | null>;
   // Opens the comp and selects exactly these layers; false when AE is busy.
@@ -86,6 +92,7 @@ const TOOL_LABELS: Record<string, string> = {
   ae_undo_last: "Looked up undo",
   ae_read_skill: "Read skill",
   ae_list_templates: "List templates",
+  ae_save_template: "Save template",
   ask_comp_settings: "Asked for comp settings"
 };
 // Live status while a tool call is written and while it runs.
@@ -109,6 +116,7 @@ const RUNNING_LABELS: Record<string, [string, string]> = {
   ae_undo_last: ["Looking up undo", "Looking up undo"],
   ae_read_skill: ["Reading a skill", "Reading a skill"],
   ae_list_templates: ["Looking at templates", "Looking at templates"],
+  ae_save_template: ["Saving the template", "Saving the template"],
   ask_comp_settings: ["Preparing comp choices", "Preparing comp choices"]
 };
 // [id, name] of every accepted Claude model; the menu offers CLAUDE_MODELS.
@@ -153,6 +161,8 @@ const API_MODEL_KEY = "ae-motion-agent.apiModel.";
 
 type Attachment = { key: string; label: string; context: string; thumb?: string | undefined };
 type Item = HTMLElement;
+// One row of the panel's template library, as the runner reports it.
+type TemplateEntry = ReturnType<(typeof RunnerModule)["readTemplates"]>[number];
 
 // User-facing reasons for common plan failure codes.
 export const ERROR_REASONS: Record<string, string> = {
@@ -713,6 +723,16 @@ export function startChat(
     const on = readSkillsSafe().filter((skill) => skill.on).length;
     return on > 0 ? on + " on" : "Off";
   }
+  function readTemplatesSafe(): TemplateEntry[] {
+    return runner?.readTemplates ? runner.readTemplates() : [];
+  }
+  // The menu row counts the templates the AI can use: approved and readable.
+  function templatesHint(): string {
+    const usable = readTemplatesSafe().filter(
+      (template) => template.problem === null && template.status === "approved"
+    ).length;
+    return usable > 0 ? String(usable) : "None";
+  }
   function readModelCapsSafe(): ModelCaps {
     return runner?.getModelCaps ? runner.getModelCaps() : {};
   }
@@ -1183,6 +1203,7 @@ export function startChat(
     };
     drill("Instructions", readInstructionsSafe() ? "On" : "Off", openInstructionsPage);
     drill("Skills", skillsHint(), openSkillsPage);
+    drill("Templates", templatesHint(), openTemplatesPage);
     panel.appendChild(rule());
     drill("Account", accountName(), openAccountPage);
   }
@@ -1686,7 +1707,251 @@ export function startChat(
   // Back from the folder: show what changed there.
   window.addEventListener?.("focus", () => {
     if (openPage === "skills") refill(el["more-menu"], openSkillsPage);
+    if (openPage === "templates") refill(el["more-menu"], openTemplatesPage);
   });
+  // User templates (Stage 3): the owner's own files, drafts until approved in
+  // the panel. A preview unlocks Approve for the file it ran on this session.
+  let previewBusy = false;
+  const previewedFiles = new Set<string>();
+  // Re-renders whichever templates page is open, for a preview that ended
+  // after the user left the page it started on.
+  let refreshTemplatesPage: (() => void) | null = null;
+  function templatesBusy(): boolean {
+    return (agent?.busy ?? false) || previewBusy;
+  }
+  // The result of an action, as a status line on the page.
+  function note(panel: Item, text: string): void {
+    const node = make("p", "menu-note", text);
+    node.setAttribute("role", "status");
+    panel.appendChild(node);
+  }
+  // "<prefix><reason>" with exactly one full stop at the end.
+  function reasonNote(prefix: string, error: unknown): string {
+    const reason = (error instanceof Error ? error.message : String(error)).trim();
+    return /[.!?…]$/.test(reason) ? prefix + reason : prefix + reason + ".";
+  }
+  // Library refusals are written for the user; anything else gets a prefix.
+  function failureText(prefix: string, error: unknown): string {
+    if (error instanceof Error && error.name === "TemplateLibraryError") return error.message;
+    return reasonNote(prefix, error);
+  }
+  function draftLine(template: TemplateEntry): string {
+    const second = "Preview it, then approve it so the AI can use it.";
+    const origin = template.origin;
+    if (origin?.kind === "measured")
+      return (
+        "Measured from " +
+        origin.layers +
+        (origin.layers === 1 ? " layer in " : " layers in ") +
+        origin.comp +
+        ". " +
+        second
+      );
+    if (origin?.kind === "imported") return "Imported from a file. " + second;
+    return second;
+  }
+  function focusTemplateRow(panel: Item, file: string): void {
+    const row = Array.from(panel.querySelectorAll("button")).find(
+      (node) => node.getAttribute("data-template") === file
+    );
+    row?.focus();
+  }
+  function openTemplatesPage(panel: Item): void {
+    openPage = "templates";
+    const back = backRow("Templates", () => openSubmenu(panel, openMoreMenu));
+    panel.appendChild(back);
+    // Drafts wait at the top, then everything by name.
+    const rank = (entry: TemplateEntry): number => (entry.status === "draft" ? 0 : 1);
+    const templates = readTemplatesSafe()
+      .slice()
+      .sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name, "en"));
+    if (templates.length === 0) {
+      panel.appendChild(make("p", "skills-empty", "No templates yet"));
+      panel.appendChild(
+        make("p", "skills-empty", "Select an animated layer and ask me to save it as a template.")
+      );
+    }
+    for (const template of templates) {
+      // The second line is the file's problem, a draft's waiting note or the summary.
+      const draft = template.status === "draft";
+      const line = template.problem ?? (draft ? "To approve" : template.summary);
+      const node = make("button", "item template") as HTMLButtonElement;
+      node.type = "button";
+      node.setAttribute("role", "menuitem");
+      node.setAttribute("data-template", template.file);
+      node.title = line ? template.name + "\n" + line : template.name;
+      node.appendChild(words(template.name, line, template.problem !== null || draft));
+      node.addEventListener("click", (event) => {
+        event.stopPropagation();
+        openSubmenu(panel, () => openTemplatePage(panel, template.id));
+      });
+      panel.appendChild(node);
+    }
+    panel.appendChild(rule());
+    const actions = make("div", "menu-row");
+    const importBtn = make("button", "pill", "Import…") as HTMLButtonElement;
+    importBtn.type = "button";
+    importBtn.disabled = templatesBusy() || !runner?.importTemplateFile;
+    importBtn.addEventListener("click", (event) => {
+      event.stopPropagation();
+      if (importBtn.disabled) return;
+      const path = host.pickTemplate();
+      if (path === null) return;
+      let failure: string | null = null;
+      try {
+        const imported = runner?.importTemplateFile(path);
+        // A new file under an old name has not been previewed.
+        if (imported) previewedFiles.delete(imported.id + ".json");
+      } catch (error) {
+        failure = failureText("Could not import: ", error);
+      }
+      refill(panel, openTemplatesPage);
+      if (failure !== null) note(panel, failure);
+    });
+    actions.appendChild(importBtn);
+    panel.appendChild(actions);
+    refreshTemplatesPage = () => refill(panel, openTemplatesPage);
+    back.querySelector("button")?.focus();
+  }
+  function openTemplatePage(panel: Item, id: string, confirming = false, status = ""): void {
+    const template = readTemplatesSafe().find((entry) => entry.id === id);
+    if (template === undefined) {
+      // Deleted or renamed while the page was open: back to the list.
+      openTemplatesPage(panel);
+      note(panel, "This template is no longer there.");
+      return;
+    }
+    openPage = "template";
+    const back = backRow(template.name, () => {
+      openSubmenu(panel, openTemplatesPage);
+      focusTemplateRow(panel, template.file);
+    });
+    panel.appendChild(back);
+    if (template.problem !== null) {
+      panel.appendChild(make("p", "menu-note warn", template.problem));
+    } else {
+      panel.appendChild(make("p", "page-text", template.summary));
+      if (template.status === "draft")
+        panel.appendChild(make("p", "page-text", draftLine(template)));
+    }
+    const expressionsOff =
+      template.problem === null && template.usesExpressions && !readExpressionsSafe();
+    if (expressionsOff) note(panel, "Turn on Allow expressions to use this template.");
+    if (status) note(panel, status);
+    const actions = make("div", "template-actions");
+    const button = (label: string, className = "pill"): HTMLButtonElement => {
+      const node = make("button", className, label) as HTMLButtonElement;
+      node.type = "button";
+      actions.appendChild(node);
+      return node;
+    };
+    if (confirming) {
+      panel.appendChild(make("p", "page-text", "Delete this template?"));
+      const confirmBtn = button("Delete", "pill danger");
+      confirmBtn.disabled = templatesBusy();
+      confirmBtn.addEventListener("click", (event) => {
+        event.stopPropagation();
+        if (confirmBtn.disabled) return;
+        let failure: string | null = null;
+        try {
+          runner?.deleteTemplateFile(template.file);
+          previewedFiles.delete(template.file);
+        } catch (error) {
+          failure = error instanceof Error ? error.message : String(error);
+        }
+        if (failure === null) {
+          openSubmenu(panel, openTemplatesPage);
+          return;
+        }
+        refill(panel, () => openTemplatePage(panel, template.id, true));
+        note(panel, failure);
+      });
+      const cancelBtn = button("Cancel");
+      cancelBtn.addEventListener("click", (event) => {
+        event.stopPropagation();
+        openSubmenu(panel, () => openTemplatePage(panel, template.id));
+      });
+      panel.appendChild(actions);
+      refreshTemplatesPage = () => refill(panel, () => openTemplatePage(panel, id, true));
+      back.querySelector("button")?.focus();
+      return;
+    }
+    const busy = templatesBusy();
+    const draft = template.status === "draft";
+    const previewed = previewedFiles.has(template.file);
+    if (template.problem === null) {
+      // A draft's Preview is the blue button until a preview ran, then Approve is.
+      const previewBtn = button("Preview in AE", draft && previewed ? "pill" : "pill save");
+      previewBtn.disabled = busy || expressionsOff;
+      previewBtn.addEventListener("click", (event) => {
+        event.stopPropagation();
+        if (previewBtn.disabled || previewBusy) return;
+        previewBusy = true;
+        refill(panel, () => openTemplatePage(panel, template.id, false, "Making preview…"));
+        const token = menuToken;
+        void host
+          .previewTemplate(template.id)
+          .then(
+            (preview) => {
+              previewedFiles.add(template.file);
+              return preview.plans === 1
+                ? "Preview comp opened. Ctrl+Z removes it."
+                : "Preview comp opened. Ctrl+Z ×" + preview.plans + " removes it.";
+            },
+            (error: unknown) => reasonNote("Could not make the preview: ", error)
+          )
+          .then((text) => {
+            previewBusy = false;
+            if (menuToken !== token) {
+              // The page changed mid-preview: refresh its buttons, write no result.
+              if (openPage === "templates" || openPage === "template") refreshTemplatesPage?.();
+              return;
+            }
+            refill(panel, () => openTemplatePage(panel, template.id, false, text));
+          });
+      });
+      if (draft) {
+        const approveBtn = button("Approve", previewed ? "pill save" : "pill");
+        approveBtn.disabled = busy || expressionsOff || !previewed;
+        approveBtn.addEventListener("click", (event) => {
+          event.stopPropagation();
+          if (approveBtn.disabled) return;
+          let failure: string | null = null;
+          try {
+            runner?.approveTemplateFile(template.id);
+          } catch (error) {
+            failure = error instanceof Error ? error.message : String(error);
+          }
+          refill(panel, () => openTemplatePage(panel, template.id));
+          if (failure !== null) note(panel, failure);
+        });
+      } else {
+        const exportBtn = button("Export…");
+        exportBtn.addEventListener("click", (event) => {
+          event.stopPropagation();
+          const path = host.pickTemplateTarget(template.id);
+          if (path === null) return;
+          let failure: string | null = null;
+          try {
+            runner?.exportTemplateFile(template.id, path);
+          } catch (error) {
+            failure = reasonNote("Could not export: ", error);
+          }
+          note(panel, failure ?? "Exported.");
+        });
+      }
+    }
+    const deleteBtn = button("Delete", "pill danger");
+    deleteBtn.disabled = busy;
+    deleteBtn.addEventListener("click", (event) => {
+      event.stopPropagation();
+      if (deleteBtn.disabled) return;
+      openSubmenu(panel, () => openTemplatePage(panel, template.id, true));
+    });
+    panel.appendChild(actions);
+    refreshTemplatesPage = () => refill(panel, () => openTemplatePage(panel, id));
+    back.querySelector("button")?.focus();
+  }
   function openModels(): void {
     modelQuery = "";
     openMenu(el["settings-button"], el.popup, openModelMenu, false);
@@ -2884,6 +3149,8 @@ export function startChat(
     el.stop.hidden = !busy;
     input.disabled = busy || needsFirstKey();
     activeCompCard?.setDisabled(busy || needsFirstKey());
+    // The Templates pages disable their buttons while the AI replies.
+    if (openPage === "templates" || openPage === "template") refreshTemplatesPage?.();
     const active = (document.activeElement as Node | null | undefined) ?? null;
     const inPopup =
       open !== null ||
@@ -3018,6 +3285,12 @@ export function startChat(
       quiet: true
     },
     { cmd: "/skills", hint: skillsHint, run: () => openMore(openSkillsPage), quiet: true },
+    {
+      cmd: "/templates",
+      hint: templatesHint,
+      run: () => openMore(openTemplatesPage),
+      quiet: true
+    },
     {
       cmd: "/expressions",
       hint: () => (readExpressionsSafe() ? "On" : "Off"),
