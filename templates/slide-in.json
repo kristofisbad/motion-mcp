@@ -41,15 +41,23 @@
       "name": "distance",
       "type": "number",
       "description": "Travel, px in a 1080p comp; scales with the comp size",
-      "default": 70,
+      "default": 17,
       "min": 1,
       "max": 2000
+    },
+    {
+      "name": "next",
+      "type": "number",
+      "description": "Travel of every layer after the first, % of distance: about half suits smaller text under a heading, 100 for layers of one size",
+      "default": 53,
+      "min": 1,
+      "max": 300
     },
     {
       "name": "duration",
       "type": "frames",
       "description": "Slide time",
-      "default": 0.33,
+      "default": 0.533,
       "min": 0.1,
       "max": 3
     },
@@ -78,6 +86,10 @@
     [
       "s",
       "t + i * stagger"
+    ],
+    [
+      "d",
+      "distance * u * (1 - min(i, 1) * (1 - next / 100))"
     ]
   ],
   "steps": [
@@ -92,8 +104,8 @@
             {
               "frame": "=s",
               "value": [
-                "=x + dx * distance * u",
-                "=y + dy * distance * u"
+                "=x + dx * d",
+                "=y + dy * d"
               ],
               "ease": "custom",
               "incoming": [
@@ -119,7 +131,7 @@
               "incoming": [
                 {
                   "speed": 0,
-                  "influence": 90
+                  "influence": 100
                 }
               ],
               "outgoing": [

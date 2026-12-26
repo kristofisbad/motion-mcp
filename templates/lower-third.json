@@ -36,6 +36,14 @@
       "max": 300
     },
     {
+      "name": "start",
+      "type": "number",
+      "description": "Starting width of the bar, % of its final width",
+      "default": 82,
+      "min": 0,
+      "max": 100
+    },
+    {
       "name": "duration",
       "type": "frames",
       "description": "Time per part",
@@ -59,7 +67,7 @@
     ],
     [
       "s",
-      "t + round(duration * 0.55) + i * round(fps * 0.067)"
+      "t + (i + 1) * round(fps * 0.067)"
     ],
     [
       "f",
@@ -124,7 +132,7 @@
             {
               "frame": "=first",
               "value": [
-                0,
+                "=start",
                 100
               ],
               "ease": "custom",
@@ -194,6 +202,25 @@
               ]
             }
           ]
+        },
+        {
+          "op": "setKeyframes",
+          "layer": {
+            "ref": "bar{{uid}}"
+          },
+          "property": "opacity",
+          "keys": [
+            {
+              "frame": "=first",
+              "value": 0,
+              "ease": "ease"
+            },
+            {
+              "frame": "=first + f",
+              "value": 100,
+              "ease": "ease"
+            }
+          ]
         }
       ]
     },
@@ -208,7 +235,7 @@
             {
               "frame": "=s",
               "value": [
-                "=x - 30 * u",
+                "=x - 17 * u",
                 "=y"
               ],
               "ease": "custom",

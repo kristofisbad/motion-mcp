@@ -48,6 +48,10 @@ resting where they should end up.
 - Text must hold still long enough to read: about 0.35 s per word plus 0.3 s, at
   least 1.2 s, between its entrance and its exit.
 - An exit is shorter than its entrance.
+- Keep moves small and let them settle: in a 1080p comp about 17 px of travel (half
+  for small text) over 0.5 s, a start size of 82–96%, an overshoot of 3%, and most
+  of the time spent slowing down. Long travel in a short time looks rushed. Use the
+  same values when you write keys yourself, unless the user wants a big move.
 - A template never changes keys that are already there. If it refuses because a
   layer moves at that moment, pick another `frame` or ask before removing keys.
 - Values in `frames` are comp frames; the defaults already fit the frame rate.

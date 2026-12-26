@@ -5,7 +5,7 @@
   "name": "Logo reveal",
   "category": "entrance",
   "summary": "Mark first, then the wordmark",
-  "description": "A logo ending or opening: the first layer (the mark) grows from nothing with a small turn, then the other layers (wordmark, tagline) slide out from it with a fade. Give the mark first.",
+  "description": "A logo ending or opening: the first layer (the mark) grows a little and turns into place, and the other layers (wordmark, tagline) slide out from it with a fade. Give the mark first.",
   "targets": {
     "type": "any",
     "min": 1,
@@ -13,6 +13,14 @@
   },
   "anchor": "in",
   "params": [
+    {
+      "name": "start",
+      "type": "number",
+      "description": "Starting size of the mark, % of its final size",
+      "default": 84,
+      "min": 0,
+      "max": 100
+    },
     {
       "name": "turn",
       "type": "number",
@@ -25,7 +33,7 @@
       "name": "distance",
       "type": "number",
       "description": "Travel of the wordmark, px in a 1080p comp; scales with the comp size",
-      "default": 40,
+      "default": 26,
       "min": 0,
       "max": 1000
     },
@@ -41,7 +49,7 @@
       "name": "delay",
       "type": "frames",
       "description": "Wait before the wordmark starts",
-      "default": 0.233,
+      "default": 0.067,
       "min": 0,
       "max": 2
     }
@@ -73,8 +81,8 @@
             {
               "frame": "=t",
               "value": [
-                0,
-                0
+                "=sx * start / 100",
+                "=sy * start / 100"
               ],
               "ease": "custom",
               "incoming": [
@@ -167,7 +175,7 @@
               ]
             },
             {
-              "frame": "=t + duration",
+              "frame": "=t + duration + round(fps * 0.067)",
               "value": "=r",
               "ease": "custom",
               "incoming": [
