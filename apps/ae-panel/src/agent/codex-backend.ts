@@ -3,6 +3,7 @@
 // panel's own CODEX_HOME, so the user's ~/.codex rules, skills, MCP servers and
 // sign-in stay out of the panel and the panel's sign-in stays out of theirs.
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
+import { wslExe } from "@motion-mcp/core";
 import {
   listCodexModels,
   logoutCodex,
@@ -56,7 +57,7 @@ export function codexServer(
       workdir,
       spawnServer: () =>
         spawn(
-          "wsl.exe",
+          wslExe(),
           [
             "--cd",
             workdir,

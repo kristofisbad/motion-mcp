@@ -90,6 +90,12 @@ export function powershellExe(env: Record<string, string | undefined> = process.
   );
 }
 
+// After Effects passes on the PATH it was started with, which may lack System32;
+// a bare "wsl.exe" then fails with ENOENT and the chat cannot start (seen live).
+export function wslExe(env: Record<string, string | undefined> = process.env): string {
+  return win32.join(env.SystemRoot || env.windir || "C:\\Windows", "System32", "wsl.exe");
+}
+
 function runPowerShell(script: string): Promise<string> {
   return new Promise((resolve, reject) => {
     execFile(

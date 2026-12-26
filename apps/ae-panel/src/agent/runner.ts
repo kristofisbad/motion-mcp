@@ -22,6 +22,7 @@ import {
   userPaths,
   writeAskSetting,
   writeExpressionsSetting,
+  wslExe,
   type LibraryTemplate,
   type SkillPaths,
   type TemplatePaths,
@@ -1046,7 +1047,7 @@ export function createAgent(
         }
       );
     } else {
-      process = spawn("wsl.exe", claudeArgs(config, sessionId, userInstructions), {
+      process = spawn(wslExe(), claudeArgs(config, sessionId, userInstructions), {
         windowsHide: true
       });
     }

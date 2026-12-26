@@ -2,7 +2,7 @@ export { AeBridgeClient, type ClientOptions } from "./bridge-client";
 export { startBridge, type BridgeHandle, type BridgeOptions } from "./bridge-server";
 export { AE_NOT_CONNECTED_HINT, MISMATCH_HINT, MotionAgentError } from "./errors";
 export { cancellable } from "./cancel";
-export { parseDialogScan, scanAeDialogs, type AeDialog } from "./ae-dialogs";
+export { parseDialogScan, scanAeDialogs, wslExe, type AeDialog } from "./ae-dialogs";
 export {
   DIALOG_DETAIL_PREFIX,
   isDialogError,

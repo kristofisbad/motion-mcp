@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { test } from "node:test";
 import { MCP_HTTP_PORT } from "@motion-mcp/contracts";
-import { readClaudePathSetting } from "@motion-mcp/core";
+import { wslExe, readClaudePathSetting } from "@motion-mcp/core";
 import {
   CLAUDE_MD_EXCLUDES,
   buildNativeMcpConfig,
@@ -441,7 +441,7 @@ test("subscription fallback order: native > WSL > API-only, and agent.json rejec
   };
   const wslAgent = createAgent(wslOnly, () => undefined, wslSpawn);
   wslAgent.send("fade in");
-  assert.equal(wslCalls[0]!.command, "wsl.exe");
+  assert.equal(wslCalls[0]!.command, wslExe());
   assert.deepEqual(wslCalls[0]!.args, claudeArgs(wslOnly, null));
 
   // agent.json must reject stored nativeClaude.

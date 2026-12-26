@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { test } from "node:test";
+import { wslExe } from "@motion-mcp/core";
 import {
   approveTemplateFile,
   claudeArgs,
@@ -169,7 +170,7 @@ test("claude arguments allow only the motion-mcp tools and no shell", () => {
 test("a turn streams text, plan and render results, then ends", async () => {
   const { agent, children, calls, events } = harness();
   agent.send("  center the title  ");
-  assert.equal(calls[0]!.command, "wsl.exe");
+  assert.equal(calls[0]!.command, wslExe());
   assert.equal(agent.busy, true);
   assert.throws(() => agent.send("again"), /still working/);
   const message = JSON.parse(children[0]!.written[0]!);
@@ -533,7 +534,7 @@ test("each backend keeps its own model and setModel follows the backend's rules"
   await tick();
   agent.setBackend("subscription");
   agent.send("third");
-  assert.equal(calls[0]!.command, "wsl.exe");
+  assert.equal(calls[0]!.command, wslExe());
   assert.deepEqual(calls[0]!.args.slice(-2), ["--model", "claude-sonnet-5-5"]);
 });
 
@@ -1503,4 +1504,9 @@ test("the template wrappers list, read, approve, import, export and delete the u
   deleteTemplateFile("zeta.json", paths);
   assert.equal(readTemplate("zeta", paths), null);
   assert.throws(() => deleteTemplateFile("zeta.json", paths), /no longer there/);
+});
+
+test("wsl.exe is started by its full path, whatever PATH After Effects got", () => {
+  assert.equal(wslExe({ SystemRoot: "D:\\Win" }), "D:\\Win\\System32\\wsl.exe");
+  assert.equal(wslExe({}), "C:\\Windows\\System32\\wsl.exe");
 });

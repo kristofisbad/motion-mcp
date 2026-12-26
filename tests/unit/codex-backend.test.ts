@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { test } from "node:test";
+import { wslExe } from "@motion-mcp/core";
 import { codexServer } from "../../apps/ae-panel/src/agent/codex-backend";
 import {
   codexAccount,
@@ -51,7 +52,7 @@ function recorder() {
 test("WSL Codex runs with the panel's own CODEX_HOME", () => {
   const { calls, spawn } = recorder();
   codexServer(wsl, spawn).spawnServer();
-  assert.equal(calls[0]!.command, "wsl.exe");
+  assert.equal(calls[0]!.command, wslExe());
   assert.deepEqual(calls[0]!.args, [
     "--cd",
     "/home/u/work",
