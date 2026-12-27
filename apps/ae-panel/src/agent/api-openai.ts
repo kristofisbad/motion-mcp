@@ -521,6 +521,7 @@ export function createOpenAiApi(config: KeyConfig, options?: OpenAiApiOptions): 
           let usage: { prompt_tokens?: number; completion_tokens?: number } | null = null;
           const callsByIndex = new Map<number, PendingToolCall>();
           const indexById = new Map<string, number>();
+          const keyByIndex = new Map<number, number>();
           let autoIndex = 0;
           let lastUnindexed: number | null = null;
 
@@ -617,7 +618,15 @@ export function createOpenAiApi(config: KeyConfig, options?: OpenAiApiOptions): 
                 let idx: number;
                 const tcId = typeof rawTc.id === "string" && rawTc.id.length > 0 ? rawTc.id : null;
                 if (typeof rawTc.index === "number") {
-                  idx = rawTc.index;
+                  idx = keyByIndex.get(rawTc.index) ?? rawTc.index;
+                  // Some providers number every whole call 0: a named chunk
+                  // with another id is a new call, not more of the old one.
+                  const held = callsByIndex.get(idx);
+                  const named = (rawTc.function as { name?: unknown } | undefined)?.name;
+                  if (held && held.id && held.name && tcId !== null && tcId !== held.id && named) {
+                    idx = indexById.get(tcId) ?? Math.max(...callsByIndex.keys()) + 1;
+                    keyByIndex.set(rawTc.index, idx);
+                  }
                 } else if (tcId !== null) {
                   const existing = indexById.get(tcId);
                   if (existing !== undefined) {

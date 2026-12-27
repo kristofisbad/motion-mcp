@@ -41,7 +41,10 @@ export interface CheckpointList {
   checkpoints: Checkpoint[];
 }
 
-const NAME = /^(.+?) (\d{4}-\d\d-\d\d) (\d\d)-(\d\d)-(\d\d)(?: (.+))? \[([0-9a-f]{8})\]$/;
+// The project group is greedy: a project whose own name carries a date-time
+// (a Save-As copy that kept the offered checkpoint name) still parses, because
+// the stamp is the last date-time before the optional label and hash.
+const NAME = /^(.+) (\d{4}-\d\d-\d\d) (\d\d)-(\d\d)-(\d\d)(?: (.+))? \[([0-9a-f]{8})\]$/;
 
 function refuse(message: string, hint?: string): never {
   throw new MotionAgentError(

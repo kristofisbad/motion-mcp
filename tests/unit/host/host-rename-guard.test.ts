@@ -500,3 +500,147 @@ test("FR4c: replaceSource on an implicit-named layer guards the layer name quote
   const safe = f2.apply([{ op: "replaceSource", layer: { id: 557 }, item: { id: clipId2 } }]);
   assert.equal(safe.status, "ok", JSON.stringify(safe.error));
 });
+
+// Field report host-b 2 (AE 26.5 probe): FootageItem.replace renames an item
+// that still carries its file's name, and layers that follow the item name
+// change too, so replaceFootage runs the same expression guard as renameItem.
+function importFootage(f: ReturnType<typeof fixture>, file: string): number {
+  f.evaluate(
+    "stubFiles[" +
+      JSON.stringify(file) +
+      "] = { length: 100, width: 200, height: 200, isStill: true };"
+  );
+  const imp = f.apply(
+    [
+      {
+        op: "importFile",
+        ref: "v",
+        file,
+        as: "footage",
+        sequence: false,
+        frameRate: null,
+        folder: null
+      }
+    ],
+    null
+  );
+  assert.equal(imp.status, "ok", JSON.stringify(imp.error));
+  return (imp.data as { createdSourceRefs: Record<string, number> }).createdSourceRefs.v!;
+}
+
+function itemName(f: ReturnType<typeof fixture>, id: number): string {
+  return f.evaluate<string>(
+    "(function(){ for (var i = 0; i < nativeItems.length; i += 1) if (nativeItems[i].id === " +
+      id +
+      ") return nativeItems[i].name; return null; })()"
+  );
+}
+
+function stubReplacement(f: ReturnType<typeof fixture>, file: string): void {
+  f.evaluate(
+    "stubFiles[" +
+      JSON.stringify(file) +
+      "] = { length: 100, width: 200, height: 200, isStill: true };"
+  );
+}
+
+test("replaceFootage refuses when an expression quotes the item's file name", () => {
+  const f = fixture();
+  const v1 = "C:\\media\\logo_v1.png";
+  const v2 = "C:\\media\\logo_v2.png";
+  const id = importFootage(f, v1);
+  stubReplacement(f, v2);
+  assert.equal(itemName(f, id), "logo_v1.png");
+  quoteExpression(f, 'footage("logo_v1.png").width');
+  const refused = f.apply(
+    [{ op: "replaceFootage", item: { id }, file: v2, sequence: false }],
+    null
+  );
+  assert.equal(refused.status, "error", JSON.stringify(refused));
+  assert.equal(refused.error?.code, "UNSUPPORTED");
+  assert.equal(refused.error?.operationIndex, 0);
+  const message = refused.error?.message ?? "";
+  assert.match(
+    message,
+    /Replacing this footage item's file would break 1 expression that quote the old name "logo_v1\.png"/
+  );
+  assert.match(message, /operation 0/);
+  assert.match(message, /set the new expression text in an earlier plan/);
+  // Nothing was mutated.
+  assert.equal(itemName(f, id), "logo_v1.png");
+});
+
+test("replaceFootage refuses when a layer following the item name is quoted", () => {
+  const f = fixture();
+  const v1 = "C:\\media\\logo_v1.png";
+  const v2 = "C:\\media\\logo_v2.png";
+  const id = importFootage(f, v1);
+  stubReplacement(f, v2);
+  // A layer that uses the item as source without a name of its own follows
+  // the item name (AE 26.5 probe), so its layer("...") quotes break too.
+  f.evaluate(
+    "(function(){ var item = null; for (var i = 0; i < nativeItems.length; i += 1) if (nativeItems[i].id === " +
+      id +
+      ") item = nativeItems[i];" +
+      " var lay = makeLayer('footage'); lay.name = 'logo_v1.png'; lay.source = item; lay.isNameSet = false;" +
+      " lay.id = 557; allLayers.unshift(lay); })()"
+  );
+  f.evaluate(
+    "allLayers[1].transforms['ADBE Opacity'].expression = 'layer(\"logo_v1.png\").width';" +
+      "allLayers[1].transforms['ADBE Opacity'].expressionEnabled = true;"
+  );
+  const refused = f.apply(
+    [{ op: "replaceFootage", item: { id }, file: v2, sequence: false }],
+    null
+  );
+  assert.equal(refused.status, "error", JSON.stringify(refused));
+  assert.equal(refused.error?.code, "UNSUPPORTED");
+  assert.match(
+    refused.error?.message ?? "",
+    /Replacing this footage item's file would break 1 expression/
+  );
+});
+
+test("replaceFootage skips the guard for a custom item name and for the same file name", () => {
+  const f = fixture();
+  const v1 = "C:\\media\\logo_v1.png";
+  const v2 = "C:\\media\\logo_v2.png";
+  const id = importFootage(f, v1);
+  stubReplacement(f, v2);
+  // An item with a custom name keeps it (AE 26.5 probe): no rename, no refusal.
+  f.evaluate(
+    "(function(){ for (var i = 0; i < nativeItems.length; i += 1) if (nativeItems[i].id === " +
+      id +
+      ") nativeItems[i].name = 'My logo'; })()"
+  );
+  quoteExpression(f, 'footage("My logo").width');
+  const custom = f.apply([{ op: "replaceFootage", item: { id }, file: v2, sequence: false }], null);
+  assert.equal(custom.status, "ok", JSON.stringify(custom.error));
+  assert.equal(itemName(f, id), "My logo");
+  // The same leaf name in another folder renames nothing: no refusal either.
+  const f2 = fixture();
+  const same = "D:\\other\\logo_v1.png";
+  const id2 = importFootage(f2, v1);
+  stubReplacement(f2, same);
+  quoteExpression(f2, 'footage("logo_v1.png").width');
+  const sameName = f2.apply(
+    [{ op: "replaceFootage", item: { id: id2 }, file: same, sequence: false }],
+    null
+  );
+  assert.equal(sameName.status, "ok", JSON.stringify(sameName.error));
+  assert.equal(itemName(f2, id2), "logo_v1.png");
+});
+
+test("replaceFootage guards a file name with spaces, which File.name gives encoded", () => {
+  const f = fixture();
+  const v2 = "C:\\media\\my logo v2.png";
+  const id = importFootage(f, "C:\\media\\my logo v1.png");
+  stubReplacement(f, v2);
+  quoteExpression(f, 'footage("my logo v1.png").width');
+  const refused = f.apply(
+    [{ op: "replaceFootage", item: { id }, file: v2, sequence: false }],
+    null
+  );
+  assert.equal(refused.error?.code, "UNSUPPORTED", JSON.stringify(refused));
+  assert.match(refused.error?.message ?? "", /the old name "my logo v1\.png"/);
+});

@@ -12,7 +12,7 @@ import {
   safeArea
 } from "@motion-mcp/core";
 import { createAeMcpServer } from "../../../apps/mcp-server/src/server";
-import { FakeAe } from "../../fake-ae/fake-ae";
+import { FakeAe, type FakeLayer } from "../../fake-ae/fake-ae";
 
 function fake() {
   const ae = new FakeAe();
@@ -56,6 +56,36 @@ async function connect(ae: FakeAe) {
     };
     return { isError: result.isError === true, data: JSON.parse(result.content[0]!.text!) };
   };
+}
+// Comp-space point of a layer's anchor through the fake's layer tree: position
+// values plus every ancestor's, each parent space origin sitting at the
+// parent's position minus its anchor point. (checkLayers bounds are the fake's
+// independent per-layer geometry and ignore parenting, so they cannot show it.)
+function worldAnchorAt(ae: FakeAe, compId: number, layerId: number): [number, number] {
+  const comp = ae.comps.get(compId)!;
+  const chain: FakeLayer[] = [];
+  let layer = comp.layers.find((entry) => entry.id === layerId);
+  assert.ok(layer, "layer " + layerId + " exists");
+  while (layer !== undefined) {
+    chain.push(layer);
+    layer =
+      layer.parentId === null
+        ? undefined
+        : comp.layers.find((entry) => entry.id === layer!.parentId);
+  }
+  const positionOf = (entry: FakeLayer) =>
+    entry.properties.find((property) => property.path[1] === "ADBE Position")!.value as number[];
+  const anchorOf = (entry: FakeLayer) =>
+    entry.properties.find((property) => property.path[1] === "ADBE Anchor Point")!
+      .value as number[];
+  const top = positionOf(chain[chain.length - 1]!);
+  let point: [number, number] = [top[0]!, top[1]!];
+  for (let index = chain.length - 2; index >= 0; index -= 1) {
+    const position = positionOf(chain[index]!);
+    const anchor = anchorOf(chain[index + 1]!);
+    point = [point[0] + position[0]! - anchor[0]!, point[1] + position[1]! - anchor[1]!];
+  }
+  return point;
 }
 
 test("ae_build_scene creates the comp, layers and animation and maps element ids", async () => {
@@ -375,6 +405,88 @@ test("the fit pass re-aligns parented text even after its group moved", async ()
   assert.deepEqual(position.value, [0, 60]);
   const opacity = layer.properties.find((property) => property.path[1] === "ADBE Opacity")!;
   assert.equal(opacity.keys.length, 2);
+});
+
+test("a child of a solid lands where the same unparented element lands", async () => {
+  const mark: SceneSpec["elements"][number] = {
+    id: "mark",
+    type: "shape",
+    shape: "rect",
+    size: [40, 40],
+    layout: { position: [960, 600] }
+  };
+  const plainAe = fake();
+  const plain = await buildScene(plainAe, scene([mark]), "solid-parent-plain");
+  const parentedAe = fake();
+  const parented = await buildScene(
+    parentedAe,
+    scene([
+      { id: "card", type: "solid", size: [800, 400], layout: { position: [960, 540] } },
+      { ...mark, parent: "card" }
+    ]),
+    "solid-parent"
+  );
+  assert.equal(plain.status, "ok", JSON.stringify(plain.error));
+  assert.equal(parented.status, "ok", JSON.stringify(parented.error));
+  const expected = worldAnchorAt(plainAe, plain.compId!, plain.layers["mark"]!);
+  const actual = worldAnchorAt(parentedAe, parented.compId!, parented.layers["mark"]!);
+  assert.ok(
+    Math.abs(actual[0] - expected[0]) < 0.01 && Math.abs(actual[1] - expected[1]) < 0.01,
+    "parented " + actual + " vs unparented " + expected
+  );
+});
+
+test("the fit pass lands a text child of a solid where the unparented text lands", async () => {
+  const word: SceneSpec["elements"][number] = {
+    id: "word",
+    type: "text",
+    text: "Hi",
+    size: 80,
+    layout: { position: [960, 600] }
+  };
+  const plainAe = fake();
+  const plain = await buildScene(plainAe, scene([word]), "solid-parent-text-plain");
+  const parentedAe = fake();
+  const parented = await buildScene(
+    parentedAe,
+    scene([
+      { id: "card", type: "solid", size: [800, 400], layout: { position: [960, 540] } },
+      { ...word, parent: "card" }
+    ]),
+    "solid-parent-text"
+  );
+  assert.equal(plain.status, "ok", JSON.stringify(plain.error));
+  assert.equal(parented.status, "ok", JSON.stringify(parented.error));
+  const expected = worldAnchorAt(plainAe, plain.compId!, plain.layers["word"]!);
+  const actual = worldAnchorAt(parentedAe, parented.compId!, parented.layers["word"]!);
+  assert.ok(
+    Math.abs(actual[0] - expected[0]) < 0.01 && Math.abs(actual[1] - expected[1]) < 0.01,
+    "parented " + actual + " vs unparented " + expected
+  );
+});
+
+test("a scene build does not warn about the intended setParent jump", async () => {
+  const ae = fake();
+  const build = await buildScene(
+    ae,
+    scene([
+      { id: "logo", type: "group", layout: { position: [960, 540] } },
+      {
+        id: "mark",
+        type: "shape",
+        shape: "rect",
+        size: [40, 40],
+        parent: "logo",
+        layout: { position: [1000, 540] }
+      }
+    ]),
+    "setparent-warning"
+  );
+  assert.equal(build.status, "ok", JSON.stringify(build.error));
+  assert.ok(
+    !build.warnings.some((warning) => warning.includes("setParent")),
+    JSON.stringify(build.warnings)
+  );
 });
 
 test("recreation confidence and fallback are validated and echoed in the build result", async () => {

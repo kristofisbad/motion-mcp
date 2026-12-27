@@ -397,6 +397,39 @@ test("recolor refuses when writes exceed 5000", async () => {
   assert.equal(res.error?.partialChanges, false);
 });
 
+test("recolor refuses before writing when more than 1000 layers would change", async () => {
+  const ae = new FakeAe();
+  const red: [number, number, number] = [1, 0, 0];
+  // 26 comps with 40 red-filled shapes each: 1040 different layers, over the
+  // 1000-id reply cap but within the 5000-write budget.
+  const compIds: number[] = [];
+  for (let c = 0; c < 26; c += 1) {
+    const comp = ae.addComp(100 + c, "Recolor " + c);
+    compIds.push(comp.id);
+    for (let l = 0; l < 40; l += 1) {
+      const shape = ae.addLayerTo(comp.id, "shape", "S" + l);
+      shape.vectors = [fakePaint("fill", red)];
+    }
+  }
+  const projCtx = await captureProjectContext(ae);
+  const res = await applyPlan(
+    ae,
+    projectPlan(projCtx.revision, [
+      { op: "recolor", map: { "#FF0000": "#00FF00" }, comps: compIds }
+    ]),
+    projCtx,
+    { requestId: "req_recolor_layer_cap" }
+  );
+  assert.equal(res.status, "error");
+  assert.equal(res.error?.code, "LIMIT_EXCEEDED");
+  assert.match(res.error?.message ?? "", /one plan per comp/);
+  assert.equal(res.error?.partialChanges, false);
+  // Nothing was written: every fill is still red.
+  for (const id of compIds)
+    for (const layer of ae.comps.get(id)!.layers)
+      assert.deepEqual((layer.vectors as { color: { value: number[] } }[])[0]!.color.value, red);
+});
+
 test("fitFont keeps width, visual centre, keyed positions, and respace gaps", async () => {
   const ae = new FakeAe();
   ae.fonts = ["ArialMT", "WideFont-Bold"];

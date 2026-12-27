@@ -313,7 +313,13 @@ export async function buildScene(
   const finish = (applied: ToolResult, checks = true) => {
     result.warnings.push(
       ...applied.warnings.filter(
-        (warning) => !/^One Ctrl\+Z/.test(warning) && (checks || !warning.startsWith("Check:"))
+        (warning) =>
+          !/^One Ctrl\+Z/.test(warning) &&
+          // Scene children are created at their parent-space values on purpose,
+          // so the keep="values" jump the host warns about is the intended
+          // placement, not a moved layer.
+          !warning.startsWith('Check: setParent keep="values" moved layer') &&
+          (checks || !warning.startsWith("Check:"))
       )
     );
     if (applied.status !== "ok") {

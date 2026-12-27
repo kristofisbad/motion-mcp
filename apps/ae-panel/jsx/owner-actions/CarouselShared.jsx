@@ -313,6 +313,22 @@ function acMathSource(names) {
     return order.join("\n");
 }
 
+// After Effects refuses to change a locked layer's comment or order, or to
+// remove it. Actions on a rig unlock its layers and lock them again after.
+function acUnlockLayers(layers) {
+    var unlocked = [];
+    for (var i = 0; i < layers.length; i++) {
+        if (!layers[i].locked) continue;
+        layers[i].locked = false;
+        unlocked.push(layers[i]);
+    }
+    return unlocked;
+}
+
+function acLockLayers(layers) {
+    for (var i = 0; i < layers.length; i++) try { layers[i].locked = true; } catch (removedError) {}
+}
+
 function acLayerTransformProperty(layer, matchName) {
     try {
         var transform = layer.property("ADBE Transform Group");
@@ -565,6 +581,7 @@ function acValidateCardsForExpressions(cards, mode) {
         for (var p = 0; p < names.length; p++) {
             var property = acLayerTransformProperty(cards[i], names[p]);
             if (!property) throw new Error("Layer \"" + cards[i].name + "\" lacks a required transform property.");
+            if (property.dimensionsSeparated) throw new Error("Layer \"" + cards[i].name + "\" has separated Position dimensions. Turn off Separate Dimensions and try again. Nothing was changed.");
             if (!property.canSetExpression) throw new Error("Layer \"" + cards[i].name + "\" cannot receive expressions.");
             if (property.expression && !acIsProxRigOnlyStack(property.expression)) throw new Error("Layer \"" + cards[i].name + "\" already has a transform expression. Nothing was changed.");
         }
@@ -862,9 +879,12 @@ function acReorderCards(instanceId, layerIds) {
         ordered.push(card);
     }
     acUndoBegin("AutoCarousel Reorder Cards");
+    var locked = [];
     try {
+        locked = acUnlockLayers(info.cards);
         acRewriteCards(info, ordered);
     } finally {
+        acLockLayers(locked);
         acUndoEnd();
     }
     return {cards: ordered.length};
@@ -879,11 +899,15 @@ function acReleaseCard(instanceId, layerId) {
     var rest = [];
     for (var i = 0; i < info.cards.length; i++) if (info.cards[i] !== card) rest.push(info.cards[i]);
     acUndoBegin("AutoCarousel Release Card");
+    var locked = [];
     try {
+        locked = acUnlockLayers(info.cards);
+        // Rewrite first: its rollback needs the released card's metadata.
+        acRewriteCards(info, rest);
         acClearOwnedExpressions(card, info.mode, instanceId);
         acRestoreCardMetadata(card, instanceId, info.mode === "3D");
-        acRewriteCards(info, rest);
     } finally {
+        acLockLayers(locked);
         acUndoEnd();
     }
     return {name: card.name, cards: rest.length};
@@ -900,7 +924,9 @@ function acAddSelectedCards(instanceId) {
     var all = info.cards.concat(fresh);
     var selection = acCaptureSelection(comp);
     acUndoBegin("AutoCarousel Add Cards");
+    var locked = [];
     try {
+        locked = acUnlockLayers(info.cards);
         for (var j = 0; j < fresh.length; j++) {
             acStoreCardMetadata(fresh[j], instanceId, info.mode, info.shape, info.cards.length + j, acNewCardSeed(), fresh[j].threeDLayer);
             if (info.mode === "3D") fresh[j].threeDLayer = true;
@@ -915,6 +941,7 @@ function acAddSelectedCards(instanceId) {
         }
         throw error;
     } finally {
+        acLockLayers(locked);
         acRestoreSelection(comp, selection);
         acUndoEnd();
     }
@@ -1053,6 +1080,27 @@ function acBakeRestore(property, snap, start, end) {
     }
 }
 
+// New Position keys can get curved paths (After Effects' default), but the
+// kept keys were chosen for straight lines between them.
+function acStraightenBakedPath(property, times, values, indexes) {
+    if (!property.isSpatial) return;
+    for (var k = 0; k < indexes.length; k++) {
+        var value = values[indexes[k]];
+        var before = k > 0 ? values[indexes[k - 1]] : value;
+        var after = k < indexes.length - 1 ? values[indexes[k + 1]] : value;
+        var incoming = [];
+        var outgoing = [];
+        for (var d = 0; d < value.length; d++) {
+            incoming.push((before[d] - value[d]) / 3);
+            outgoing.push((after[d] - value[d]) / 3);
+        }
+        var key = property.nearestKeyIndex(times[indexes[k]]);
+        property.setSpatialContinuousAtKey(key, false);
+        property.setSpatialAutoBezierAtKey(key, false);
+        property.setSpatialTangentsAtKey(key, incoming, outgoing);
+    }
+}
+
 function acBakeCarouselInstance(instanceId, kind) {
     var comp = acActiveComp();
     var info = acResolveInstance(comp, instanceId);
@@ -1085,7 +1133,9 @@ function acBakeCarouselInstance(instanceId, kind) {
     // both its baked keys and the carousel block.
     var written = 0;
     var snapshots = [];
+    var locked = [];
     try {
+        locked = acUnlockLayers(info.cards.concat([info.controller]));
         for (var s = 0; s < plans.length; s++) {
             var samplePlan = plans[s];
             if (samplePlan.acOnlyExpr !== samplePlan.originalExpr) {
@@ -1118,6 +1168,7 @@ function acBakeCarouselInstance(instanceId, kind) {
                             plan.property.setInterpolationTypeAtKey(generatedKey, KeyframeInterpolationType.LINEAR, KeyframeInterpolationType.LINEAR);
                         } catch (interpolationError) {}
                     }
+                    acStraightenBakedPath(plan.property, times, plan.values, indexes);
                 }
             }
             if (plan.remainingExpr) {
@@ -1136,6 +1187,7 @@ function acBakeCarouselInstance(instanceId, kind) {
         }
         throw error;
     } finally {
+        acLockLayers(locked);
         acUndoEnd();
     }
     return {cards: info.cards.length, properties: plans.length, kind: kind};
@@ -1196,7 +1248,9 @@ function acRemoveCarouselInstance(instanceId) {
     }
     if (!controllers.length && !cards.length && !strays.length) throw new Error("The carousel no longer exists in this composition.");
     acUndoBegin("AutoCarousel Remove");
+    var locked = [];
     try {
+        locked = acUnlockLayers(cards.concat(strays, controllers));
         for (var c = 0; c < cards.length; c++) {
             var mode = acReadMetadata(cards[c].comment).data.mode;
             acClearOwnedExpressions(cards[c], mode, id);
@@ -1205,6 +1259,7 @@ function acRemoveCarouselInstance(instanceId) {
         for (var s = 0; s < strays.length; s++) acClearOwnedExpressions(strays[s], strays[s].threeDLayer ? "3D" : "2D", id);
         for (var k = 0; k < controllers.length; k++) acRemoveOrDetachController(controllers[k], id);
     } finally {
+        acLockLayers(locked);
         acUndoEnd();
     }
     return {cards: cards.length};

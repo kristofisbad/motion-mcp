@@ -235,6 +235,60 @@ test("compile setEffectKeys custom eases and positionX path mapping", () => {
   });
 });
 
+test("separated Position axes take falling speeds and refuse spatial key fields", () => {
+  const separatedPath = ["ADBE Transform Group", "ADBE Position_0"];
+  // Each separated axis is an ordinary one-number property, so a value going
+  // down has a negative speed, like Rotation or Opacity - not a motion path
+  // where speed runs along the path and cannot be negative.
+  const falling = batchOf([
+    {
+      op: "setKeyframes",
+      layer,
+      path: separatedPath,
+      keys: [
+        {
+          frame: 0,
+          value: 500,
+          interpolation: "bezier",
+          inInterpolation: "bezier",
+          outInterpolation: "bezier",
+          incoming: [{ speed: 0, influence: 33 }],
+          outgoing: [{ speed: -100, influence: 33 }]
+        },
+        {
+          frame: 10,
+          value: 100,
+          interpolation: "bezier",
+          inInterpolation: "bezier",
+          outInterpolation: "bezier",
+          incoming: [{ speed: -100, influence: 33 }],
+          outgoing: [{ speed: 0, influence: 33 }]
+        }
+      ]
+    }
+  ]);
+  assert.equal(batchProblem(falling), undefined);
+  // Spatial key fields are refused on them instead of being silently ignored.
+  const tangents = batchOf([
+    {
+      op: "setKeyframes",
+      layer,
+      path: separatedPath,
+      keys: [
+        {
+          frame: 0,
+          value: 500,
+          interpolation: "linear",
+          spatial: "bezier",
+          inTangent: [0, 0],
+          outTangent: [0, 0]
+        }
+      ]
+    }
+  ]);
+  assert.match(batchProblem(tangents)?.message ?? "", /Spatial key fields need a spatial property/);
+});
+
 // ---- batchProblem ----
 
 test("batchProblem validates D27 batch forms and parity refusals", () => {

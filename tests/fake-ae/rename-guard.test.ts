@@ -214,3 +214,60 @@ test("fake project preflight refuses renameItem when comp(...) or footage(...) q
   assert.equal(kept.warnings.length, 1);
   assert.match(kept.warnings[0]!, /Renaming this footage item ran with expressions: "keep"/);
 });
+
+// Field report host-b 2 (AE 26.5 probe): replaceFootage renames an item that
+// still carries its file's name, so the same expression guard applies; an
+// item with a custom name keeps it and skips the guard.
+test("fake project preflight refuses replaceFootage when an expression quotes the file name", async () => {
+  const ae = new FakeAe();
+  const clip = ae.addFootage("logo_v1.png");
+  Object.assign(clip, { filePath: "C:\\assets\\logo_v1.png" });
+  const logo = ae.addLayer("text");
+  quoteOpacity(ae, logo.id, 'footage("logo_v1.png").width');
+  const project = await captureProjectContext(ae);
+  const refused = await applyPlan(
+    ae,
+    {
+      schemaVersion: 1,
+      target: { project: true, expectRevision: project.revision },
+      intent: "Replace guard project plan",
+      assumptions: [],
+      operations: [{ op: "replaceFootage", item: { id: clip.id }, file: "C:\\assets\\logo_v2.png" }]
+    } as const,
+    project,
+    { requestId: "guard_replace" }
+  );
+  assert.equal(refused.status, "error");
+  assert.equal(refused.error?.code, "UNSUPPORTED");
+  assert.equal(refused.error?.operationIndex, 0);
+  assert.match(
+    refused.error?.message ?? "",
+    /Replacing this footage item's file would break 1 expression that quote the old name "logo_v1\.png"/
+  );
+  assert.match(refused.error?.message ?? "", /set the new expression text in an earlier plan/);
+  assert.equal(clip.name, "logo_v1.png");
+
+  // A custom name is kept (probe), so the guard skips the item.
+  const ae2 = new FakeAe();
+  const clip2 = ae2.addFootage("My logo");
+  Object.assign(clip2, { filePath: "C:\\assets\\logo_v1.png" });
+  const logo2 = ae2.addLayer("text");
+  quoteOpacity(ae2, logo2.id, 'footage("My logo").width');
+  const project2 = await captureProjectContext(ae2);
+  const kept = await applyPlan(
+    ae2,
+    {
+      schemaVersion: 1,
+      target: { project: true, expectRevision: project2.revision },
+      intent: "Replace guard project plan",
+      assumptions: [],
+      operations: [
+        { op: "replaceFootage", item: { id: clip2.id }, file: "C:\\assets\\logo_v2.png" }
+      ]
+    } as const,
+    project2,
+    { requestId: "guard_replace_custom" }
+  );
+  assert.equal(kept.status, "ok", kept.error?.message);
+  assert.equal(clip2.name, "My logo");
+});

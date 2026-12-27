@@ -62,9 +62,12 @@ function acOrderCarousel(instanceId) {
     if (info.mode !== "2D") throw new Error("Order is available only for 2D carousels.");
     var count;
     acUndoBegin("AutoCarousel Order");
+    var locked = [];
     try {
+        locked = acUnlockLayers(info.cards);
         count = acStackCards(info, comp.time);
     } finally {
+        acLockLayers(locked);
         acUndoEnd();
     }
     return {cards: count};

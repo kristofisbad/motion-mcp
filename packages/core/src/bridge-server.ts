@@ -199,6 +199,12 @@ export async function startBridge(options: BridgeOptions): Promise<BridgeHandle>
   }
 
   server.on("connection", (socket, request) => {
+    // First: a refused socket is still read until it has closed, and an error
+    // without a listener would end the process.
+    socket.on("error", (cause) => {
+      const peer = peers.get(socket);
+      if (peer !== undefined) remove(peer, "socket error: " + cause.message);
+    });
     // CEP uses bundled Node ws; browser-origin requests are never necessary.
     if (request.headers.origin !== undefined || server.clients.size > LIMITS.connections) {
       socket.close(1008, "Connection refused");
@@ -209,10 +215,6 @@ export async function startBridge(options: BridgeOptions): Promise<BridgeHandle>
       options.handshakeTimeoutMs ?? LIMITS.handshakeTimeoutMs
     );
     registration.unref();
-    socket.on("error", (cause) => {
-      const peer = peers.get(socket);
-      if (peer !== undefined) remove(peer, "socket error: " + cause.message);
-    });
     socket.on("close", (code) => {
       clearTimeout(registration);
       const peer = peers.get(socket);

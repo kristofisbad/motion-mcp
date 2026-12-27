@@ -114,6 +114,21 @@ test("an open checkpoint lists its siblings and refuses to be checkpointed", asy
   await assert.rejects(saveCheckpoint(first.path), refusal(/itself a checkpoint/));
 });
 
+test("a project whose own name carries a date-time keeps its checkpoints", async (t) => {
+  // A Save-As copy that kept the offered checkpoint name carries a date-time
+  // in its own name; the stamp is the last date-time before the hash, not the
+  // first date in the name.
+  const { file } = await project(t, "Promo 2026-12-26 15-40-12 before x [abcd1234].aep");
+  const saved = await saveCheckpoint(file, "", at(1));
+  assert.equal(saved.created, true);
+  assert.equal(saved.takenAt, "2026-12-26 15:40:01");
+  assert.equal(saved.sizeBytes, 3);
+  assert.equal((await saveCheckpoint(file, "", at(2))).created, false);
+  const list = await listCheckpoints(file);
+  assert.equal(list.checkpoints.length, 1);
+  assert.equal(list.checkpoints[0]!.takenAt, "2026-12-26 15:40:01");
+});
+
 test("a missing project file is refused and leaves nothing behind", async (t) => {
   const { folder, file } = await project(t);
   await rm(file);
@@ -133,6 +148,15 @@ test("names and labels", () => {
     label: "x",
     hash: "0a1b2c3d"
   });
+  // A project name with its own date-time: the stamp is the last one.
+  assert.deepEqual(
+    parseCheckpointName("shoot 2026-01-01 10-00-00 2026-12-27 11-00-00 [0a1b2c3d]"),
+    {
+      project: "shoot 2026-01-01 10-00-00",
+      takenAt: "2026-12-27 11:00:00",
+      hash: "0a1b2c3d"
+    }
+  );
 });
 
 async function connect(ae: FakeAe) {

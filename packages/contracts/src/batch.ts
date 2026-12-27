@@ -509,7 +509,9 @@ export const BATCH_CONTRACT = {
   ],
   // Stage 17 item 4 (D27): Position's separated X/Y children. They are valid
   // batch paths only while the layer's Position is separated
-  // (setSeparateDimensions); the host refuses them otherwise.
+  // (setSeparateDimensions); the host refuses them otherwise. Each is an
+  // ordinary one-number property, not a motion path, so speeds may be negative
+  // and spatial key fields are refused on them.
   separatedProperties: [
     {
       path: ["ADBE Transform Group", "ADBE Position_0"],
@@ -517,7 +519,7 @@ export const BATCH_CONTRACT = {
       temporalDimensions: 1,
       min: -100000,
       max: 100000,
-      spatial: true
+      spatial: false
     },
     {
       path: ["ADBE Transform Group", "ADBE Position_1"],
@@ -525,7 +527,7 @@ export const BATCH_CONTRACT = {
       temporalDimensions: 1,
       min: -100000,
       max: 100000,
-      spatial: true
+      spatial: false
     },
     {
       path: ["ADBE Transform Group", "ADBE Position_2"],
@@ -533,7 +535,7 @@ export const BATCH_CONTRACT = {
       temporalDimensions: 1,
       min: -100000,
       max: 100000,
-      spatial: true
+      spatial: false
     }
   ],
   // Exist only on 3D layers, cameras and lights; AE hides them on 2D layers and
@@ -3081,6 +3083,14 @@ export function presetFile(value: unknown): value is string {
     );
   }
   return false;
+}
+// The panel keeps pasted reference pictures here (in the temp folder) for a day.
+// AE links to a file instead of copying it, so a project must not use one.
+export const PASTED_IMAGE_FOLDER = "ae-motion-agent-refs";
+export function pastedImagePath(value: unknown): boolean {
+  return (
+    typeof value === "string" && value.toLowerCase().split(/[\\/]/).includes(PASTED_IMAGE_FOLDER)
+  );
 }
 export function imageFile(value: unknown): value is string {
   return (
@@ -5887,6 +5897,7 @@ export function shapeModifierParamsProblem(
       if (
         !(value as Record<string, unknown>[]).every(
           (key) =>
+            record(key) &&
             number(key.value, param.min!, param.max!) &&
             (param.kind !== "integer" || Number.isInteger(key.value))
         )

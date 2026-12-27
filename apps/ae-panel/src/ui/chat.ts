@@ -2137,6 +2137,8 @@ export function startChat(
     images: string[];
     // Text the model wrote just before this call: shown with the step only.
     note: string;
+    // A successful test run: it changed nothing in After Effects.
+    dryRun?: boolean;
   }
   interface Change {
     compId: number;
@@ -2408,7 +2410,8 @@ export function startChat(
         add("not applied");
         continue;
       }
-      if (INSPECT_TOOLS.has(step.name)) add("inspect");
+      if (step.dryRun) add("dry run");
+      else if (INSPECT_TOOLS.has(step.name)) add("inspect");
       else if (step.name === "ae_apply_plan") add("plan");
       else if (step.name === "ae_build_scene") add("scene");
       else if (step.name === "ae_render_frame" || step.name === "ae_compare_frames")
@@ -2420,6 +2423,8 @@ export function startChat(
     groups.forEach((n, key) => {
       if (key === "inspect") parts.push("inspected");
       else if (key === "plan") parts.push("applied " + n + (n === 1 ? " plan" : " plans"));
+      else if (key === "dry run")
+        parts.push(n === 1 ? "checked a plan" : "checked " + n + " plans");
       else if (key === "not applied") parts.push(n === 1 ? "not applied" : n + " not applied");
       else if (key === "scene") parts.push(n === 1 ? "built a scene" : "built " + n + " scenes");
       else if (key === "frames") parts.push("checked " + n + (n === 1 ? " frame" : " frames"));
@@ -2661,19 +2666,23 @@ export function startChat(
       if (event.name === "ae_apply_plan") {
         const outcome = event.status;
         const declined = outcome === "declined";
+        // The server sends a partial plan as an error too, but part of it is in the comp.
+        const partial = outcome === "partial" && event.partialChanges !== false;
         const failed =
-          !declined &&
-          (event.isError || (outcome !== null && outcome !== "ok" && outcome !== "partial"));
+          !declined && !partial && (event.isError || (outcome !== null && outcome !== "ok"));
+        step.dryRun = event.dryRun === true && !failed && !declined;
         step.state = declined ? "declined" : failed ? "failed" : "done";
         step.label =
           (declined
             ? "Not applied · "
             : failed
               ? "Not applied (" + (outcome ?? "error") + ") · "
-              : outcome === "partial"
+              : partial
                 ? "Partly applied · "
-                : "Applied · ") + step.intent;
-        if (failed) {
+                : step.dryRun
+                  ? "Checked · "
+                  : "Applied · ") + step.intent;
+        if (failed || (partial && event.isError)) {
           step.reason = formatFailureReason(
             event.errorCode,
             event.errorMessage,
@@ -2709,6 +2718,9 @@ export function startChat(
             event.errorMessage,
             event.partialChanges
           );
+        } else if (event.dryRun === true) {
+          step.dryRun = true;
+          step.label = "Checked · " + step.label;
         } else {
           // A later successful call of the same tool in the same turn turns
           // earlier failed steps of that tool into retried steps.

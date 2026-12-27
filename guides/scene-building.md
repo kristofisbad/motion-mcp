@@ -66,7 +66,7 @@ existing comp, use `ae_apply_plan` instead.
 - `solid`: full-comp by default (backgrounds); `fill` defaults to `background`.
 - `image`: `file` = the absolute local path the user gave (PNG/JPEG, e.g.
   `C:\Users\Name\Desktop\logo.png` or `/Users/Name/Desktop/logo.png`), optional `size` fit box. Never invent a
-  path; ask the user for it.
+  path; ask the user for it. An image cannot be a `parent`: use a group.
 - `group` / `null`: an invisible parent; children set `parent` to its id.
   Opacity keys on a group are copied to each visible child (AE itself never
   fades children through a null), so do not also key opacity on those
@@ -89,7 +89,8 @@ existing comp, use `ae_apply_plan` instead.
 - `layout.position` is the element's center in comp pixels (text: its visual
   middle), or `layout.align` `{ h: left|center|right, v: top|center|bottom }`
   places it inside the safe area (default 5% margins; `safeMargin` changes
-  it). `offset` nudges either form.
+  it). `offset` nudges either form. A rig, and an image without `size`, take
+  `position` only.
 - Text sizes are estimated at first. After building, the tool measures every
   text and shrinks any that exceeds its `maxWidth` or the safe width, and
   re-aligns static text (parented text too) to its intended spot. Set

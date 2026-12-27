@@ -141,6 +141,30 @@ test("fonts fall back to the first installed candidate and exact fonts must exis
   );
 });
 
+test("a child of a solid is placed in the solid's centre-anchored space", () => {
+  const compiled = compileScene(
+    spec({
+      elements: [
+        { id: "card", type: "solid", size: [800, 400], layout: { position: [960, 540] } },
+        {
+          id: "mark",
+          type: "shape",
+          shape: "rect",
+          size: [40, 40],
+          parent: "card",
+          layout: { position: [960, 600] }
+        }
+      ],
+      animations: []
+    }),
+    fonts
+  );
+  const mark = compiled.operations.find((op) => op.op === "createShape") as { position: number[] };
+  // The parent space origin sits at the parent's position minus its anchor
+  // ([400, 200] for an 800x400 solid): [960, 600] - [960, 540] + [400, 200].
+  assert.deepEqual(mark.position, [400, 260]);
+});
+
 for (const [name, broken, pattern] of [
   [
     "duplicate ids",
@@ -156,6 +180,39 @@ for (const [name, broken, pattern] of [
     "missing parent",
     { elements: [{ id: "a", type: "null", parent: "ghost" }] },
     /parent ghost is not an element/
+  ],
+  [
+    "image parent",
+    {
+      elements: [
+        { id: "logo", type: "image", file: "C:\\pics\\logo.png" },
+        { id: "a", type: "null", parent: "logo" }
+      ]
+    },
+    /parent logo is an image; parent to a group or null instead/
+  ],
+  [
+    "rig align",
+    {
+      elements: [
+        { id: "a", type: "rig", rig: "loader", layout: { align: { h: "left", v: "top" } } }
+      ]
+    },
+    /layout.align is not supported for a rig; use layout.position/
+  ],
+  [
+    "image align without size",
+    {
+      elements: [
+        {
+          id: "a",
+          type: "image",
+          file: "C:\\pics\\logo.png",
+          layout: { align: { h: "left", v: "top" } }
+        }
+      ]
+    },
+    /layout.align on an image needs its size/
   ],
   [
     "parent cycle",

@@ -89,6 +89,15 @@ export type SceneElement =
       dots?: number;
       loopFrames?: number;
     });
+// The anchor point a created layer carries in its own pixels. A solid is
+// anchored at its centre like any footage; every other element type is created
+// with its anchor at [0, 0]. A child's position is written in its parent's
+// space, whose origin sits at the parent's position minus this anchor.
+export function sceneElementAnchor(element: SceneElement, compSize: Pair): Pair {
+  if (element.type !== "solid") return [0, 0];
+  const size = element.size ?? compSize;
+  return [size[0] / 2, size[1] / 2];
+}
 // Named segment curves: [start key's outgoing influence, end key's incoming
 // influence], both at speed 0 (0.1/0.1 is exactly linear). `overshoot` passes
 // the end value by 10% at 60% of the segment, then settles with `inOut`.
@@ -460,6 +469,18 @@ export function sceneProblem(value: unknown): AgentError | undefined {
       return problem("solid size is two integers 4-30000", path);
     const layout = layoutProblem(element.layout, path + ".layout");
     if (layout) return layout;
+    if (record(element.layout) && element.layout.align !== undefined) {
+      if (element.type === "rig")
+        return problem(
+          "layout.align is not supported for a rig; use layout.position",
+          path + ".layout"
+        );
+      if (element.type === "image" && element.size === undefined)
+        return problem(
+          "layout.align on an image needs its size; give size or use layout.position",
+          path + ".layout"
+        );
+    }
     const fxIssue = effectsProblem(element.effects, path + ".effects", lastFrame);
     if (fxIssue) return fxIssue;
     if (Array.isArray(element.effects)) {
@@ -478,6 +499,13 @@ export function sceneProblem(value: unknown): AgentError | undefined {
     while (parent !== undefined) {
       if (!ids.has(parent))
         return problem("parent " + parent + " is not an element", "elements." + id);
+      if (ids.get(parent)!.type === "image")
+        return problem(
+          "parent " +
+            parent +
+            " is an image; parent to a group or null instead (an image's anchor and scale would move the child)",
+          "elements." + id
+        );
       if (seen.has(parent)) return problem("parenting forms a cycle", "elements." + id);
       seen.add(parent);
       parent = ids.get(parent)!.parent as string | undefined;

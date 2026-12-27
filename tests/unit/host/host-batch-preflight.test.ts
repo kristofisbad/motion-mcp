@@ -1036,3 +1036,41 @@ test("FR8a: batchField presetKeep leaves no implicit global behind", () => {
   assert.notEqual(valid.error?.code, "VALIDATION_FAILED", JSON.stringify(valid.error));
   assert.equal(f.evaluate("typeof seen"), "undefined");
 });
+
+// Review finding: a recolor that would change more distinct layers than the
+// reply's capped layer list holds must be refused in preflight, before any
+// write, instead of succeeding and then failing reply validation.
+test("FR9: recolor over the reply's layer-list cap is refused in preflight without writes", () => {
+  const f = native();
+  f.evaluate(`
+    (function () {
+      app.beginUndoGroup('solid');
+      var l1 = comp.layers.addSolid([1, 0, 0], 'Red', 100, 100, 1, 2);
+      // A stub comp reporting 1001 layers that all use the same solid source,
+      // so one recolor records over a thousand distinct layer ids.
+      var wide = {
+        id: comp.id,
+        numLayers: 1001,
+        layer: function (i) {
+          return { id: 5000 + i, source: { id: l1.source.id }, locked: false };
+        }
+      };
+      l1.source.usedIn = [comp, wide];
+      app.endUndoGroup();
+    })()
+  `);
+  const res = f.apply([
+    {
+      op: "recolor",
+      comps: [12],
+      skipComps: null,
+      layers: null,
+      map: [{ from: "#FF0000", to: "#00FF00", rgb: [0, 1, 0] }]
+    }
+  ]);
+  assert.equal(res.status, "error", JSON.stringify(res));
+  assert.equal(res.error?.code, "LIMIT_EXCEEDED");
+  assert.match(res.error?.message ?? "", /one plan per comp/);
+  assert.equal(res.error?.partialChanges, false);
+  assert.equal(f.events().length, 0);
+});

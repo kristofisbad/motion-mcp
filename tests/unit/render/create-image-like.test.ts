@@ -389,6 +389,80 @@ test("createImage like scales to cover footage like's source and reports scale a
   );
 });
 
+test("createImage like with size keeps the anchor's relative place in the picture", async () => {
+  const ae = new FakeAe();
+  const compId = ae.activeCompId!;
+  const comp = ae.comps.get(compId)!;
+  // Existing 1000x800 footage layer with an off-centre anchor at [250, 200]
+  // (a quarter from the top-left of the picture).
+  const photoSourceId = 9001;
+  ae.items.set(photoSourceId, {
+    kind: "footage",
+    id: photoSourceId,
+    name: "photo.jpg",
+    parentId: 1,
+    comment: "",
+    size: [1000, 800],
+    fill: null,
+    pixelAspect: 1,
+    durationSeconds: 0
+  });
+  const ctx0 = await capturePlanContext(ae, compId);
+  const base = await applyPlan(
+    ae,
+    makeCompPlan(compId, ctx0.revision, [
+      {
+        op: "createImage",
+        ref: "photo",
+        name: "Photo",
+        file: "C:\\Users\\owner\\photo.jpg",
+        position: [960, 540]
+      }
+    ]),
+    ctx0,
+    { requestId: "req-setup-off" }
+  );
+  assert.equal(base.status, "ok");
+  const photoId = (base.data as { createdRefs: Record<string, number> }).createdRefs.photo!;
+  const photoLayer = comp.layers.find((l) => l.id === photoId)!;
+  photoLayer.sourceId = photoSourceId;
+  photoLayer.properties.find((p) => p.path[1] === "ADBE Anchor Point")!.value = [250, 200];
+
+  // New fake image is 400x300, fit into 200x150. The anchor ratio is
+  // min(400/1000, 300/800) = 0.375, so [250, 200] maps to
+  // [200 + (250-500)*0.375, 150 + (200-400)*0.375] = [106.25, 75] - the same
+  // relative place in the picture, not the verbatim [250, 200].
+  const ctx1 = await capturePlanContext(ae, compId);
+  const matched = await applyPlan(
+    ae,
+    makeCompPlan(compId, ctx1.revision, [
+      {
+        op: "createImage",
+        ref: "depth",
+        name: "Depth",
+        file: IMG,
+        like: { id: photoId },
+        size: [200, 150]
+      }
+    ]),
+    ctx1,
+    { requestId: "req-like-size" }
+  );
+  assert.equal(matched.status, "ok", JSON.stringify(matched.error));
+  const info = (
+    matched.data as {
+      createdImages: { scale: [number, number]; layerId: number }[];
+    }
+  ).createdImages[0]!;
+  // Fit scale: min(200/400, 150/300) * 100 = 50.
+  assert.deepEqual(info.scale, [50, 50]);
+  const depthLayer = comp.layers.find((l) => l.id === info.layerId)!;
+  assert.deepEqual(
+    depthLayer.properties.find((p) => p.path[1] === "ADBE Anchor Point")!.value,
+    [106.25, 75]
+  );
+});
+
 test("createImage like keeps the 3D switch and Z of a 3D layer", async () => {
   const ae = new FakeAe();
   const compId = ae.activeCompId!;
@@ -687,4 +761,119 @@ test("ES3 createImage like preserves 3D Anchor/Scale elements, 3D spatial tangen
   assert.deepEqual([...check.k2Val], [300, 240, 24]);
   assert.deepEqual([...check.k1OutTan], [10, -5, 2]);
   assert.deepEqual([...check.scaleVal], [100, 100, 100]);
+});
+
+test("ES3 createImage like with size maps the anchor into the new image's pixels", () => {
+  const vm = createContext({});
+  runInContext(nativeStub, vm);
+  runInContext(hostSource(), vm);
+  runInContext(
+    `
+    groupDepth = 1;
+    var comp = app.project.item(1);
+    var srcLayer = makeLayer("footage");
+    srcLayer.name = "SrcPhoto";
+    allLayers.push(srcLayer);
+    srcLayer.source = new FootageItem();
+    srcLayer.source.width = 1000;
+    srcLayer.source.height = 800;
+    srcLayer.source.mainSource = {};
+    // Centred anchor on the 1000x800 like image.
+    srcLayer.property("ADBE Transform Group").property("ADBE Anchor Point").setValue([500, 400]);
+    groupDepth = 0;
+    events = [];
+
+    stubFiles["C:\\\\Users\\\\owner\\\\depth.png"] = { length: 1024, importable: true };
+    File = function (p) {
+      var isImg = p === "C:\\\\Users\\\\owner\\\\depth.png" || p === "C:/Users/owner/depth.png";
+      this.fsName = p;
+      this.exists = isImg;
+      this.length = isImg ? 1024 : -1;
+      this.alias = false;
+      this.encoding = "";
+      this.open = function () { return isImg; };
+      this.read = function () { return "\\x89PNG\\r\\n\\x1a\\n"; };
+      this.close = function () {};
+    };
+    app.project.importFile = function () {
+      var f = new FootageItem();
+      f.id = 9100;
+      f.name = "depth.png";
+      f.width = 500;
+      f.height = 400;
+      f.mainSource = {};
+      nativeItems.push(f);
+      app.project.numItems = nativeItems.length;
+      return f;
+    };
+    comp.layers.add = function (src) {
+      write("create:image");
+      var l = makeLayer("footage");
+      l.source = src;
+      allLayers.unshift(l);
+      return l;
+    };
+    var srcId = srcLayer.id;
+    `,
+    vm
+  );
+  const rev = JSON.parse(
+    runInContext(
+      '$.global.AEMotionAgent.execute(JSON.stringify({schemaVersion:1,requestId:"i",method:"inspectComp",params:{compId:12}}))',
+      vm
+    ) as string
+  ).revision as string;
+  const srcId = runInContext("srcId", vm) as number;
+  const res = JSON.parse(
+    runInContext(
+      "$.global.AEMotionAgent.execute(" +
+        JSON.stringify(
+          JSON.stringify({
+            schemaVersion: 1,
+            requestId: "img2",
+            method: "applyBatch",
+            params: {
+              batch: {
+                schemaVersion: 1,
+                taskId: "t_img2",
+                summary: "like with size",
+                compId: 12,
+                expectRevision: rev,
+                operations: [
+                  {
+                    op: "createImage",
+                    ref: "img",
+                    name: "Depth",
+                    file: "C:\\Users\\owner\\depth.png",
+                    position: null,
+                    fit: [250, 200],
+                    like: { id: srcId }
+                  }
+                ]
+              }
+            }
+          })
+        ) +
+        ")",
+      vm
+    ) as string
+  ) as { status: string; error?: { message?: string }; data?: { createdRefs: { img: number } } };
+  assert.equal(res.status, "ok", JSON.stringify(res.error));
+  const check = runInContext(
+    `
+    var imgLayer = app.project.layerByID(${res.data!.createdRefs.img});
+    var tf = imgLayer.property("ADBE Transform Group");
+    ({
+      anchor: tf.property("ADBE Anchor Point").value,
+      scale: tf.property("ADBE Scale").value
+    })
+    `,
+    vm
+  ) as { anchor: number[]; scale: number[] };
+  // The new 500x400 image is fit into 250x200 (scale 50). The like layer's
+  // centred anchor [500,400] maps to the new centre [250,200] - with a size
+  // given the anchor must not be copied verbatim into the smaller image.
+  // (The stub pads spatial values to 3 elements, so compare X and Y.)
+  assert.deepEqual([...check.anchor].slice(0, 2), [250, 200]);
+  assert.deepEqual([...check.scale].slice(0, 2), [50, 50]);
 });

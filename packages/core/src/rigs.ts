@@ -1,4 +1,4 @@
-import { BATCH_CONTRACT } from "@motion-mcp/contracts";
+import { BATCH_CONTRACT, sceneElementAnchor } from "@motion-mcp/contracts";
 import type {
   Pair,
   PlanKey,
@@ -45,9 +45,10 @@ function line(from: Pair, to: Pair) {
 }
 // Bicycle: a group travels; wheels turn by distance, the crank spins once per
 // second and the legs swing around the hip in opposite phase. parentAt is the
-// parent's comp-space position: position keys of a parented element are
-// relative to its parent (the space scene.ts creates the group in), so the
-// travel keys shift by it and the rig follows the same comp-space path.
+// comp-space point the parent's space origin maps to (its position minus its
+// anchor point): position keys of a parented element are relative to its
+// parent (the space scene.ts creates the group in), so the travel keys shift
+// by it and the rig follows the same comp-space path.
 function bicycle(
   rig: Rig,
   scene: SceneSpec,
@@ -297,7 +298,9 @@ function fitLoaderKeys(cycles: { frame: number; value: number }[][]) {
   const kept: { frame: number; value: number }[] = [];
   for (let index = 0; index < cycles.length; index += step) kept.push(...pair(cycles[index]!));
   const last = pair(cycles[cycles.length - 1]!);
-  if (kept[kept.length - 1]!.frame !== last[0]!.frame) kept.push(...last);
+  // Append the final pair only when the sampled loop did not already end on
+  // it: comparing with its first frame would re-add a pair already kept.
+  if (kept[kept.length - 1]!.frame < last[last.length - 1]!.frame) kept.push(...last);
   return kept.slice(Math.max(0, kept.length - limit));
 }
 
@@ -384,10 +387,20 @@ export function expandRigs(
       elements.push(element);
       continue;
     }
-    const parentAt =
+    let parentAt =
       element.parent !== undefined && placedPosition !== undefined
         ? placedPosition.get(element.parent)
         : undefined;
+    if (parentAt !== undefined && element.parent !== undefined) {
+      // Travel keys are written in the parent's space like any position keys
+      // of a parented element (scene.ts local), so the parent's anchor shifts
+      // them too: the space's origin sits at the position minus the anchor.
+      const parent = scene.elements.find((entry) => entry.id === element.parent);
+      if (parent !== undefined) {
+        const anchor = sceneElementAnchor(parent, scene.comp.size);
+        parentAt = [parentAt[0] - anchor[0], parentAt[1] - anchor[1]];
+      }
+    }
     const expanded =
       element.rig === "bicycle" ? bicycle(element, scene, parentAt) : loader(element, scene);
     if (element.effects !== undefined) expanded.elements[0]!.effects = element.effects;

@@ -1031,7 +1031,7 @@ test("the summary names inspections, plans, scenes and frames; no tools means no
     undoSteps: 0,
     id,
     name,
-    isError: false,
+    isError: status === "partial",
     status,
     warnings: [],
     images
@@ -1064,6 +1064,49 @@ test("the summary names inspections, plans, scenes and frames; no tools means no
     "Built a scene, looked up undo"
   );
   assert.equal(run([])?.className, undefined);
+  unload.forEach((listener) => listener());
+});
+
+test("a partial plan is named as partly applied, and a test run as checked", async () => {
+  const { module, state } = fakeRunner();
+  const { elements, unload } = setup();
+  const { startChat } = await import("../../../apps/ae-panel/src/ui/chat");
+  startChat(() => module, "C:/ext", { host: fakeHost().host });
+  const base = {
+    type: "tool-result" as const,
+    compId: null,
+    createdLayerIds: [],
+    changedLayerIds: [],
+    warnings: [],
+    images: []
+  };
+  elements.prompt!.value = "go";
+  elements.composer!.listeners.get("submit")!({ preventDefault() {} });
+  const run = (id: string, name: string, rest: object) => {
+    state.emit({ type: "tool-start", id, name, intent: "Slide in" });
+    state.emit({ ...base, id, name, isError: false, status: "ok", undoSteps: 0, ...rest });
+  };
+  run("dry", "ae_apply_plan", { dryRun: true });
+  run("dry-scene", "ae_build_scene", { status: null, dryRun: true });
+  // The server marks every result that is not ok as an error.
+  run("part", "ae_apply_plan", {
+    isError: true,
+    status: "partial",
+    undoSteps: 1,
+    errorCode: "INVALID_VALUE",
+    errorMessage: "The second operation failed.",
+    partialChanges: true
+  });
+  run("fixed", "ae_apply_plan", { undoSteps: 1 });
+  state.busy = false;
+  state.emit({ type: "turn-end", ok: true, error: null });
+  const activity = elements.thread!.children.at(-1)!.children[0]!.children[0]!;
+  assert.equal(activity.children[0]!.textContent, "Checked 2 plans, applied 2 plans");
+  const all = texts(activity).join("|");
+  assert.match(all, /Checked · Slide in/);
+  assert.match(all, /Partly applied · Slide in/);
+  assert.match(all, /The second operation failed/);
+  assert.doesNotMatch(all, /Not applied/);
   unload.forEach((listener) => listener());
 });
 

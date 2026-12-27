@@ -131,6 +131,16 @@ const REFUSED: [string, RegExp][] = [
   ['/"/; system.callSystem("x"); /"/', /Regular expression/],
   ['if (1) /"/; system.callSystem("x"); /"/', /Regular expression/],
   ['return /"/', /Regular expression/],
+  // After break/continue a "/" starts a regex in JavaScript, so the scanner
+  // must refuse it instead of reading it as division and hiding the code after.
+  [
+    "for(var i=0;i<1;i++){if(0)break\n/'/.source; system.callSystem(1) //'\n}",
+    /Regular expression/
+  ],
+  [
+    "for(var i=0;i<2;i++){if(0)continue\n/'/.source; system.callSystem(1) //'\n}",
+    /Regular expression/
+  ],
   ["'unterminated", /Unterminated string/],
   ["/* open", /Unterminated comment/],
   // Names chained onto numbers and comments ended by other line terminators are scanned too.

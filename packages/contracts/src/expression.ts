@@ -49,7 +49,9 @@ export const EXPRESSION_CONTRACT = {
     "throw",
     "instanceof",
     "yield",
-    "await"
+    "await",
+    "break",
+    "continue"
   ],
   // "(" after one of these words opens a condition: a "/" after its ")" is a regex.
   conditionKeywords: ["if", "while", "for", "with"]

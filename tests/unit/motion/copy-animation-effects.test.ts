@@ -1049,6 +1049,169 @@ test("ES3 preflight refuses same-plan edits after copyAnimation/copyEffects and 
   assert.equal(afterFx.error?.operationIndex, 1);
 });
 
+test("ES3 preflight shifts marker models when copyAnimation timing moves a target start", () => {
+  const f = nativeVm();
+  f.evaluate(`
+    groupDepth = 1;
+    var src = makeLayer("shape"); src.name = "Src";
+    src.fixtureTiming(5/30, 5/30, 2);
+    var dst = makeLayer("shape"); dst.name = "Dst";
+    dst.marker.keys = [{ time: 10/30, value: 0 }];
+    allLayers.push(src, dst);
+    groupDepth = 0;
+    events = [];
+    var srcId = src.id, dstId = dst.id;
+  `);
+  const ids = f.evaluate<{ srcId: number; dstId: number }>("({ srcId: srcId, dstId: dstId })");
+  const rev = f.call("inspectComp", { compId: 12 }).revision!;
+  const res = f.call("applyBatch", {
+    batch: {
+      schemaVersion: 1,
+      taskId: "t_marker_shift",
+      summary: "marker shift",
+      compId: 12,
+      expectRevision: rev,
+      operations: [
+        {
+          op: "addMarkers",
+          target: { layer: { id: ids.dstId } },
+          markers: [{ frame: 2, comment: "", duration: 0, label: 0 }],
+          replaceOwned: false
+        },
+        {
+          op: "copyAnimation",
+          from: { id: ids.srcId },
+          to: [{ id: ids.dstId }],
+          properties: ["ADBE Transform Group"],
+          timing: true,
+          expressions: false
+        },
+        {
+          op: "addMarkers",
+          target: { layer: { id: ids.dstId } },
+          markers: [{ frame: 15, comment: "", duration: 0, label: 0 }],
+          replaceOwned: false
+        }
+      ]
+    }
+  });
+  // The copy moves the target start +5 frames, so the user's marker at frame
+  // 10 now sits at frame 15: the second addMarkers must collide with it
+  // instead of silently replacing it.
+  assert.equal(res.status, "error", JSON.stringify(res));
+  assert.equal(res.error?.code, "INVALID_VALUE", JSON.stringify(res.error));
+  assert.equal(res.error?.operationIndex, 2, JSON.stringify(res.error));
+  assert.match(res.error?.message ?? "", /A marker already exists at frame 15/);
+  assert.equal(res.error?.partialChanges, false);
+  assert.equal(f.evaluate<number>("events.length"), 0);
+});
+
+test("ES3 preflight shifts marker models once when setTiming moved the target before the copy", () => {
+  const f = nativeVm();
+  f.evaluate(`
+    groupDepth = 1;
+    var src = makeLayer("shape"); src.name = "Src";
+    src.fixtureTiming(5/30, 5/30, 2);
+    var dst = makeLayer("shape"); dst.name = "Dst";
+    dst.marker.keys = [{ time: 10/30, value: 0 }];
+    allLayers.push(src, dst);
+    groupDepth = 0;
+    events = [];
+    var srcId = src.id, dstId = dst.id;
+  `);
+  const ids = f.evaluate<{ srcId: number; dstId: number }>("({ srcId: srcId, dstId: dstId })");
+  const rev = f.call("inspectComp", { compId: 12 }).revision!;
+  const res = f.call("applyBatch", {
+    batch: {
+      schemaVersion: 1,
+      taskId: "t_marker_shift_twice",
+      summary: "marker shift",
+      compId: 12,
+      expectRevision: rev,
+      operations: [
+        {
+          op: "addMarkers",
+          target: { layer: { id: ids.dstId } },
+          markers: [{ frame: 2, comment: "", duration: 0, label: 0 }],
+          replaceOwned: false
+        },
+        { op: "setTiming", layer: { id: ids.dstId }, timing: { startFrame: 3 } },
+        {
+          op: "copyAnimation",
+          from: { id: ids.srcId },
+          to: [{ id: ids.dstId }],
+          properties: ["ADBE Transform Group"],
+          timing: true,
+          expressions: false
+        },
+        {
+          op: "addMarkers",
+          target: { layer: { id: ids.dstId } },
+          markers: [{ frame: 15, comment: "", duration: 0, label: 0 }],
+          replaceOwned: false
+        }
+      ]
+    }
+  });
+  // Start +3 by setTiming, then to frame 5 by the copy: the user's marker at
+  // frame 10 sits at frame 15, not at 18.
+  assert.equal(res.status, "error", JSON.stringify(res));
+  assert.equal(res.error?.code, "INVALID_VALUE", JSON.stringify(res.error));
+  assert.equal(res.error?.operationIndex, 3, JSON.stringify(res.error));
+  assert.match(res.error?.message ?? "", /A marker already exists at frame 15/);
+  assert.equal(res.error?.partialChanges, false);
+  assert.equal(f.evaluate<number>("events.length"), 0);
+});
+
+test("ES3 copyEffects keys:false reads a keyed parameter at the source inPoint", () => {
+  const f = nativeVm();
+  f.evaluate(`
+    groupDepth = 1;
+    var src = makeLayer("shape"); src.name = "Src";
+    src.fixtureTiming(0.5, 0.5, 2);
+    var blur = effectNode("ADBE Gaussian Blur 2");
+    var bp = blur.params[0];
+    bp.value = 50;
+    bp.keys = [{ time: 0.5, value: 70 }, { time: 1, value: 100 }];
+    src.effects.nodes.push(blur);
+    var dst = makeLayer("shape"); dst.name = "Dst";
+    allLayers.push(src, dst);
+    groupDepth = 0;
+    events = [];
+    var srcId = src.id, dstId = dst.id;
+  `);
+  const ids = f.evaluate<{ srcId: number; dstId: number }>("({ srcId: srcId, dstId: dstId })");
+  const rev = f.call("inspectComp", { compId: 12 }).revision!;
+  const res = f.call("applyBatch", {
+    batch: {
+      schemaVersion: 1,
+      taskId: "t_fx_static",
+      summary: "fx static read",
+      compId: 12,
+      expectRevision: rev,
+      operations: [
+        {
+          op: "copyEffects",
+          from: { id: ids.srcId },
+          to: [{ id: ids.dstId }],
+          effects: null,
+          keys: false,
+          replace: false
+        }
+      ]
+    }
+  });
+  assert.equal(res.status, "ok", JSON.stringify(res.error));
+  // The keyed blurriness is read at the source layer's inPoint (0.5s, key
+  // value 70), not at the playhead-dependent static value 50.
+  const value = f.evaluate<number>(
+    "(function(){var l=app.project.layerByID(" +
+      ids.dstId +
+      ");return l.effects.nodes[0].params[0].value;})()"
+  );
+  assert.equal(value, 70);
+});
+
 test("ES3 preflight lets placement ops follow unrelated copies and duplicates keep expression state", () => {
   const f = nativeVm();
   f.evaluate(`

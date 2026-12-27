@@ -1293,6 +1293,12 @@ function fakeRenameGuardReport(
     );
     return;
   }
+  const advice =
+    what === "This replaceSource"
+      ? ". The layer has no name of its own and takes the new source's; rename it or set the new expression text first."
+      : what === "Replacing this footage item's file"
+        ? ". The item takes the new file's name; set the new expression text in an earlier plan."
+        : '. Rename with expressions: "keep" and set the new expression text afterwards, or keep the old name.';
   reject(
     "UNSUPPORTED",
     what +
@@ -1306,7 +1312,7 @@ function fakeRenameGuardReport(
       operationIndex +
       "): " +
       text +
-      '. Rename with expressions: "keep" and set the new expression text afterwards, or keep the old name.',
+      advice,
     operationIndex
   );
 }
@@ -1367,16 +1373,18 @@ function checkFakeRename(
 function checkFakeRenameItem(
   ae: FakeAe,
   state: FakeRenameGuardState,
-  op: Extract<BatchOperation, { op: "renameItem" }>,
+  op: { item: { id: number } | { ref: string }; name: string; expressions?: "keep" },
   operationIndex: number,
-  item: FakeProjectItem | FakeComp
+  item: FakeProjectItem | FakeComp,
+  whatOverride?: string
 ): void {
   if (!("id" in op.item)) return;
   const kind = "kind" in item ? item.kind : "comp";
   if (kind === "folder") return;
   const oldName = item.name ?? "";
   if (op.name === oldName) return;
-  const what = kind === "comp" ? "Renaming this comp" : "Renaming this footage item";
+  const what =
+    whatOverride ?? (kind === "comp" ? "Renaming this comp" : "Renaming this footage item");
   const quoted: "comps" | "footages" = kind === "comp" ? "comps" : "footages";
   const entries = fakeRenameGuardScan(ae, state, null, new Set());
   const places: string[] = [];
@@ -3577,6 +3585,9 @@ export class FakeAe implements PlanHost {
       ])
     );
     let layerCount = comp.layers.length;
+    // Distinct layers a recolor would change, counted across the whole batch
+    // so an over-large plan is refused in preflight, before any write.
+    const recolorChangedIds: number[] = [];
     const tokens: EffectTokens = new WeakMap();
     tokenEffects(
       [...models.values()].map((model) => model.layer),
@@ -3664,7 +3675,7 @@ export class FakeAe implements PlanHost {
           continue;
         }
         if (op.op === "recolor") {
-          this.runFakeRecolor(op, comp, models, null, false);
+          this.runFakeRecolor(op, comp, models, recolorChangedIds, false);
           continue;
         }
         if (op.op === "fitFont") {
@@ -5443,10 +5454,10 @@ export class FakeAe implements PlanHost {
         counts[cat] += 1;
         compCounts[cat] += 1;
         compWrites += 1;
-        if (doWrite) {
-          if (changed && !changed.includes(layerObj.id)) changed.push(layerObj.id);
-          recordCompChanged(c.id, layerObj.id);
-        }
+        // Recorded in both passes so preflight refuses a recolor that would
+        // overflow the reply's layer list before anything is written.
+        if (changed && !changed.includes(layerObj.id)) changed.push(layerObj.id);
+        if (doWrite) recordCompChanged(c.id, layerObj.id);
       };
       const layersList =
         explicitByComp !== null
@@ -5659,15 +5670,14 @@ export class FakeAe implements PlanHost {
               } else {
                 const entry = colorMap.get(hex)!;
                 countWrite("solids", layerObj);
-                if (doWrite) {
-                  item.fill = [...entry.rgb];
-                  for (const otherComp of this.comps.values()) {
-                    for (const otherLayer of otherComp.layers) {
-                      if (otherLayer.sourceId === item.id) {
-                        if (changed && !changed.includes(otherLayer.id))
-                          changed.push(otherLayer.id);
-                        recordCompChanged(otherComp.id, otherLayer.id);
-                      }
+                if (doWrite) item.fill = [...entry.rgb];
+                // Recorded in both passes, like the host, so preflight refuses
+                // a too-large recolor before anything is written.
+                for (const otherComp of this.comps.values()) {
+                  for (const otherLayer of otherComp.layers) {
+                    if (otherLayer.sourceId === item.id) {
+                      if (changed && !changed.includes(otherLayer.id)) changed.push(otherLayer.id);
+                      if (doWrite) recordCompChanged(otherComp.id, otherLayer.id);
                     }
                   }
                 }
@@ -5683,6 +5693,17 @@ export class FakeAe implements PlanHost {
         changedLayerIds: changedByComp.get(c.id) ?? []
       });
     }
+    // The reply's layer lists are capped, so a plan that would change more
+    // layers than fit is refused here - in preflight, before any write.
+    if (!doWrite && changed && changed.length > LIMITS.inspectLayers)
+      reject(
+        "LIMIT_EXCEEDED",
+        "This plan would change more than " +
+          LIMITS.inspectLayers +
+          " different layers; a result lists at most " +
+          LIMITS.inspectLayers +
+          ". Split the work into one plan per comp."
+      );
     return {
       totalWrites,
       counts,
@@ -5855,6 +5876,7 @@ export class FakeAe implements PlanHost {
       reject("STALE_STATE", "The project changed since inspection.");
     const preflightKeyBudgets = new Map<string, number>();
     const preflightEffectOps = { count: 0 };
+    const preflightRecolorChangedIds: number[] = [];
     // Field report 2: rename expression guard (lazy scan, modeled names).
     const renameGuard: FakeRenameGuardState = { entries: null, names: new Map(), warnings: [] };
     const simParent = new Map<string, string>();
@@ -6026,6 +6048,24 @@ export class FakeAe implements PlanHost {
               reject("UNSUPPORTED", "replaceFootage refuses solid footage items.");
             if (existing.placeholder)
               reject("UNSUPPORTED", "replaceFootage refuses placeholder footage items.");
+            // AE 26.5 probe: replace renames an item that still carries its
+            // file's name, so the rename expression guard applies.
+            const currentName = existing.filePath?.split("\\").pop();
+            const newName = op.file.split("\\").pop() ?? "";
+            if (
+              currentName !== undefined &&
+              existing.name === currentName &&
+              newName !== currentName
+            ) {
+              checkFakeRenameItem(
+                this,
+                renameGuard,
+                { item: op.item, name: newName },
+                operationIndex,
+                existing,
+                "Replacing this footage item's file"
+              );
+            }
           }
         } else if (op.op === "duplicateComp") {
           simParent.set("ref:" + op.ref, simParentOf("id:" + op.comp.id));
@@ -6043,7 +6083,7 @@ export class FakeAe implements PlanHost {
         } else if (op.op === "copyAnimation" || op.op === "copyEffects") {
           this.runFakeCopy(op, null, null, null, preflightKeyBudgets, preflightEffectOps, false);
         } else if (op.op === "recolor") {
-          this.runFakeRecolor(op, null, null, null, false);
+          this.runFakeRecolor(op, null, null, preflightRecolorChangedIds, false);
         } else if (op.op === "createImage") {
           if (/missing\.png$/i.test(op.file))
             reject("INVALID_VALUE", "The image file does not exist.");
@@ -6366,7 +6406,11 @@ export class FakeAe implements PlanHost {
                 "INVALID_VALUE",
                 "replaceFootage cannot change the footage kind (video, audio or still) of the item."
               );
-            existing.name = baseName;
+            // AE 26.5 probe: replace renames only an item that still carries
+            // its file's name; an item with a custom name keeps it.
+            const currentName = existing.filePath?.split("\\").pop();
+            if (currentName === undefined || existing.name === currentName)
+              existing.name = baseName;
             existing.filePath = op.file;
             const isAudio = (
               BATCH_CONTRACT.importFile.extensions.audio as readonly string[]
@@ -6656,6 +6700,16 @@ export class FakeAe implements PlanHost {
       op.fit[0] === 0 && likeFootageSize !== null
         ? Math.max(likeFootageSize[0] / newW, likeFootageSize[1] / newH)
         : null;
+    // Mirror of the host: the like layer's anchor is mapped into the new
+    // image's pixels whenever the like layer is footage - a centred anchor
+    // stays centred, others keep their relative place in the picture. With a
+    // fit box the ratio is the fit factor instead of the cover factor.
+    let anchorFactor: number | null = null;
+    if (likeFootageSize !== null)
+      anchorFactor =
+        op.fit[0] === 0
+          ? 1 / coverFactor!
+          : Math.min(newW / likeFootageSize[0], newH / likeFootageSize[1]);
     setFakeThreeD(createdLayer, likeLayer.threeD);
     for (const dstProp of createdLayer.properties) {
       const name = dstProp.path[1]!;
@@ -6695,13 +6749,17 @@ export class FakeAe implements PlanHost {
           k.value = [kv[0] * coverFactor, kv[1] * coverFactor, ...kv.slice(2)] as typeof k.value;
           k.key.value = [...(k.value as [number, number])];
         }
-      } else if (name === "ADBE Anchor Point" && coverFactor !== null && likeFootageSize !== null) {
+      } else if (
+        name === "ADBE Anchor Point" &&
+        anchorFactor !== null &&
+        likeFootageSize !== null
+      ) {
         const likeCx = likeFootageSize[0] / 2,
           likeCy = likeFootageSize[1] / 2;
         const mapA = (v: [number, number]) =>
           [
-            newW / 2 + (v[0] - likeCx) / coverFactor,
-            newH / 2 + (v[1] - likeCy) / coverFactor,
+            newW / 2 + (v[0] - likeCx) * anchorFactor,
+            newH / 2 + (v[1] - likeCy) * anchorFactor,
             ...v.slice(2)
           ] as [number, number];
         dstProp.value = mapA(dstProp.value as [number, number]);

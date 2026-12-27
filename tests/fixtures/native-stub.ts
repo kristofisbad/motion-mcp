@@ -61,7 +61,7 @@ var renders = [];
 // stubFolders[path] a folder. Like AE, File and Folder both report either as
 // existing, and a File for a folder has length -1.
 var stubFiles = {}, stubFolders = {};
-var File = typeof File === "function" ? File : function (path) { var known = stubFiles[path]; this.fsName = path; this.name = String(path).split("\\\\").pop(); this.exists = !!known || !!stubFolders[path]; this.length = known ? known.length : -1; this.remove = function () { return true; }; };
+var File = typeof File === "function" ? File : function (path) { var known = stubFiles[path]; this.fsName = path; this.name = encodeURI(String(path).split("\\\\").pop()); this.exists = !!known || !!stubFolders[path]; this.length = known ? known.length : -1; this.remove = function () { return true; }; };
 function Folder(path) { this.fsName = path; this.exists = !!stubFolders[path] || !!stubFiles[path]; this.create = function () { return true; }; }
 Folder.temp = new Folder("/stub/temp");
 var ImportAsType = { FOOTAGE: "footage", COMP: "comp", COMP_CROPPED_LAYERS: "compCroppedLayers" };
@@ -105,7 +105,13 @@ var PropertyType = { PROPERTY: "property", INDEXED_GROUP: "indexed", NAMED_GROUP
 var PropertyValueType = { OneD: "1d", TwoD: "2d", TwoD_SPATIAL: "2ds", ThreeD: "3d", ThreeD_SPATIAL: "3ds", COLOR: "color", SHAPE: "shape", TEXT_DOCUMENT: "text", CUSTOM_VALUE: "custom", NO_VALUE: "none", LAYER_INDEX: "layer", MASK_INDEX: "mask" };
 // MarkerValue as AE exposes it: copyable parameters, seconds duration, label colour.
 function MarkerValue(comment) { var parameters = {}; this.comment = comment; this.duration = 0; this.label = 0; this.setParameters = function (value) { parameters = JSON.parse(JSON.stringify(value)); }; this.getParameters = function () { return JSON.parse(JSON.stringify(parameters)); }; }
-function KeyframeEase(speed, influence) { this.speed = speed; this.influence = influence; }
+function KeyframeEase(speed, influence) {
+  // AE 26.5 accepts influence 0.1-100 only (probe 2026-12-27). Test setups
+  // that need an illegal state use plain {speed, influence} literals instead.
+  if (!(influence >= 0.1 && influence <= 100)) throw { description: "Value out of range" };
+  this.speed = speed;
+  this.influence = influence;
+}
 var comp = new CompItem();
 comp.id = 12; comp.name = "Test comp"; comp.width = 3840; comp.height = 2160;
 comp.frameRate = 30; comp.frameDuration = 1 / 30; comp.duration = 2; comp.time = 0; comp.pixelAspect = 1; comp.usedIn = [];
@@ -204,6 +210,9 @@ function nativeProperty(initial, label) {
   }
   var storedExpression = "";
   var p = { value: initial, keys: [], canVaryOverTime: true, expressionEnabled: false, isSpatial: false,
+    // Hold-only properties (keyed checkbox controls, camera Depth of Field):
+    // AE 26.5 allows HOLD interpolation only and refuses every ease write.
+    holdOnly: false,
     propertyType: PropertyType.PROPERTY, matchName: "Stub " + label, name: label, canSetExpression: true, expressionError: "",
     get expression() { return storedExpression; },
     // A text with BOOM stands for one AE's engine rejects.
@@ -219,6 +228,7 @@ function nativeProperty(initial, label) {
     keyTime: function (i) { return p.keys[i-1].time; }, keyValue: function (i) { return p.keys[i-1].value; },
     valueAtTime: function (time) { var value = p.value; p.keys.forEach(function (key) { if (key.time <= time + 0.0000001) value = key.value; }); return value; },
     keyInInterpolationType: function(i) { return p.keys[i-1].incoming || 'linear'; }, keyOutInterpolationType: function(i) { return p.keys[i-1].outgoing || 'linear'; },
+    isInterpolationTypeValid: function(type) { return !p.holdOnly || type === KeyframeInterpolationType.HOLD; },
     keyInTemporalEase: function(i) { return p.keys[i-1].incomingEase || Array.from({length: label === 'scale' ? 3 : 1}, function() {return new KeyframeEase(0,33);}); },
     keyOutTemporalEase: function(i) { return p.keys[i-1].outgoingEase || Array.from({length: label === 'scale' ? 3 : 1}, function() {return new KeyframeEase(0,33);}); },
     keyTemporalAutoBezier: function(i) { return !!p.keys[i-1].autoBezier; }, keyTemporalContinuous: function(i) { return !!p.keys[i-1].continuous; },
@@ -227,8 +237,28 @@ function nativeProperty(initial, label) {
     setSpatialAutoBezierAtKey: function(i, value) {write(label + ':spatialAuto'); p.keys[i-1].spatialAuto = value;},
     setSpatialContinuousAtKey: function(i, value) {write(label + ':spatialContinuous'); p.keys[i-1].spatialContinuous = value;},
     setSpatialTangentsAtKey: function(i, incoming, outgoing) {write(label + ':spatialTangents'); if (!incoming || incoming.length !== 3 || !outgoing || outgoing.length !== 3) throw {description: "Value array does not have 3 elements."}; p.keys[i-1].spatialIncoming = incoming.slice(); p.keys[i-1].spatialOutgoing = outgoing.slice();},
-    setInterpolationTypeAtKey: function(i, incoming, outgoing) { write(label + ":interpolation"); p.keys[i-1].incoming = incoming; p.keys[i-1].outgoing = outgoing; },
-    setTemporalEaseAtKey: function(i, incoming, outgoing) { write(label + ":ease"); var dimensions = label === "scale" ? 3 : 1; if (incoming.length !== dimensions || outgoing.length !== dimensions) throw {description: "Wrong temporal ease dimensions"}; p.keys[i-1].incomingEase = incoming; p.keys[i-1].outgoingEase = outgoing; },
+    setInterpolationTypeAtKey: function(i, incoming, outgoing) {
+      write(label + ":interpolation");
+      if (!p.isInterpolationTypeValid(incoming) || !p.isInterpolationTypeValid(outgoing))
+        throw { description: "Interpolation type is not valid for this property" };
+      p.keys[i-1].incoming = incoming;
+      p.keys[i-1].outgoing = outgoing;
+    },
+    setTemporalEaseAtKey: function(i, incoming, outgoing) {
+      write(label + ":ease");
+      // AE 26.5 (probe 2026-12-27): hold-only properties refuse every ease write.
+      if (p.holdOnly)
+        throw { description: "BEZIER interpolation required for ease, but not permitted for this property" };
+      var dimensions = label === "scale" ? 3 : 1;
+      if (incoming.length !== dimensions || outgoing.length !== dimensions)
+        throw { description: "Wrong temporal ease dimensions" };
+      p.keys[i-1].incomingEase = incoming;
+      p.keys[i-1].outgoingEase = outgoing;
+      // AE 26.5 (probe 2026-12-27): writing an ease turns linear/hold sides
+      // Bezier, so hosts write the interpolation types back after the ease.
+      if (p.keys[i-1].incoming !== 'bezier') p.keys[i-1].incoming = 'bezier';
+      if (p.keys[i-1].outgoing !== 'bezier') p.keys[i-1].outgoing = 'bezier';
+    },
     setTemporalAutoBezierAtKey: function(i, enabled) { write(label + ":autoBezier"); p.keys[i-1].autoBezier = enabled; },
     setTemporalContinuousAtKey: function(i, enabled) { write(label + ":continuous"); p.keys[i-1].continuous = enabled; },
     removeKey: function(i) { write(label + ":remove"); p.keys.splice(i-1,1); }, keyRoving: function (i) { return !!p.keys[i-1].roving; }
@@ -1449,7 +1479,9 @@ app.project.importFile = function (options) {
   item.replace = function (newFile) {
     write("replaceFootage");
     var repl = stubFiles[newFile.fsName] || {};
-    item.name = newFile.fsName.split("\\\\").pop();
+    // AE 26.5 probe: replace renames the item only while it still carries its
+    // file's name; an item with a custom name keeps it.
+    if (item.name === decodeURI(item.mainSource.file.name)) item.name = decodeURI(newFile.name);
     item.mainSource.file = newFile;
     if (repl.width !== undefined) item.width = repl.width;
     if (repl.height !== undefined) item.height = repl.height;
@@ -1459,7 +1491,7 @@ app.project.importFile = function (options) {
   };
   item.replaceWithSequence = function (newFile) {
     write("replaceFootageSequence");
-    item.name = newFile.fsName.split("\\\\").pop();
+    if (item.name === decodeURI(item.mainSource.file.name)) item.name = decodeURI(newFile.name);
     item.mainSource.file = newFile;
     item.mainSource.isStill = false;
   };

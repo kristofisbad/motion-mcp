@@ -376,6 +376,7 @@
       main.property("ADBE Mask Parade").addProperty("ADBE Mask Atom");
       main.property("ADBE Effect Parade").addProperty("ADBE Gaussian Blur 2");
       main.property("ADBE Effect Parade").addProperty("ADBE Drop Shadow");
+      main.property("ADBE Effect Parade").addProperty("ADBE Checkbox Control");
       function vectors(index) {
         return main
           .property("ADBE Root Vectors Group")
@@ -416,6 +417,14 @@
       getters.shadowColor = function () {
         return main.property("ADBE Effect Parade").property(2).property("ADBE Drop Shadow-0001");
       };
+      // Hold-only: AE refuses any ease or Bezier write on these keys.
+      getters.checkbox = function () {
+        return main
+          .property("ADBE Effect Parade")
+          .property(3)
+          .property("ADBE Checkbox Control-0001");
+      };
+      getters.checkbox().setValuesAtTimes([frames(10), frames(20), frames(30)], [0, 1, 0]);
       seed(getters.position(), [
         [100, 100],
         [600, 300],
@@ -561,6 +570,7 @@
       maskPath: main,
       blur: main,
       shadowColor: main,
+      checkbox: main,
       sourceText: textLayer,
       textOpacity: textLayer,
       positionX: separated,

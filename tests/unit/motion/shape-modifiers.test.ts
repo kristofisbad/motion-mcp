@@ -237,6 +237,16 @@ for (const [label, operation, code] of [
     "INVALID_VALUE"
   ],
   [
+    "null element in keyed params",
+    {
+      op: "addShapeModifier",
+      layer: user,
+      type: "twist",
+      params: { angle: [{ frame: 0, value: 1, ease: "linear" }, null] }
+    },
+    "INVALID_VALUE"
+  ],
+  [
     "empty set patch",
     { op: "setShapeModifier", layer: user, modifier: [2], type: "repeater", params: {} },
     "INVALID_VALUE"

@@ -331,6 +331,28 @@ test("browser-origin sockets and binary data are rejected", async (t) => {
   host.send(Buffer.from("binary"));
   assert.equal((await binaryClosed)[0], 1008);
 });
+test("a refused origin socket cannot raise an unhandled error with an oversized message", async (t) => {
+  const bridge = await setup(t);
+  // Field report panel 1: the refusal returns before the socket's error
+  // listener is attached, and ws keeps reading while the socket closes. An
+  // oversized message then escapes as an uncaught exception.
+  const uncaught: unknown[] = [];
+  const onUncaught = (error: unknown): void => {
+    uncaught.push(error);
+  };
+  process.on("uncaughtException", onUncaught);
+  t.after(() => process.removeListener("uncaughtException", onUncaught));
+  const browser = new WebSocket("ws://127.0.0.1:" + bridge.port, {
+    origin: "https://untrusted.example"
+  });
+  browser.on("open", () => {
+    browser.send("x".repeat(2 * 1024 * 1024 + 1));
+  });
+  await once(browser, "close");
+  // The server surfaces a socket error while the close handshake finishes.
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  assert.deepEqual(uncaught, []);
+});
 const mutation: HostBatch = {
   schemaVersion: 1,
   taskId: "transport",

@@ -74,7 +74,8 @@ import {
   type TextSelectorPatch,
   type TextSelectorValue,
   type BatchTextStyle,
-  type ImportAs
+  type ImportAs,
+  pastedImagePath
 } from "./batch";
 import { LIMITS, type AgentError } from "./index";
 import {
@@ -2121,6 +2122,15 @@ export function planProblem(
         "VALIDATION_FAILED",
         op.op +
           " needs a comp-targeted plan: apply createComp in a project plan first, then target {compId, expectRevision} with the new comp's id and its revision from createdCompRevisions.",
+        index
+      );
+    if (
+      (op.op === "createImage" || op.op === "importFile" || op.op === "replaceFootage") &&
+      pastedImagePath(op.file)
+    )
+      return issue(
+        "INVALID_VALUE",
+        "file is a picture pasted into the panel, which is deleted after a day. Ask the user to save it next to the project first, then use that path.",
         index
       );
     if (op.op === "createShape") {

@@ -4121,7 +4121,11 @@ function restoreUntouchedKeys(property, states) {
       );
       property.setTemporalAutoBezierAtKey(index, false);
       property.setTemporalContinuousAtKey(index, false);
-      property.setTemporalEaseAtKey(index, nativeEase(state.incoming), nativeEase(state.outgoing));
+      property.setTemporalEaseAtKey(
+        index,
+        retimeEase(state.incoming, 1),
+        retimeEase(state.outgoing, 1)
+      );
       property.setInterpolationTypeAtKey(index, state.nativeIncoming, state.nativeOutgoing);
     }
   }
@@ -5019,6 +5023,9 @@ function keyIndexAt(property, time) {
 }
 function retimeProperty(property, map, factor) {
   var spatial = spatialValue(property),
+    // Hold-only properties (keyed checkbox controls, camera Depth of Field)
+    // refuse Bezier and any ease write; their keys stay Hold.
+    bezierValid = property.isInterpolationTypeValid(KeyframeInterpolationType.BEZIER),
     states = [],
     order = [],
     later = [],
@@ -5045,16 +5052,18 @@ function retimeProperty(property, map, factor) {
   }
   for (i = 0; i < states.length; i += 1) {
     state = states[i];
-    // Ease first: writing an ease converts linear/hold sides to Bezier. AE
-    // derives the ease of temporal auto-Bezier and roving keys itself.
-    if (!state.text && !state.automatic && !state.roving)
+    // Ease first: writing an ease converts linear/hold sides to Bezier, so the
+    // types are written after it and every key keeps its own type. AE derives
+    // the ease of temporal auto-Bezier and roving keys itself, and properties
+    // that allow no Bezier refuse ease, continuity and auto-Bezier writes.
+    if (!state.text && bezierValid && !state.automatic && !state.roving)
       property.setTemporalEaseAtKey(
         i + 1,
         retimeEase(state.inEase, factor),
         retimeEase(state.outEase, factor)
       );
     property.setInterpolationTypeAtKey(i + 1, state.inType, state.outType);
-    if (!state.text) {
+    if (!state.text && bezierValid) {
       property.setTemporalContinuousAtKey(i + 1, state.continuous);
       property.setTemporalAutoBezierAtKey(i + 1, state.automatic);
     }
@@ -6223,6 +6232,22 @@ function hasCopiedLayer(copiedProps, layerKey) {
     if (own(copiedProps, key) && key.indexOf(layerKey + "/") === 0) return true;
   return false;
 }
+// A native start change moves a layer's markers and keys along, so the
+// preflight models shift by the same delta (setTiming's branch does this
+// inline). Used when copyAnimation timing moves a target layer's start.
+function shiftCopiedTimingModels(identity, delta, markerModels, models, keyStates) {
+  var j, propertyIdentity;
+  if (!delta) return;
+  if (markerModels && own(markerModels, identity))
+    for (j = 0; j < markerModels[identity].length; j += 1) markerModels[identity][j].time += delta;
+  if (!models) return;
+  for (propertyIdentity in models)
+    if (own(models, propertyIdentity) && propertyIdentity.indexOf(identity + "/") === 0) {
+      for (j = 0; j < models[propertyIdentity].length; j += 1) models[propertyIdentity][j] += delta;
+      for (j = 0; j < keyStates[propertyIdentity].length; j += 1)
+        keyStates[propertyIdentity][j].time += delta;
+    }
+}
 function runCopyAnimation(
   op,
   defaultComp,
@@ -6234,7 +6259,10 @@ function runCopyAnimation(
   keyBudgets,
   copiedProps,
   mutate,
-  lockedMap
+  lockedMap,
+  markerModels,
+  models,
+  keyStates
 ) {
   var srcInfo = resolveCopySource(
       op.from,
@@ -6275,7 +6303,10 @@ function runCopyAnimation(
     copiedLayerKey,
     copiedBefore,
     key;
-  var srcTimingKey, srcTimingSource;
+  // An earlier setTiming of the plan has already moved the models by its shift.
+  var srcTimingKey,
+    srcTimingSource,
+    priorShift = 0;
   // The same-plan refusal compares against what EARLIER operations copied, not
   // this operation's own recordings: same-named siblings and overlapping
   // request paths of one copyAnimation must not trip over each other, while an
@@ -6308,12 +6339,20 @@ function runCopyAnimation(
         ) {
           dstTiming = computeTargetTiming(timingModels[srcInfo.refIdentity], dst.comp);
           dstKey = dst.refIdentity ? dst.refIdentity : "$id:" + dst.layer.id;
+          priorShift = own(timingModels, dstKey) ? timingModels[dstKey].shift : 0;
           timingModels[dstKey] = {
             startTime: dstTiming.startTime,
             inPoint: dstTiming.inPoint,
             outPoint: dstTiming.outPoint,
             shift: dst.layer ? dstTiming.startTime - dst.layer.startTime : 0
           };
+          shiftCopiedTimingModels(
+            dstKey,
+            timingModels[dstKey].shift - priorShift,
+            markerModels,
+            models,
+            keyStates
+          );
         }
       }
       if (!mutate && copiedProps) {
@@ -6390,12 +6429,20 @@ function runCopyAnimation(
       dstStart = dstTiming.startTime;
       if (defaultComp && dst.comp.id === defaultComp.id && timingModels) {
         dstKey = dst.refIdentity ? dst.refIdentity : "$id:" + dstLayer.id;
+        priorShift = own(timingModels, dstKey) ? timingModels[dstKey].shift : 0;
         timingModels[dstKey] = {
           startTime: dstTiming.startTime,
           inPoint: dstTiming.inPoint,
           outPoint: dstTiming.outPoint,
           shift: dstTiming.startTime - dstLayer.startTime
         };
+        shiftCopiedTimingModels(
+          dstKey,
+          timingModels[dstKey].shift - priorShift,
+          markerModels,
+          models,
+          keyStates
+        );
       }
     } else {
       dstStart = dstLayer.startTime;
@@ -6535,7 +6582,13 @@ function snapshotSourceEffectParams(group, srcLayer, srcComp, copyKeys, out) {
       keys = snapshotKeyedProp(prop);
     } else {
       try {
-        staticVal = readStaticPropValue(prop);
+        // A keyed parameter read statically (keys: false) must not depend on
+        // where the time indicator sits: read it at the source layer's inPoint,
+        // before expressions, like the keyed snapshot's fixed frame.
+        staticVal =
+          prop.numKeys > 0 && typeof prop.valueAtTime === "function"
+            ? cloneNativeValue(prop.valueAtTime(srcLayer.inPoint, true))
+            : readStaticPropValue(prop);
       } catch (readErr) {
         readable = false;
       }
@@ -7176,6 +7229,9 @@ function preflightBatch(batch) {
     copiedProps = {},
     copiedEffects = {},
     effectOpsState = { count: 0 },
+    // Distinct layers a recolor would change, counted across the whole batch
+    // so an over-large plan is refused in preflight, before any write.
+    recolorChangedIds = [],
     installed = null,
     graph = {},
     mattes = {},
@@ -8044,7 +8100,10 @@ function preflightBatch(batch) {
           copyKeyBudgets,
           copiedProps,
           false,
-          lockedState
+          lockedState,
+          markerModels,
+          models,
+          keyStates
         );
         continue;
       }
@@ -8070,7 +8129,16 @@ function preflightBatch(batch) {
         continue;
       }
       if (op.op === "recolor") {
-        runRecolor(op, comp, targets, deleted, compSelections, null, false, lockedState);
+        runRecolor(
+          op,
+          comp,
+          targets,
+          deleted,
+          compSelections,
+          recolorChangedIds,
+          false,
+          lockedState
+        );
         continue;
       }
       if (op.op === "align" || op.op === "distribute") {
@@ -8867,6 +8935,9 @@ function preflightProject(batch) {
     copiedProps = {},
     copiedEffects = {},
     effectOpsState = { count: 0 },
+    // Distinct layers a recolor would change, counted across the whole batch
+    // so an over-large plan is refused in preflight, before any write.
+    recolorChangedIds = [],
     installed = null,
     originalItems = null,
     compLayerCounts = {},
@@ -9146,7 +9217,7 @@ function preflightProject(batch) {
           );
         }
       } else if (op.op === "replaceFootage") {
-        preflightReplaceFootage(op, simFootageRefs, simFootageExt);
+        preflightReplaceFootage(op, simFootageRefs, simFootageExt, renameGuard, i);
       } else if (op.op === "createImage") {
         preflightImage(op);
         likeInfo = preflightImageLike(op, null, targets, null, {}, compSelections);
@@ -9179,7 +9250,11 @@ function preflightProject(batch) {
           null,
           copyKeyBudgets,
           copiedProps,
-          false
+          false,
+          null,
+          null,
+          null,
+          null
         );
       } else if (op.op === "copyEffects") {
         if (installed === null) installed = installedEffects();
@@ -9200,7 +9275,7 @@ function preflightProject(batch) {
           false
         );
       } else if (op.op === "recolor") {
-        runRecolor(op, null, targets, {}, compSelections, null, false);
+        runRecolor(op, null, targets, {}, compSelections, recolorChangedIds, false);
       }
     } catch (error) {
       error.operationIndex = i;
@@ -9808,17 +9883,28 @@ function configureBatchImageLike(layer, likeLayer, op, opIndex) {
   ) {
     layer.setTrackMatte(likeLayer.trackMatteLayer, likeLayer.trackMatteType);
   }
-  if (op.fit[0] === 0 && likeIsFootage) {
-    coverFactor = Math.max(
-      likeLayer.source.width / layer.source.width,
-      likeLayer.source.height / layer.source.height
-    );
+  if (likeIsFootage) {
+    if (op.fit[0] === 0)
+      coverFactor = Math.max(
+        likeLayer.source.width / layer.source.width,
+        likeLayer.source.height / layer.source.height
+      );
+    // Map the like layer's anchor into the new image's pixels in both cases:
+    // a centred anchor stays centred and others keep their relative place in
+    // the picture. Without a fit box the new image is cover-scaled to the
+    // like layer's size; with one the ratio is the fit factor.
     anchorInfo = {
       newCx: layer.source.width / 2,
       newCy: layer.source.height / 2,
       likeCx: likeLayer.source.width / 2,
       likeCy: likeLayer.source.height / 2,
-      invFactor: 1 / coverFactor
+      invFactor:
+        op.fit[0] === 0
+          ? 1 / coverFactor
+          : Math.min(
+              layer.source.width / likeLayer.source.width,
+              layer.source.height / likeLayer.source.height
+            )
     };
   }
   if (likeLayer.threeDLayer) layer.threeDLayer = true;
@@ -12978,6 +13064,7 @@ function renameGuardBudgetWarning(state, scan) {
 function renameGuardReport(state, op, index, what, oldName, places, total) {
   var shown = places.length < total ? places.length : total,
     text = "",
+    advice,
     i;
   for (i = 0; i < shown; i += 1) text += (i === 0 ? "" : "; ") + places[i];
   if (total > shown) text += "; and " + (total - shown) + " more";
@@ -12999,6 +13086,15 @@ function renameGuardReport(state, op, index, what, oldName, places, total) {
       ". Set the new expression text to repair them.";
     return;
   }
+  if (what === "This replaceSource")
+    advice =
+      ". The layer has no name of its own and takes the new source's; rename it or set the new expression text first.";
+  else if (what === "Replacing this footage item's file")
+    advice =
+      ". The item takes the new file's name; set the new expression text in an earlier plan.";
+  else
+    advice =
+      '. Rename with expressions: "keep" and set the new expression text afterwards, or keep the old name.';
   batchFail(
     "UNSUPPORTED",
     what +
@@ -13012,9 +13108,7 @@ function renameGuardReport(state, op, index, what, oldName, places, total) {
       index +
       "): " +
       text +
-      (what === "This replaceSource"
-        ? ". The layer has no name of its own and takes the new source's; rename it or set the new expression text first."
-        : '. Rename with expressions: "keep" and set the new expression text afterwards, or keep the old name.'),
+      advice,
     index
   );
 }
@@ -13094,11 +13188,10 @@ function checkRenameExpressions(
 // Renaming a comp or footage also renames every layer that uses it as source
 // without its own name (AE follows the source name), so layer("old") quotes
 // break too, with the same rules as the comp-batch rename guard.
-function checkRenameItemExpressions(state, op, index, item) {
+function checkRenameItemExpressions(state, op, index, item, what) {
   var guard = contract.batch.renameGuard,
     scan,
     oldName,
-    what,
     quoted,
     i,
     j,
@@ -13116,11 +13209,11 @@ function checkRenameItemExpressions(state, op, index, item) {
   oldName = String(item.name);
   if (op.name === oldName) return;
   if (item instanceof CompItem) {
-    what = "Renaming this comp";
     quoted = "comps";
+    if (!what) what = "Renaming this comp";
   } else {
-    what = "Renaming this footage item";
     quoted = "footages";
+    if (!what) what = "Renaming this footage item";
   }
   scan = renameGuardScan(state, null);
   // Each expression counts once, however many of its names break.
@@ -13914,6 +14007,12 @@ function runRecolor(
     ident,
     layerCompId,
     k;
+  // While writing, the list stops at the reply's cap: with other operations of
+  // the plan it could pass it, and a longer reply would be refused.
+  function recordChanged(id) {
+    if (changedLayerIds && (!doWrite || changedLayerIds.length < contract.limits.inspectLayers))
+      uniqueId(changedLayerIds, id);
+  }
   function recordCompChanged(cId, lId) {
     if (own(changedByComp, "$" + cId)) uniqueId(changedByComp["$" + cId], lId);
   }
@@ -13934,9 +14033,11 @@ function runRecolor(
     counts[category] += 1;
     compCounts[category] += 1;
     compWrites += 1;
-    if (doWrite && layerObj) {
-      if (changedLayerIds) uniqueId(changedLayerIds, layerObj.id);
-      if (comp) recordCompChanged(comp.id, layerObj.id);
+    if (layerObj) {
+      // Recorded in both passes so preflight refuses a recolor that would
+      // overflow the reply's layer list before anything is written.
+      recordChanged(layerObj.id);
+      if (doWrite && comp) recordCompChanged(comp.id, layerObj.id);
     }
   }
   function recolorColorProp(prop, cId, lId, category, propLabel, layerObj) {
@@ -14257,18 +14358,18 @@ function runRecolor(
     }
     entry = colorMap["$" + hex];
     countWrite("solids", layerObj);
-    if (doWrite) {
-      mainSrc.color = [entry.rgb[0], entry.rgb[1], entry.rgb[2]];
-      // Also record every other matching layer in the chosen comps that uses this solid
-      if (used) {
-        for (uIdx = 0; uIdx < used.length; uIdx += 1) {
-          uComp = used[uIdx];
-          for (lIdx = 1; lIdx <= uComp.numLayers; lIdx += 1) {
-            otherLayer = uComp.layer(lIdx);
-            if (otherLayer.source && otherLayer.source.id === src.id) {
-              if (changedLayerIds) uniqueId(changedLayerIds, otherLayer.id);
-              recordCompChanged(uComp.id, otherLayer.id);
-            }
+    if (doWrite) mainSrc.color = [entry.rgb[0], entry.rgb[1], entry.rgb[2]];
+    // Also record every other matching layer in the chosen comps that uses this
+    // solid; counted in both passes so preflight refuses a too-large recolor
+    // before anything is written.
+    if (used) {
+      for (uIdx = 0; uIdx < used.length; uIdx += 1) {
+        uComp = used[uIdx];
+        for (lIdx = 1; lIdx <= uComp.numLayers; lIdx += 1) {
+          otherLayer = uComp.layer(lIdx);
+          if (otherLayer.source && otherLayer.source.id === src.id) {
+            recordChanged(otherLayer.id);
+            if (doWrite) recordCompChanged(uComp.id, otherLayer.id);
           }
         }
       }
@@ -14433,6 +14534,17 @@ function runRecolor(
     skipped: skipped
   };
   if (skippedTruncated) item.skippedTruncated = true;
+  // The reply's layer lists are capped, so a plan that would change more
+  // layers than fit is refused in preflight, never after a write.
+  if (!doWrite && changedLayerIds && changedLayerIds.length > contract.limits.inspectLayers)
+    fail(
+      "LIMIT_EXCEEDED",
+      "This plan would change more than " +
+        contract.limits.inspectLayers +
+        " different layers; a result lists at most " +
+        contract.limits.inspectLayers +
+        ". Split the work into one plan per comp."
+    );
   return item;
 }
 function textDocHasMultipleStyles(doc) {
@@ -15373,7 +15485,15 @@ function kindChangeRefused(beforeExt, afterExt) {
   if (before === "image" && after === "video") return true;
   return false;
 }
-function preflightReplaceFootage(op, simFootageRefs, simFootageExts) {
+// File.name is URI-encoded in ExtendScript ("my%20logo.png"); item names are not.
+function decodedFileName(file) {
+  try {
+    return decodeURI(file.name);
+  } catch (error) {
+    return String(file.name);
+  }
+}
+function preflightReplaceFootage(op, simFootageRefs, simFootageExts, renameGuard, opIndex) {
   var file = new File(op.file),
     item,
     asEnum,
@@ -15398,8 +15518,23 @@ function preflightReplaceFootage(op, simFootageRefs, simFootageExts) {
     } else if (typeof item.replace !== "function") {
       fail("UNSUPPORTED", "Native FootageItem.replace is unavailable.");
     }
-    if (item.mainSource && item.mainSource.file && typeof item.mainSource.file.name === "string")
+    if (item.mainSource && item.mainSource.file && typeof item.mainSource.file.name === "string") {
       currentExt = importFileExt(item.mainSource.file.name);
+      // Probe 2026-12-27: FootageItem.replace renames an item that still
+      // carries its file's name (layers following the item name change too),
+      // so expressions quoting the old name break like a renameItem would.
+      if (
+        String(item.name) === decodedFileName(item.mainSource.file) &&
+        decodedFileName(file) !== String(item.name)
+      )
+        checkRenameItemExpressions(
+          renameGuard,
+          { item: op.item, name: decodedFileName(file) },
+          opIndex,
+          item,
+          "Replacing this footage item's file"
+        );
+    }
   } else if (!own(simFootageRefs, "$" + op.item.ref)) {
     fail("UNSUPPORTED", "replaceFootage requires a footage item, not a comp or folder.");
   } else {
@@ -15614,7 +15749,11 @@ function applyBatch(batch, result) {
             null,
             {},
             null,
-            true
+            true,
+            null,
+            null,
+            null,
+            null
           );
         else
           copyTargetsReport = runCopyEffects(

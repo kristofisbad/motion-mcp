@@ -2,6 +2,7 @@ import {
   BATCH_CONTRACT,
   PLAN_LIMITS,
   agentError,
+  sceneElementAnchor,
   sceneProblem,
   type ColorRole,
   type Pair,
@@ -297,7 +298,11 @@ export function compileScene(spec: unknown, fonts: string[]): CompiledScene {
     const own = placed.get(element.id)!;
     if (!element.parent) return [round(own[0]), round(own[1])];
     const parent = placed.get(element.parent)!;
-    return [round(own[0] - parent[0]), round(own[1] - parent[1])];
+    // The position value is written in the parent's space, whose origin sits
+    // at the parent's position minus its anchor point; a solid's anchor is its
+    // centre, so the child shifts by it.
+    const anchor = sceneElementAnchor(elements.get(element.parent)!, size);
+    return [round(own[0] - parent[0] + anchor[0]), round(own[1] - parent[1] + anchor[1])];
   };
   const operations: PlanOperation[] = [];
   const owners: string[] = [];

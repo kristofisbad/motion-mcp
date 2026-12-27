@@ -1732,11 +1732,23 @@
         return snapshotProperty(targetProperty(layer, id));
     }
 
+    // Adding or removing an effect invalidates references to the layer's
+    // other effect parameters, so a pose property is looked up again by path.
+    function snapshotAtPath(layer, path) {
+        var snapshot = snapshotProperty(propertyAtPath(layer, path));
+        if (snapshot) {
+            snapshot.layer = layer;
+            snapshot.path = path;
+        }
+        return snapshot;
+    }
+
     function restorePropertySnapshot(snapshot) {
         if (!snapshot) return;
         try {
-            snapshot.property.expression = snapshot.expression;
-            snapshot.property.expressionEnabled = snapshot.enabled;
+            var property = snapshot.path ? propertyAtPath(snapshot.layer, snapshot.path) : snapshot.property;
+            property.expression = snapshot.expression;
+            property.expressionEnabled = snapshot.enabled;
         } catch (error) {}
     }
 
@@ -1847,7 +1859,7 @@
             }
             if (hasPose) {
                 for (var t = 0; t < matchedPose[i].length; t++) {
-                    snapshots.push(snapshotProperty(propertyAtPath(targets[i], matchedPose[i][t].path)));
+                    snapshots.push(snapshotAtPath(targets[i], matchedPose[i][t].path));
                 }
             }
         }
@@ -2019,7 +2031,7 @@
             });
             if (hasPose) {
                 for (var t = 0; t < matchedPose[i].length; t++) {
-                    snapshots.push(snapshotProperty(propertyAtPath(members[i], matchedPose[i][t].path)));
+                    snapshots.push(snapshotAtPath(members[i], matchedPose[i][t].path));
                 }
             }
         }
@@ -2252,6 +2264,15 @@
         return indexes;
     }
 
+    // Checkboxes and dropdowns only hold: one key at the start and one per change.
+    function changedSampleIndexes(values) {
+        var indexes = [0];
+        for (var i = 1; i < values.length; i++) {
+            if (valueDistance(values[i - 1], values[i]) > 0) indexes.push(i);
+        }
+        return indexes;
+    }
+
     function propertyHasKeyInRange(property, start, end) {
         for (var i = 1; i <= property.numKeys; i++) {
             var time = property.keyTime(i);
@@ -2295,6 +2316,7 @@
             times: times,
             values: values,
             tolerance: tolerance,
+            hold: !property.isInterpolationTypeValid(KeyframeInterpolationType.LINEAR),
             expression: String(property.expression || ""),
             expressionEnabled: property.expressionEnabled,
             originalValue: copyValue(property.valueAtTime(times[0], true)),
@@ -2315,10 +2337,14 @@
         return Math.abs(property.keyTime(index) - time) <= 0.0001 ? index : 0;
     }
 
-    function configureLinearKeys(property, times, values) {
+    function configureBakedKeys(property, times, values, hold) {
         for (var i = 0; i < times.length; i++) {
             var index = keyIndexAtTime(property, times[i]);
             if (!index) continue;
+            if (hold) {
+                property.setInterpolationTypeAtKey(index, KeyframeInterpolationType.HOLD, KeyframeInterpolationType.HOLD);
+                continue;
+            }
             property.setInterpolationTypeAtKey(index, KeyframeInterpolationType.LINEAR, KeyframeInterpolationType.LINEAR);
             if (property.isSpatial && values[i] instanceof Array) {
                 var incoming = [];
@@ -2351,7 +2377,7 @@
             values.push(plan.values[indexes[i]]);
         }
         property.setValuesAtTimes(times, values);
-        configureLinearKeys(property, times, values);
+        configureBakedKeys(property, times, values, plan.hold);
         return times.length;
     }
 
@@ -2393,7 +2419,9 @@
             for (var i = 0; i < plans.length; i++) {
                 var plan = plans[i];
                 applied.push(plan);
-                var written = writeBakeCandidate(plan, reducedSampleIndexes(plan.times, plan.values, plan.tolerance));
+                var reduced = plan.hold ? changedSampleIndexes(plan.values) :
+                    reducedSampleIndexes(plan.times, plan.values, plan.tolerance);
+                var written = writeBakeCandidate(plan, reduced);
                 keys += written;
                 if (!bakedValuesMatch(plan)) {
                     // The reduced keys drifted: fall back to one key per frame.

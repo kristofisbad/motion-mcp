@@ -51,7 +51,7 @@ function native() {
     "var op=user.transforms['ADBE Opacity'];op.keys=[" +
       "{time:0,value:0,incoming:'linear',outgoing:'bezier',incomingEase:[new KeyframeEase(0,16.6667)],outgoingEase:[new KeyframeEase(30,40)],label:3}," +
       "{time:10/30,value:50,incoming:'bezier',outgoing:'bezier',incomingEase:[new KeyframeEase(60,25)],outgoingEase:[new KeyframeEase(90,75)],continuous:true,selected:true}," +
-      "{time:20/30,value:100,incoming:'hold',outgoing:'hold',incomingEase:[new KeyframeEase(0,0)],outgoingEase:[new KeyframeEase(0,0)]}];"
+      "{time:20/30,value:100,incoming:'hold',outgoing:'hold',incomingEase:[{speed:0,influence:0}],outgoingEase:[{speed:0,influence:0}]}];"
   );
   const keys = () =>
     JSON.parse(
@@ -285,7 +285,9 @@ for (const [name, setup, op, code] of [
   ],
   [
     "a Bezier side below 0.1 influence",
-    "user.transforms['ADBE Opacity'].keys[1].incomingEase=[new KeyframeEase(0,0.05)];",
+    // Plain literals: AE 26.5 refuses KeyframeEase influence below 0.1, so the
+    // stub's constructor cannot build this illegal state either.
+    "user.transforms['ADBE Opacity'].keys[1].incomingEase=[{speed:0,influence:0.05}];",
     offset,
     "UNSUPPORTED"
   ],
@@ -318,6 +320,76 @@ test("ES3 host leaves marker keys where they are", () => {
   host.evaluate("user.marker.keys=[{time:5/30,value:0}];");
   assert.equal(host.apply([{ op: "offsetKeys", layer: { id: 431 }, frames: 3 }]).status, "ok");
   assert.equal(host.evaluate("Math.round(user.marker.keys[0].time*30)"), 5);
+});
+
+test("ES3 host retimes a hold-only property and keeps its keys Hold", () => {
+  const host = native();
+  // A keyed checkbox-style control (probe 2026-12-27): HOLD is its only valid
+  // interpolation and AE refuses every ease write on it.
+  host.evaluate(
+    "var cb=user.transforms['ADBE Opacity'];cb.holdOnly=true;cb.keys=[" +
+      "{time:0,value:0,incoming:'hold',outgoing:'hold',incomingEase:[{speed:0,influence:33}],outgoingEase:[{speed:0,influence:33}]}," +
+      "{time:10/30,value:1,incoming:'hold',outgoing:'hold',incomingEase:[{speed:0,influence:33}],outgoingEase:[{speed:0,influence:33}]}];"
+  );
+  const result = host.apply([{ op: "offsetKeys", layer: { id: 431 }, frames: 5 }]);
+  assert.equal(result.status, "ok", result.error?.message);
+  // Read types through the property methods: a hold-only key keeps no stored
+  // ease (the host skips the ease write), so the raw-field helper cannot read it.
+  const keys = JSON.parse(
+    host.evaluate(
+      "JSON.stringify(user.transforms['ADBE Opacity'].keys.map(function(k,i){var p=user.transforms['ADBE Opacity'];return [Math.round(k.time*30),p.keyInInterpolationType(i+1),p.keyOutInterpolationType(i+1)];}))"
+    ) as string
+  ) as [number, string, string][];
+  assert.deepEqual(keys, [
+    [5, "hold", "hold"],
+    [15, "hold", "hold"]
+  ]);
+  assert.deepEqual(
+    host.writes().filter((event) => event.endsWith(":ease")),
+    [],
+    "no ease write on a hold-only property"
+  );
+});
+
+test("ES3 host clamps a restored key ease whose read influence is 0", () => {
+  const host = native();
+  // Probe 2026-12-27: a linear/hold side reads influence 0, and KeyframeEase
+  // refuses influence below 0.1. The report's trigger is AE recomputing the
+  // untouched key's linear-side speed when a neighbouring key is written; the
+  // stub has no native recomputation, so the test simulates that one read.
+  host.evaluate(
+    "var prop=user.transforms['ADBE Opacity'];prop.keys=[" +
+      "{time:0,value:0,incoming:'bezier',outgoing:'linear',incomingEase:[{speed:0,influence:50}],outgoingEase:[{speed:20,influence:60}]}," +
+      "{time:10/30,value:50,incoming:'linear',outgoing:'linear',incomingEase:[{speed:0,influence:33}],outgoingEase:[{speed:0,influence:33}]}];" +
+      "var nativeRead=prop.keyOutTemporalEase,nativeWrite=prop.setValueAtTime,recomputed=false;" +
+      "prop.setValueAtTime=function(time,value){recomputed=true;return nativeWrite.call(prop,time,value);};" +
+      "prop.keyOutTemporalEase=function(i){var read=nativeRead.call(prop,i);" +
+      "if(prop.keys[i-1].outgoing==='linear')return[{speed:recomputed?read[0].speed+5:read[0].speed,influence:0}];" +
+      "return read;};"
+  );
+  const result = host.apply([
+    {
+      op: "setKeyframes",
+      layer: { id: 431 },
+      path: ["ADBE Transform Group", "ADBE Opacity"],
+      replace: false,
+      keys: [{ frame: 5, value: 10, interpolation: "linear" }]
+    }
+  ]);
+  assert.equal(result.status, "ok", result.error?.message);
+  // Read the untouched first key directly: the inserted key carries no stored
+  // ease fields, so the raw-field helper cannot map over all keys.
+  const first = JSON.parse(
+    host.evaluate(
+      "JSON.stringify((function(){var p=user.transforms['ADBE Opacity'],k=p.keys[0];" +
+        "return {incoming:p.keyInInterpolationType(1),outgoing:p.keyOutInterpolationType(1)," +
+        "outEase:k.outgoingEase.map(function(e){return [e.speed,e.influence];})};})())"
+    ) as string
+  ) as { incoming: string; outgoing: string; outEase: number[][] };
+  // The untouched key keeps its own types; its restored linear-side ease is
+  // clamped from the read 0 to the writable 0.1.
+  assert.deepEqual([first.incoming, first.outgoing], ["bezier", "linear"]);
+  assert.deepEqual(first.outEase, [[20, 0.1]]);
 });
 
 // Keyed additions write keys like their set forms; static ones do not.

@@ -183,6 +183,8 @@ export type AgentEvent =
       createdLayerIds: number[];
       changedLayerIds: number[];
       undoSteps: number;
+      // A test run of a plan or scene: nothing changed in After Effects.
+      dryRun?: boolean;
       // Bounded error details from result.error (or plain text on error).
       errorCode?: string | null;
       errorMessage?: string | null;
@@ -685,6 +687,7 @@ function toolResult(block: ToolResultBlock, name: string): AgentEvent {
     created: number[] = [],
     changed: number[] = [],
     undoSteps = 0,
+    dryRun = false,
     errorCode: string | null | undefined,
     errorMessage: string | null | undefined,
     partialChanges: boolean | null | undefined;
@@ -704,6 +707,7 @@ function toolResult(block: ToolResultBlock, name: string): AgentEvent {
           warnings = body.warnings.filter((item): item is string => typeof item === "string");
         const data = body.data as { compId?: unknown } | null | undefined;
         const comp = data?.compId ?? body.compId;
+        dryRun = body.dryRun === true || (data as { dryRun?: unknown } | null)?.dryRun === true;
         if (Number.isSafeInteger(comp)) compId = comp as number;
         created = ids(body.createdLayerIds);
         changed = ids(body.changedLayerIds);
@@ -720,7 +724,7 @@ function toolResult(block: ToolResultBlock, name: string): AgentEvent {
         if (Number.isSafeInteger(body.plansApplied)) undoSteps = body.plansApplied as number;
         else if (name === "ae_apply_plan" && (status === "ok" || status === "partial")) {
           const counts = status === "ok" || err?.partialChanges === true;
-          undoSteps = !counts || (data && (data as { dryRun?: unknown }).dryRun === true) ? 0 : 1;
+          undoSteps = !counts || dryRun ? 0 : 1;
         }
         if (name === "ae_build_scene" && body.layers && typeof body.layers === "object")
           created = ids(Object.values(body.layers as Record<string, unknown>));
@@ -749,6 +753,7 @@ function toolResult(block: ToolResultBlock, name: string): AgentEvent {
     createdLayerIds: created,
     changedLayerIds: changed,
     undoSteps,
+    ...(dryRun ? { dryRun } : {}),
     ...(errorCode !== undefined ? { errorCode } : {}),
     ...(errorMessage !== undefined ? { errorMessage } : {}),
     ...(partialChanges !== undefined ? { partialChanges } : {})

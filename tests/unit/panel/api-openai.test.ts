@@ -332,6 +332,42 @@ test("two parallel tool calls with interleaved indexes accumulate cleanly", asyn
   ]);
 });
 
+test("two whole tool calls that share index 0 stay two calls", async () => {
+  const call = (id: string, name: string, args: string) => ({
+    choices: [
+      {
+        delta: {
+          tool_calls: [{ index: 0, id, type: "function", function: { name, arguments: args } }]
+        },
+        finish_reason: null
+      }
+    ]
+  });
+  const turn1 = sse([
+    call("call_a", "ae_inspect_comp", '{"a":1}'),
+    call("call_b", "ae_inspect_layers", '{"b":'),
+    {
+      choices: [
+        {
+          delta: { tool_calls: [{ index: 0, function: { arguments: "2}" } }] },
+          finish_reason: "tool_calls"
+        }
+      ]
+    },
+    "data: [DONE]"
+  ]);
+  const turn2 = sse([
+    { choices: [{ delta: { content: "Done." }, finish_reason: "stop" }] },
+    "data: [DONE]"
+  ]);
+  const s = setupSession(makeConfig(), [() => sseResponse(turn1), () => sseResponse(turn2)]);
+  await s.session.send("inspect");
+  assert.deepEqual(s.calls, [
+    { name: "ae_inspect_comp", input: { a: 1 } },
+    { name: "ae_inspect_layers", input: { b: 2 } }
+  ]);
+});
+
 test("Gemini-style whole tool call without index preserves extra_content and finish_reason stop", async () => {
   const turn1 = sse([
     {

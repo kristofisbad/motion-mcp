@@ -8,6 +8,7 @@ import {
 import {
   BUILD_ID,
   LIMITS,
+  PASTED_IMAGE_FOLDER,
   VERSION,
   agentError,
   frame,
@@ -22,6 +23,7 @@ import { sanitizeDetail, type ConnectionLog } from "./connection-log";
 import { blockFileDrops } from "./drop-guard";
 import { createBusyFlag } from "./host-busy";
 import { createMcpHttpRetry, type McpHttpRetry } from "./mcp-http-retry";
+import { savePastedImage } from "./pasted-image";
 import { startChat, type Chat, type CompEntry, type PanelContext } from "./chat";
 
 // The page's own file picker. CEP's showOpenDialogEx is not used: in After
@@ -553,24 +555,15 @@ try {
         return (await readHost("selectLayers", { compId, layerIds })) !== null;
       },
       saveImage(bytes, extension) {
-        try {
-          const fs = requireNode("fs") as typeof import("node:fs");
-          const os = requireNode("os") as typeof import("node:os");
-          const path = requireNode("path") as typeof import("node:path");
-          const folder = path.join(os.tmpdir(), "ae-motion-agent-refs");
-          fs.mkdirSync(folder, { recursive: true });
-          // Pasted references are temporary: drop the ones older than a day.
-          for (const name of fs.readdirSync(folder)) {
-            const file = path.join(folder, name);
-            if (Date.now() - fs.statSync(file).mtimeMs > 86_400_000)
-              fs.rmSync(file, { force: true });
-          }
-          const file = path.join(folder, "ref-" + Date.now().toString(36) + "." + extension);
-          fs.writeFileSync(file, bytes);
-          return file;
-        } catch {
-          return null;
-        }
+        const os = requireNode("os") as typeof import("node:os");
+        const path = requireNode("path") as typeof import("node:path");
+        return savePastedImage(
+          requireNode("fs") as typeof import("node:fs"),
+          path,
+          path.join(os.tmpdir(), PASTED_IMAGE_FOLDER),
+          bytes,
+          extension
+        );
       }
     }
   });
