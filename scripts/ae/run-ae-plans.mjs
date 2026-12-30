@@ -10,8 +10,6 @@ if (process.argv.slice(2).length !== 1 || process.argv[2] !== "--owner-ready")
   throw new Error(
     "Owner consent is required. Once the owner says ready, pass --owner-ready; do not ask again or require an empty/unsaved project. Tests use only owned scratch comps and never reset, save or close the project."
   );
-if (process.platform === "win32")
-  throw new Error("Run from WSL with the linked ae-extendscript-wsl skill.");
 const runner = resolve(root, ".agents/skills/ae-extendscript-wsl/scripts/run-ae-selftest.mjs");
 const harnesses = [
   "CompiledPlans-SelfTest.jsx",

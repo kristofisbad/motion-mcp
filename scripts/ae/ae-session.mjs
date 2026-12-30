@@ -11,8 +11,15 @@ import { cmdPath, powershellPath } from "../lib/windows-tool-path.mjs";
 // 2027 (installed next to it, unused). The shared runner also defaults to 2026,
 // and requireRunningAe() pins it to the one AE that is actually running.
 export const SUPPORTED_AE = ["2026", "2027"];
-process.env.AE_AFTERFX ??=
-  "/mnt/c/Program Files/Adobe/Adobe After Effects 2026/Support Files/AfterFX.com";
+// AfterFX.com of one install, as this Node sees it: Windows Node or WSL.
+function afterFxPath(year) {
+  const programs =
+    process.platform === "win32"
+      ? (process.env.ProgramFiles ?? "C:\\Program Files")
+      : "/mnt/c/Program Files";
+  return programs + "/Adobe/Adobe After Effects " + year + "/Support Files/AfterFX.com";
+}
+process.env.AE_AFTERFX ??= afterFxPath("2026");
 
 // Exactly one running AfterFX.exe from a supported install; returns its year
 // and process ID and points the runner at that install's AfterFX.com. Never
@@ -38,8 +45,7 @@ export function requireRunningAe() {
         SUPPORTED_AE.join(" or ") +
         " session is required; no project-state gate."
     );
-  process.env.AE_AFTERFX =
-    "/mnt/c/Program Files/Adobe/Adobe After Effects " + year + "/Support Files/AfterFX.com";
+  process.env.AE_AFTERFX = afterFxPath(year);
   return { year, pid: found[0].pid };
 }
 
@@ -59,7 +65,11 @@ export function windowsTemp(useOverride = true) {
   if (legacyRoot !== undefined && (!isAbsolute(legacyRoot) || /[\x00-\x1f]/.test(legacyRoot)))
     throw new Error("AE_WIN_TEMP must be an absolute Windows-writable path");
   const override = useOverride ? legacyRoot : undefined;
-  const raw = override ? command("wslpath", ["-w", override]) : canonical;
+  const raw = !override
+    ? canonical
+    : process.platform === "win32"
+      ? override
+      : command("wslpath", ["-w", override]);
   const wsl = override ?? leaseRoot;
   if (
     !/^[A-Za-z]:[\\/]/.test(raw) ||

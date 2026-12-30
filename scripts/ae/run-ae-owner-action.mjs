@@ -49,8 +49,6 @@ export async function runAeOwnerActionSuite(config) {
     throw new Error(
       "Owner consent is required. Once the owner says ready, pass --owner-ready; do not ask again or require an empty/unsaved project. Tests use only owned scratch comps and never reset, save or close the project."
     );
-  if (process.platform === "win32")
-    throw new Error("Run from WSL with the linked ae-extendscript-wsl skill.");
   const runner = resolve(root, ".agents/skills/ae-extendscript-wsl/scripts/run-ae-selftest.mjs");
   const host = resolve(root, "dist/ae-panel/jsx/host.jsx");
   const ffxDir = resolve(root, "dist/ae-panel/ffx");
