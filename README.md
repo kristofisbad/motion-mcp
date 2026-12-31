@@ -243,9 +243,10 @@ Unsupported state is refused rather than approximated.
 
 ## Development
 
-Development runs from this repository on Windows 11 with WSL, Node.js 22+
-(Windows Node too when querying After Effects from WSL) and unsigned
-development extensions enabled through `PlayerDebugMode=1` in
+Building and the automatic checks run on Linux, macOS or Windows with Node.js
+22+. Installing the panel and querying After Effects need Windows 11, natively
+or through WSL (then with Windows Node too), and unsigned development
+extensions enabled through `PlayerDebugMode=1` in
 `HKCU\Software\Adobe\CSXS.12`. Remove a released install before installing
 the development panel: both use the same extension ID.
 
