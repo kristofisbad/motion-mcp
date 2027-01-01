@@ -244,9 +244,8 @@ Unsupported state is refused rather than approximated.
 ## Development
 
 Building and the automatic checks run on Linux, macOS or Windows with Node.js
-22+. Installing the panel and querying After Effects need Windows 11, natively
-or through WSL (then with Windows Node too), and unsigned development
-extensions enabled through `PlayerDebugMode=1` in
+22+. Installing the panel and querying After Effects need Windows 11 and
+unsigned development extensions enabled through `PlayerDebugMode=1` in
 `HKCU\Software\Adobe\CSXS.12`. Remove a released install before installing
 the development panel: both use the same extension ID.
 
@@ -258,9 +257,8 @@ npm run check             # typecheck, ES3 lint, formatting, build, tests
 ```
 
 The development install writes `pairing.json` (from the ignored
-`.ae-motion-agent-token`) and, for Claude Code in WSL, `agent.json` into the
-panel folder; both win over the user data folder. Builds contain no pairing
-secrets. Other commands:
+`.ae-motion-agent-token`) into the panel folder, which wins over the user data
+folder. Builds contain no pairing secrets. Other commands:
 
 ```sh
 npm run settings -- expressions on    # or off; no argument prints the state
@@ -272,12 +270,9 @@ npm run panel:uninstall               # removes only this tool's CEP folder
 npm run package -- --target win       # signed release (needs ZXPSignCmd)
 ```
 
-From WSL these write to the Windows user data folder. The stdio MCP server
-for clients that run their own process is `node <repo>/scripts/mcp-server.mjs`
+The stdio MCP server for clients that run their own process is `node <repo>/scripts/mcp-server.mjs`
 (`claude mcp add motion-mcp -- node /path/to/motion-mcp/scripts/mcp-server.mjs`;
-Codex, Gemini CLI and Cursor take the same command). If Windows Node is not
-on the Windows PATH, set `AEMOTIONAGENT_WINDOWS_NODE` to its WSL path. Each
-MCP session writes a JSONL audit log (never the token) to the ignored
+Codex, Gemini CLI and Cursor take the same command). Each MCP session writes a JSONL audit log (never the token) to the ignored
 `logs/audit/`; `npm run logs:clean` deletes audit logs and old render files.
 
 Releases are built by `.github/workflows/release.yml` when a `v<version>` tag
