@@ -1,5 +1,5 @@
 // Stage 18 (D37): the providers the panel's API-key backend can use and the
-// key file that names one. Shared by `npm run panel:api-key` (WSL Node), the
+// key file that names one. Shared by `npm run panel:api-key`, the
 // panel's in-process API agent and `dist/api-agent.cjs`. Nothing here prints,
 // logs or returns the key in an error message.
 

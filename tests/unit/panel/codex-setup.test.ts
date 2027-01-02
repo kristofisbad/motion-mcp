@@ -21,11 +21,7 @@ import {
   type CodexDetectFs,
   type CodexPrepFs
 } from "../../../apps/ae-panel/src/agent/codex-detect";
-import {
-  buildPanelAgentConfig,
-  codexConfigToml,
-  panelAgentMessage
-} from "../../../scripts/lib/codex-config.mjs";
+import { codexConfigToml } from "../../../scripts/lib/codex-config.mjs";
 
 function fakeDetectFs(files: string[], settings: Record<string, string> = {}): CodexDetectFs {
   const fileSet = new Set(files);
@@ -292,46 +288,24 @@ test("codexConfigToml writes the full panel config for the loopback HTTP server"
   assert.ok(headersTable > toml.indexOf("bearer_token_env_var"));
 });
 
-test("codexConfigToml writes the command form for the WSL installer", () => {
-  const toml = codexConfigToml({
-    command: "/usr/bin/node",
-    args: ["/home/me/app/scripts/mcp-server.mjs"]
-  });
-  assert.ok(toml.includes('command = "/usr/bin/node"\n'));
-  assert.ok(toml.includes('args = ["/home/me/app/scripts/mcp-server.mjs"]\n'));
-  assert.equal(toml.includes("url = "), false);
-  assert.equal(toml.includes("bearer_token_env_var"), false);
-  assert.equal(toml.includes("http_headers"), false);
-  // The same restrictions as the panel's own config.
-  assert.ok(toml.includes('forced_login_method = "chatgpt"\n'));
-  assert.ok(toml.includes('direct_only_tool_namespaces = ["mcp__motion_mcp"]\n'));
-});
-
 test("codexConfigToml escapes TOML strings and quotes odd keys", () => {
-  const command = 'C:\\Program Files\\OpenAI\\"Codex"\\codex.exe';
-  const args = [
-    "line\nbreak",
-    "tab\there",
-    'quote"inside',
-    "back\\slash",
-    "ctrl\u0001char",
-    "x\u007fchar"
-  ];
-  const toml = codexConfigToml({ command, args });
-  const commandLine = toml.split("\n").find((l) => l.startsWith("command = "))!;
-  const argsLine = toml.split("\n").find((l) => l.startsWith("args = "))!;
+  const url = 'http://127.0.0.1:1/"mcp"\\x';
+  const odd = ["line\nbreak", "tab\there", "ctrl\u0001char", "x\u007fchar"].join("|");
+  const toml = codexConfigToml({ url, tokenEnvVar: "T", headers: { "X-A": odd } });
+  const urlLine = toml.split("\n").find((l) => l.startsWith("url = "))!;
+  const headerLine = toml.split("\n").find((l) => l.startsWith("X-A = "))!;
   // The escapes written here are a subset of JSON string escapes, so JSON.parse
   // decodes them back to the exact input.
-  assert.equal(JSON.parse(commandLine.slice("command = ".length)), command);
-  assert.deepEqual(JSON.parse(argsLine.slice("args = ".length)), args);
+  assert.equal(JSON.parse(urlLine.slice("url = ".length)), url);
+  assert.equal(JSON.parse(headerLine.slice("X-A = ".length)), odd);
   // Control characters never appear literally, only as escapes.
-  assert.equal(argsLine.includes("\u0001"), false);
-  assert.equal(argsLine.includes("\u007f"), false);
-  assert.ok(argsLine.includes(String.raw`\u0001`));
-  assert.ok(argsLine.includes(String.raw`\u007f`));
-  assert.ok(argsLine.includes(String.raw`\n`));
-  assert.ok(argsLine.includes(String.raw`\t`));
-  assert.ok(commandLine.includes(String.raw`\"`));
+  assert.equal(headerLine.includes("\u0001"), false);
+  assert.equal(headerLine.includes("\u007f"), false);
+  assert.ok(headerLine.includes(String.raw`\u0001`));
+  assert.ok(headerLine.includes(String.raw`\u007f`));
+  assert.ok(headerLine.includes(String.raw`\n`));
+  assert.ok(headerLine.includes(String.raw`\t`));
+  assert.ok(urlLine.includes(String.raw`\"`));
   // Header names that are not bare TOML keys are quoted.
   const headers = codexConfigToml({
     url: "http://127.0.0.1:1/mcp",
@@ -343,12 +317,7 @@ test("codexConfigToml escapes TOML strings and quotes odd keys", () => {
 
 test("codexConfigToml refuses incomplete server descriptions", () => {
   assert.throws(() => codexConfigToml(null as never), /needs an MCP server/);
-  assert.throws(() => codexConfigToml({} as never), /needs a command/);
-  assert.throws(() => codexConfigToml({ command: "x" } as never), /string array of args/);
-  assert.throws(
-    () => codexConfigToml({ command: "x", args: [1] } as never),
-    /string array of args/
-  );
+  assert.throws(() => codexConfigToml({} as never), /needs a url/);
   assert.throws(
     () => codexConfigToml({ url: "http://127.0.0.1:1/mcp", tokenEnvVar: "" }),
     /token environment variable/
@@ -445,106 +414,6 @@ test("prepareNativeCodexFiles creates the private folders on a real filesystem",
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
-});
-
-test("buildPanelAgentConfig keeps Claude and Codex independent", () => {
-  const workdir = "/home/me/.cache/ae-motion-agent/agent";
-  assert.deepEqual(
-    buildPanelAgentConfig({
-      claude: "/home/me/.local/bin/claude",
-      mcpConfig: workdir + "/mcp.json",
-      codex: "/home/me/.local/bin/codex",
-      codexHome: "/home/me/.config/ae-motion-agent/codex",
-      workdir
-    }),
-    {
-      workdir,
-      claude: "/home/me/.local/bin/claude",
-      mcpConfig: workdir + "/mcp.json",
-      codex: "/home/me/.local/bin/codex",
-      codexHome: "/home/me/.config/ae-motion-agent/codex"
-    }
-  );
-  // Claude alone: no codex keys; Codex alone: no claude keys; workdir always.
-  assert.deepEqual(
-    buildPanelAgentConfig({
-      claude: "/home/me/.local/bin/claude",
-      mcpConfig: workdir + "/mcp.json",
-      codex: null,
-      codexHome: null,
-      workdir
-    }),
-    { workdir, claude: "/home/me/.local/bin/claude", mcpConfig: workdir + "/mcp.json" }
-  );
-  assert.deepEqual(
-    buildPanelAgentConfig({
-      claude: null,
-      mcpConfig: null,
-      codex: "/home/me/.local/bin/codex",
-      codexHome: "/home/me/.config/ae-motion-agent/codex",
-      workdir
-    }),
-    {
-      workdir,
-      codex: "/home/me/.local/bin/codex",
-      codexHome: "/home/me/.config/ae-motion-agent/codex"
-    }
-  );
-  assert.equal(
-    buildPanelAgentConfig({
-      claude: null,
-      mcpConfig: null,
-      codex: null,
-      codexHome: null,
-      workdir
-    }),
-    null
-  );
-  assert.throws(
-    () =>
-      buildPanelAgentConfig({
-        claude: "/home/me/.local/bin/claude",
-        mcpConfig: null,
-        codex: null,
-        codexHome: null,
-        workdir
-      }),
-    /mcpConfig/
-  );
-  assert.throws(
-    () =>
-      buildPanelAgentConfig({
-        claude: null,
-        mcpConfig: null,
-        codex: "/home/me/.local/bin/codex",
-        codexHome: null,
-        workdir
-      }),
-    /codexHome/
-  );
-});
-
-test("panelAgentMessage names what the installer found", () => {
-  assert.match(panelAgentMessage(null), /Neither Claude Code nor Codex was found in WSL/);
-  assert.match(panelAgentMessage(null), /API-key backend only/);
-  assert.match(
-    panelAgentMessage({
-      workdir: "/w",
-      claude: "/w/claude",
-      mcpConfig: "/w/mcp.json",
-      codex: "/w/codex",
-      codexHome: "/w/codex-home"
-    }),
-    /Found Claude Code and Codex in WSL\./
-  );
-  assert.match(
-    panelAgentMessage({ workdir: "/w", claude: "/w/claude", mcpConfig: "/w/mcp.json" }),
-    /Found Claude Code in WSL; Codex was not found\./
-  );
-  assert.match(
-    panelAgentMessage({ workdir: "/w", codex: "/w/codex", codexHome: "/w/codex-home" }),
-    /Found Codex in WSL; Claude Code was not found\./
-  );
 });
 
 interface RecordedRequest {

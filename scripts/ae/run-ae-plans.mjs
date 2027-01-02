@@ -86,7 +86,7 @@ try {
     review = {
       owner: session.owner,
       leasePath: resolve(
-        session.temp.leaseRoot ?? session.temp.wsl,
+        session.temp.leaseRoot ?? session.temp.folder,
         "figma-to-ae-auto-session.lock"
       ),
       aePid: ae.pid,

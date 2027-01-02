@@ -31,7 +31,7 @@ test("session exposes its exact immutable owner for guarded native helpers", asy
       assert.equal(Reflect.set(session, "owner", { requestId: "foreign" }), false);
       assert.deepEqual(session.owner, JSON.parse(await readFile(f.file, "utf8")));
     },
-    { wsl: f.root, windows: "test-only", leaseRoot: f.root }
+    { folder: f.root, windows: "test-only", leaseRoot: f.root }
   );
   await assert.rejects(readFile(f.file), { code: "ENOENT" });
 });
@@ -55,7 +55,7 @@ test("known completion releases lease even if checks reported failure", async (t
         session.confirmComplete();
         throw new Error("completed assertion failure");
       },
-      { wsl: f.root, windows: "test-only", leaseRoot: f.root }
+      { folder: f.root, windows: "test-only", leaseRoot: f.root }
     ),
     /completed assertion failure/
   );
@@ -70,7 +70,7 @@ test("uncertain in-flight failure retains lease", async (t) => {
         session.markLaunched();
         throw new Error("simulated no report; no actual AE");
       },
-      { wsl: f.root, windows: "test-only", leaseRoot: f.root }
+      { folder: f.root, windows: "test-only", leaseRoot: f.root }
     ),
     /simulated no report/
   );
@@ -78,7 +78,7 @@ test("uncertain in-flight failure retains lease", async (t) => {
 });
 test("a failing release never replaces the run's own error, but fails a successful run", async (t) => {
   const f = await fixture(t);
-  const options = { wsl: f.root, windows: "test-only", leaseRoot: f.root };
+  const options = { folder: f.root, windows: "test-only", leaseRoot: f.root };
   const corrupt = () => writeFile(f.file, JSON.stringify({ ...f.owner, label: "foreign" }));
   await assert.rejects(
     withAeSession(

@@ -79,12 +79,8 @@ for (const path of [
   "\\\\remote\\share\\frame.png",
   "\\\\?\\C:\\frame.png",
   "\\\\.\\C:\\frame.png",
-  "\\\\wsl.localhost\\Ubuntu\\..\\frame.png",
-  "\\\\wsl.localhost\\Ubuntu\\.\\frame.png",
-  "\\\\wsl.localhost\\Ubuntu\\frame.gif",
-  "\\\\wsl.localhost\\frame.png",
-  "\\\\wsl.localhost\\Ubuntu\\home/k\\frame.png",
-  "\\\\wsl$\\Ubuntu\\..\\frame.png",
+  "\\\\wsl.localhost\\Ubuntu\\home\\k\\frame.png",
+  "\\\\wsl$\\Ubuntu\\home\\k\\frame.png",
   42
 ])
   test("readReference refuses the path " + JSON.stringify(path), () => {
@@ -93,31 +89,6 @@ for (const path of [
       (error: { detail?: { code: string } }) => error.detail?.code === "INVALID_VALUE"
     );
   });
-
-test("readReference accepts the two WSL UNC hosts and names them in refusals", () => {
-  const bytes = encodePng(solid(4, 4, BLUE));
-  for (const path of [
-    "\\\\wsl.localhost\\Ubuntu\\home\\k\\frame.png",
-    "\\\\wsl$\\Ubuntu\\home\\k\\frame.png",
-    "\\\\WSL.LOCALHOST\\Ubuntu-22.04\\home\\k\\frame.jpeg"
-  ])
-    assert.deepEqual(
-      [
-        readReference(
-          path,
-          () => bytes,
-          () => bytes.byteLength
-        ).width,
-        path
-      ],
-      [4, path]
-    );
-  assert.throws(
-    () => readReference("\\\\server\\frame.png", () => new Uint8Array()),
-    (error: { detail?: { code: string; message: string } }) =>
-      error.detail?.code === "INVALID_VALUE" && /wsl\.localhost/.test(error.detail.message)
-  );
-});
 
 test("readReference accepts a macOS POSIX PNG path", () => {
   const bytes = encodePng(solid(4, 4, BLUE));

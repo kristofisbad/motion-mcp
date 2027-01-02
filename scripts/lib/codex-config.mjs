@@ -1,8 +1,7 @@
-// Codex configuration for the panel (Stage 2), pure string building shared by
-// the panel bundle and the WSL installer: the config.toml written into the
-// panel's own CODEX_HOME (so the user's ~/.codex settings, AGENTS.md, MCP
-// servers and sign-in stay untouched), and the agent-config assembly the
-// installer writes as agent.json. Checked against Codex 0.155.1.
+// Codex configuration for the panel (Stage 2), pure string building: the
+// config.toml written into the panel's own CODEX_HOME, so the user's ~/.codex
+// settings, AGENTS.md, MCP servers and sign-in stay untouched. Checked against
+// Codex 0.155.1.
 
 // Every Codex capability the panel does not offer, switched off so the model
 // cannot reach shells, browsers or file edits outside the motion-mcp tools.
@@ -54,28 +53,21 @@ function tomlKey(key) {
  * Builds the config.toml for the panel's private CODEX_HOME. `server` is the
  * one MCP server Codex may reach: {url, tokenEnvVar, headers} for the panel's
  * loopback HTTP endpoint (the token itself is never written, only the name of
- * the environment variable the panel sets), or {command, args} for the WSL
- * installer's stdio server.
+ * the environment variable the panel sets).
  */
 export function codexConfigToml(server) {
   if (typeof server !== "object" || server === null)
     throw new Error("codexConfigToml needs an MCP server.");
-  const http = typeof server.url === "string";
-  if (http) {
-    if (typeof server.tokenEnvVar !== "string" || server.tokenEnvVar === "")
-      throw new Error("codexConfigToml needs a token environment variable name.");
-    if (server.headers !== undefined) {
-      if (typeof server.headers !== "object" || server.headers === null)
-        throw new Error("codexConfigToml headers must be an object.");
-      for (const value of Object.values(server.headers))
-        if (typeof value !== "string")
-          throw new Error("codexConfigToml header values must be strings.");
-    }
-  } else {
-    if (typeof server.command !== "string" || server.command === "")
-      throw new Error("codexConfigToml needs a command.");
-    if (!Array.isArray(server.args) || server.args.some((arg) => typeof arg !== "string"))
-      throw new Error("codexConfigToml needs a string array of args.");
+  if (typeof server.url !== "string" || server.url === "")
+    throw new Error("codexConfigToml needs a url.");
+  if (typeof server.tokenEnvVar !== "string" || server.tokenEnvVar === "")
+    throw new Error("codexConfigToml needs a token environment variable name.");
+  if (server.headers !== undefined) {
+    if (typeof server.headers !== "object" || server.headers === null)
+      throw new Error("codexConfigToml headers must be an object.");
+    for (const value of Object.values(server.headers))
+      if (typeof value !== "string")
+        throw new Error("codexConfigToml header values must be strings.");
   }
   const lines = [
     'forced_login_method = "chatgpt"',
@@ -122,61 +114,17 @@ export function codexConfigToml(server) {
     "# schema is larger, so without this setting plans arrive truncated.",
     "tool_input_schema_max_bytes = 200000"
   );
-  if (http) {
-    lines.push(
-      "url = " + tomlString(server.url),
-      // Only the variable name is written; the panel sets the token itself
-      // in the environment when it starts Codex.
-      "bearer_token_env_var = " + tomlString(server.tokenEnvVar)
-    );
-    const headers = server.headers ?? {};
-    const names = Object.keys(headers);
-    if (names.length > 0) {
-      lines.push("", "[mcp_servers.motion-mcp.http_headers]");
-      for (const name of names) lines.push(tomlKey(name) + " = " + tomlString(headers[name]));
-    }
-  } else {
-    lines.push(
-      "command = " + tomlString(server.command),
-      "args = [" + server.args.map((arg) => tomlString(arg)).join(", ") + "]"
-    );
+  lines.push(
+    "url = " + tomlString(server.url),
+    // Only the variable name is written; the panel sets the token itself
+    // in the environment when it starts Codex.
+    "bearer_token_env_var = " + tomlString(server.tokenEnvVar)
+  );
+  const headers = server.headers ?? {};
+  const names = Object.keys(headers);
+  if (names.length > 0) {
+    lines.push("", "[mcp_servers.motion-mcp.http_headers]");
+    for (const name of names) lines.push(tomlKey(name) + " = " + tomlString(headers[name]));
   }
   return lines.join("\n") + "\n";
-}
-
-/**
- * Assembles the agent.json fields from what the installer found in WSL.
- * Claude Code and Codex are independent: either alone gives a config, and
- * workdir is always present. Returns null when neither was found.
- */
-export function buildPanelAgentConfig({ claude, mcpConfig, codex, codexHome, workdir }) {
-  if (claude !== null && mcpConfig === null)
-    throw new Error("mcpConfig is required when Claude Code was found.");
-  if (codex !== null && codexHome === null)
-    throw new Error("codexHome is required when Codex was found.");
-  if (claude === null && codex === null) return null;
-  const config = { workdir };
-  if (claude !== null) {
-    config.claude = claude;
-    config.mcpConfig = mcpConfig;
-  }
-  if (codex !== null) {
-    config.codex = codex;
-    config.codexHome = codexHome;
-  }
-  return config;
-}
-
-/** The installer's closing line: what was found in WSL, in plain words. */
-export function panelAgentMessage(agent) {
-  if (agent === null)
-    return "Neither Claude Code nor Codex was found in WSL; the panel will use the API-key backend only.\n";
-  const found = [];
-  const missing = [];
-  if (typeof agent.claude === "string") found.push("Claude Code");
-  else missing.push("Claude Code");
-  if (typeof agent.codex === "string") found.push("Codex");
-  else missing.push("Codex");
-  if (missing.length === 0) return "Found " + found.join(" and ") + " in WSL.\n";
-  return "Found " + found.join(" and ") + " in WSL; " + missing.join(" and ") + " was not found.\n";
 }

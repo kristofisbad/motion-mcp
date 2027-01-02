@@ -17,7 +17,6 @@ import {
 import { setSkillOn } from "../../../packages/core/src/skills";
 import {
   expressionsOn,
-  migrateSettingsFile,
   readSettingsFile as scriptReadSettingsFile,
   writeSettingsFile
 } from "../../../scripts/lib/settings-path.mjs";
@@ -144,29 +143,9 @@ test("settings-path.mjs mirrors the reader: BOM, damaged vs missing, atomic writ
   }
 });
 
-test("migrateSettingsFile never migrates from a damaged or empty old file", () => {
-  const dir = tempDir("settings-migrate-");
-  try {
-    const oldFile = join(dir, "old.json");
-    const newFile = join(dir, "win", "settings.json");
-    writeFileSync(oldFile, "{not json");
-    assert.equal(migrateSettingsFile(newFile, oldFile), false);
-    assert.equal(existsSync(newFile), false, "no target is created");
-    assert.equal(readFileSync(oldFile, "utf8"), "{not json", "the old file is untouched");
-    writeFileSync(oldFile, "");
-    assert.equal(migrateSettingsFile(newFile, oldFile), false);
-    assert.equal(existsSync(newFile), false);
-    writeFileSync(oldFile, JSON.stringify({ expressions: true, extra: 1 }));
-    assert.equal(migrateSettingsFile(newFile, oldFile), true);
-    assert.deepEqual(JSON.parse(readFileSync(newFile, "utf8")), { expressions: true, extra: 1 });
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-// Spawning the real script needs APPDATA to point at a temp folder; on macOS
-// the script ignores APPDATA and would touch the real home folder, so it is
-// skipped there.
+// Spawning the real script needs the per-user folder to point at a temp one
+// (APPDATA on Windows, XDG_CONFIG_HOME on Linux); macOS has no such setting and
+// the script would touch the real home folder, so it is skipped there.
 test(
   "set-settings prints the damaged message, exits 1 and leaves the file alone",
   { skip: process.platform === "darwin" },
@@ -178,7 +157,7 @@ test(
       const file = join(settingsDir, "settings.json");
       const run = (args: string[]) =>
         spawnSync(process.execPath, [resolve(process.cwd(), "scripts/set-settings.mjs"), ...args], {
-          env: { ...process.env, APPDATA: dir },
+          env: { ...process.env, APPDATA: dir, XDG_CONFIG_HOME: dir },
           encoding: "utf8"
         });
       writeFileSync(file, '{"expressions": true,}\n');

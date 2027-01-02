@@ -170,8 +170,8 @@ interface CodexFakeModel {
   isDefault: boolean;
 }
 interface CodexFake {
-  // "native" detects a binary at startup; "wsl" reads the WSL fields of agent.json.
-  mode?: "native" | "wsl";
+  // "native" detects a binary at startup.
+  mode?: "native";
   account?: () => Promise<{ signedIn: boolean; plan: string | null; error?: string }>;
   models?: () => Promise<{ models: CodexFakeModel[]; error?: string }>;
   login?: (openUrl: (url: string) => void) => {
@@ -219,28 +219,10 @@ function fakeRunner(
     }
   };
   const module = {
-    readAgentConfig: () => {
-      if (!state.subscription) {
-        const err = Object.assign(new Error("ENOENT: no such file or directory"), {
-          code: "ENOENT"
-        });
-        throw err;
-      }
-      return {
-        schemaVersion: 1,
-        claude: "/home/u/.local/bin/claude",
-        mcpConfig: "/home/u/.cache/ae-motion-agent/agent/mcp.json",
-        workdir: "/home/u/.cache/ae-motion-agent/agent",
-        model: null,
-        ...(codex?.mode === "wsl"
-          ? {
-              codex: "/home/u/.local/bin/codex",
-              codexHome: "/home/u/.cache/ae-motion-agent/codex"
-            }
-          : {})
-      };
-    },
-    hasSubscriptionBackend: (cfg: { claude?: string }) => typeof cfg.claude === "string",
+    detectNativeClaude: () =>
+      state.subscription ? "C:\\Users\\me\\.local\\bin\\claude.exe" : null,
+    hasSubscriptionBackend: (cfg: { nativeClaude?: string }) =>
+      typeof cfg.nativeClaude === "string",
     readAskBeforeApplying: () => state.ask.on,
     saveAskBeforeApplying: (on: boolean) => {
       state.ask.on = on;
@@ -320,12 +302,8 @@ function fakeRunner(
     },
     ...(codex
       ? {
-          codexMode: (cfg: { nativeCodex?: string; codex?: string }) =>
-            typeof cfg.nativeCodex === "string" && cfg.nativeCodex
-              ? "native"
-              : codex.mode === "wsl" && typeof cfg.codex === "string"
-                ? "wsl"
-                : null,
+          hasCodex: (cfg: { nativeCodex?: string }) =>
+            typeof cfg.nativeCodex === "string" && cfg.nativeCodex.length > 0,
           detectNativeCodex: () =>
             codex.detect?.() ??
             (codex.mode === "native" ? "C:\\Users\\me\\.local\\bin\\codex.exe" : null),
@@ -1596,19 +1574,13 @@ test("switching to the API key backend fetches the model list on each switch to 
   assert.equal(state.listModelsCalls, 2);
 });
 
-test("corrupt or unreadable agent.json falls back to API-key-only mode", async () => {
-  const { module, state } = fakeRunner(true, MISTRAL_LIST);
-  const corruptRunner = {
-    ...module,
-    readAgentConfig() {
-      throw new SyntaxError("Unexpected token } in JSON");
-    }
-  };
+test("without Claude Code the chat starts on the API key and offers the install page", async () => {
+  const { module, state } = fakeRunner(false, MISTRAL_LIST);
   const { elements } = setup();
   const { startChat } = await import("../../../apps/ae-panel/src/ui/chat");
-  startChat(() => corruptRunner, "C:/ext", { host: fakeHost().host });
+  startChat(() => module, "C:/ext", { host: fakeHost().host });
   await tick();
-  assert.equal(elements["chat-note"]!.textContent, "", "chat stays enabled on corrupt agent.json");
+  assert.equal(elements["chat-note"]!.textContent, "", "chat stays enabled");
   assert.equal(elements.send!.disabled, false);
   assert.equal(state.configs[0]!.backend, "api");
   const account = openMore(elements, "Account");
@@ -2534,14 +2506,12 @@ test("removing API key on a visible thread disables sending and blocks submit", 
   assert.equal(state.sent.length, 1);
 });
 
-test("native Claude Code enables the Claude plan without agent.json", async () => {
+test("native Claude Code enables the Claude plan", async () => {
   const { module } = fakeRunner(false, MISTRAL_LIST);
   let capturedReady: (() => boolean) | undefined;
   const nativeRunner = {
     ...module,
     detectNativeClaude: () => "C:\\Users\\alice\\.local\\bin\\claude.exe",
-    hasSubscriptionBackend: (cfg: { nativeClaude?: string; claude?: string }) =>
-      typeof cfg.nativeClaude === "string" || typeof cfg.claude === "string",
     createAgent: (
       config: Parameters<typeof module.createAgent>[0] & { nativeClaude?: string },
       onEvent: Parameters<typeof module.createAgent>[1],
@@ -2570,13 +2540,6 @@ test("native Claude Code enables the Claude plan without agent.json", async () =
   // Native Claude Code can ask before applying.
   back(elements["more-menu"]!);
   assert.equal(rowOf(elements["more-menu"]!, "Ask before applying").disabled, false);
-
-  // A WSL-only config shows the same row.
-  const wsl = fakeRunner(true, MISTRAL_LIST);
-  const wslSetup = setup();
-  startChat(() => wsl.module, "C:/ext", { host: fakeHost().host });
-  await tick();
-  assert.equal(where(wslSetup.elements), "Claude planThrough Claude Code");
 });
 
 function findAll(root: Node, predicate: (node: Node) => boolean): Node[] {
@@ -3362,7 +3325,6 @@ test("stop deduplicates lines, turn-end error is capped, async attachments drop 
 });
 
 test("the Ask before applying row switches in place, the menu stays open, and /ask toggles it", async () => {
-  // API-key backend: asking is available (WSL cannot ask, see the next test).
   const { module, state } = fakeRunner(false);
   const { elements } = setup();
   const { startChat } = await import("../../../apps/ae-panel/src/ui/chat");
@@ -3439,24 +3401,6 @@ test("a damaged settings file shows the write error and the switch keeps its rea
   popup.children[0]!.click();
   assert.equal(elements["chat-note"]!.hidden, false);
   assert.equal(elements["chat-note"]!.textContent, message);
-});
-
-test("with WSL Claude Code the Ask row is disabled, says what it needs and leaves no mark", async () => {
-  // The default fake agent.json carries the WSL fields: the subscription
-  // backend runs outside the panel and cannot ask.
-  const { module, state } = fakeRunner();
-  const { elements } = setup();
-  const { startChat } = await import("../../../apps/ae-panel/src/ui/chat");
-  // Turned on earlier, for example while an API key was in use.
-  state.ask.on = true;
-  startChat(() => module, "C:/ext", { host: fakeHost().host });
-  assert.equal(elements["more-button"]!.classList.contains("asks"), false);
-  const row = openMore(elements).children[0]!;
-  assert.equal(row.disabled, true);
-  assert.equal(row.getAttribute("aria-checked"), "false");
-  assert.match(row.textContent, /Needs Claude Code on Windows/);
-  row.click();
-  assert.deepEqual(state.ask.saved, [], "a WSL row cannot be switched");
 });
 
 test("a pending approval shows the Apply bar, the intent line and Waiting for you; Skip settles it", async () => {
@@ -4446,22 +4390,6 @@ test("switching stays locked while a reply runs but the pages stay reachable", a
     row.click();
     assert.match(menu.textContent, /Needs Claude Code/);
   }
-});
-
-test("with Codex in WSL the Ask row says it needs Codex on Windows", async () => {
-  const { startChat } = await import("../../../apps/ae-panel/src/ui/chat");
-  const { module, state } = fakeRunner(true, undefined, { mode: "wsl" });
-  state.ask.on = true;
-  const { storage } = storageOf([["ae-motion-agent.backend", "chatgpt"]]);
-  const { elements } = setup();
-  startChat(() => module, "C:/ext", { host: fakeHost().host, storage });
-  assert.equal(state.configs[0]!.backend, "chatgpt");
-  assert.equal(elements["more-button"]!.classList.contains("asks"), false);
-  const row = openMore(elements).children[0]!;
-  assert.equal(row.disabled, true);
-  assert.match(row.textContent, /Needs Codex on Windows/);
-  row.click();
-  assert.deepEqual(state.ask.saved, [], "a WSL row cannot be switched");
 });
 
 test("an open template page unlocks its buttons when the AI's reply ends", async () => {

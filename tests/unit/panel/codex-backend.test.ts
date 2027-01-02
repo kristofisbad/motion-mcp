@@ -1,28 +1,24 @@
 import assert from "node:assert/strict";
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import { EventEmitter } from "node:events";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { test } from "node:test";
-import { wslExe } from "@motion-mcp/core";
 import { codexServer } from "../../../apps/ae-panel/src/agent/codex-backend";
 import {
   codexAccount,
   codexModels,
   createAgent,
-  readAgentConfig,
   type AgentConfig,
   type Spawn
 } from "../../../apps/ae-panel/src/agent/runner";
 
-const wsl: AgentConfig = {
+const codex: AgentConfig = {
   schemaVersion: 1,
   model: null,
-  codex: "/home/u/.local/bin/codex",
-  codexHome: "/home/u/.config/ae-motion-agent/codex",
-  workdir: "/home/u/work"
+  nativeCodex: "C:\\Users\\me\\codex.exe"
 };
 const TOKEN = "a".repeat(64);
 
@@ -49,19 +45,24 @@ function recorder() {
   return { calls, children, spawn };
 }
 
-test("WSL Codex runs with the panel's own CODEX_HOME", () => {
+test("the Account page runs Codex with the panel's own CODEX_HOME and no token", () => {
   const { calls, spawn } = recorder();
-  codexServer(wsl, spawn).spawnServer();
-  assert.equal(calls[0]!.command, wslExe());
-  assert.deepEqual(calls[0]!.args, [
-    "--cd",
-    "/home/u/work",
-    "-e",
-    "env",
-    "CODEX_HOME=/home/u/.config/ae-motion-agent/codex",
-    "/home/u/.local/bin/codex",
-    "app-server"
-  ]);
+  const userDataDir = mkdtempSync(join(tmpdir(), "codex-backend-"));
+  try {
+    const server = codexServer(codex, spawn, { userDataDir });
+    server.spawnServer();
+    assert.equal(server.workdir, join(userDataDir, "codex-workdir"));
+    assert.equal(calls[0]!.command, codex.nativeCodex);
+    assert.deepEqual(calls[0]!.args, ["app-server"]);
+    assert.equal(calls[0]!.env.CODEX_HOME, join(userDataDir, "codex"));
+    assert.equal("MOTION_MCP_TOKEN" in calls[0]!.env, false);
+    assert.throws(
+      () => codexServer({ schemaVersion: 1, model: null }, spawn, { userDataDir }),
+      /Codex was not found/
+    );
+  } finally {
+    rmSync(userDataDir, { recursive: true, force: true });
+  }
 });
 
 test("a native ChatGPT chat gets the token by environment only, and no API key", () => {
@@ -113,7 +114,7 @@ test("a native ChatGPT chat needs the panel's own endpoint", () => {
 
 test("each backend keeps its own model, and ChatGPT needs Codex", () => {
   const { spawn } = recorder();
-  const agent = createAgent({ ...wsl, backend: "chatgpt" }, () => undefined, spawn);
+  const agent = createAgent({ ...codex, backend: "chatgpt" }, () => undefined, spawn);
   agent.setModel("gpt-6-astra");
   assert.equal(agent.model, "gpt-6-astra");
   agent.setBackend("api");
@@ -130,28 +131,29 @@ test("each backend keeps its own model, and ChatGPT needs Codex", () => {
   bare.dispose();
 });
 
-test("account calls run one after the other", async () => {
+test("account calls run one after the other", async (t) => {
   const { calls, children, spawn } = recorder();
-  const account = codexAccount(wsl, spawn);
-  const models = codexModels(wsl, spawn);
+  // These two find the per-user folder themselves, so point it at a temp one.
+  const dir = mkdtempSync(join(tmpdir(), "codex-account-"));
+  const names = ["APPDATA", "HOME", "XDG_CONFIG_HOME"];
+  const before = names.map((name) => process.env[name]);
+  for (const name of names) process.env[name] = dir;
+  t.after(() => {
+    names.forEach((name, i) => {
+      if (before[i] === undefined) delete process.env[name];
+      else process.env[name] = before[i];
+    });
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const account = codexAccount(codex, spawn);
+  const models = codexModels(codex, spawn);
   await new Promise((resolve) => setTimeout(resolve, 10));
   assert.equal(calls.length, 1);
+  assert.ok(calls[0]!.env.CODEX_HOME!.startsWith(dir));
   children[0]!.emit("close", 1);
   assert.equal((await account).error, "Codex stopped.");
   await new Promise((resolve) => setTimeout(resolve, 10));
   assert.equal(calls.length, 2);
   children[1]!.emit("close", 1);
   assert.equal((await models).error, "Codex stopped.");
-});
-
-test("agent.json may name Claude Code, Codex or both, and never a detected binary", () => {
-  const dir = mkdtempSync(join(tmpdir(), "codex-agent-json-"));
-  const read = (value: unknown) => {
-    writeFileSync(join(dir, "agent.json"), JSON.stringify(value));
-    return readAgentConfig(dir);
-  };
-  assert.equal(read(wsl).codex, wsl.codex);
-  assert.throws(() => read({ ...wsl, codexHome: undefined }), /not configured/);
-  assert.throws(() => read({ ...wsl, nativeCodex: "C:\\codex.exe" }), /not configured/);
-  assert.throws(() => read({ schemaVersion: 1, model: null, workdir: "/w" }), /not configured/);
 });

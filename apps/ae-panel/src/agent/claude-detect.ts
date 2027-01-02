@@ -208,13 +208,13 @@ export function prepareNativeClaudeFiles(options: {
   try {
     fs.chmodSync(tmpFile, 0o600);
   } catch {
-    // Windows / drvfs ACLs.
+    // Windows ACLs.
   }
   fs.renameSync(tmpFile, mcpConfig);
   try {
     fs.chmodSync(mcpConfig, 0o600);
   } catch {
-    // Windows / drvfs ACLs.
+    // Windows ACLs.
   }
 
   return { workdir, mcpConfig };

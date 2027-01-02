@@ -1,5 +1,5 @@
 // Shared API-key agent core (Stage 19, D38): runs inside the panel's CEP Node
-// context (in-process, no wsl.exe or separate Node) and also backs the CLI
+// context (in-process, no separate Node) and also backs the CLI
 // entry api-agent.ts. Hosts createAeMcpServer over InMemoryTransport and
 // speaks the same stream-json lines as headless Claude Code.
 import type { ChildProcessWithoutNullStreams } from "node:child_process";

@@ -1,15 +1,11 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { settingsFile } from "../../../packages/core/src/settings";
 import { userDataDir, userPaths } from "../../../packages/core/src/user-paths";
-import {
-  expressionsOn,
-  migrateSettingsFile,
-  resolveSettingsFile
-} from "../../../scripts/lib/settings-path.mjs";
+import { expressionsOn, resolveSettingsFile } from "../../../scripts/lib/settings-path.mjs";
 
 test("userDataDir picks the per-user folder of each platform", () => {
   assert.equal(
@@ -59,7 +55,7 @@ test("userPaths uses the folder's own separator and includes settingsFile and in
   assert.equal(settingsFile("C:\\d\\ae-motion-agent"), "C:\\d\\ae-motion-agent\\settings.json");
 });
 
-test("resolveSettingsFile, migrateSettingsFile and expressionsOn share the per-user folder", () => {
+test("resolveSettingsFile and expressionsOn share the per-user folder", () => {
   assert.equal(
     resolveSettingsFile({
       platform: "win32",
@@ -68,13 +64,8 @@ test("resolveSettingsFile, migrateSettingsFile and expressionsOn share the per-u
     "C:\\Users\\alice\\AppData\\Roaming\\ae-motion-agent\\settings.json"
   );
   assert.equal(
-    resolveSettingsFile({
-      platform: "linux",
-      env: {},
-      appData: "C:\\Users\\alice\\AppData\\Roaming",
-      toLocalPath: (p) => "/mnt/c" + p.slice(2).replace(/\\/g, "/")
-    }),
-    "/mnt/c/Users/alice/AppData/Roaming/ae-motion-agent/settings.json"
+    resolveSettingsFile({ platform: "linux", env: {}, home: "/home/alice" }),
+    "/home/alice/.config/ae-motion-agent/settings.json"
   );
   assert.equal(
     resolveSettingsFile({ platform: "darwin", home: "/Users/alice" }),
@@ -83,21 +74,11 @@ test("resolveSettingsFile, migrateSettingsFile and expressionsOn share the per-u
 
   const dir = mkdtempSync(join(tmpdir(), "ae-settings-mig-"));
   try {
-    const oldFile = join(dir, "old-settings.json");
-    const newFile = join(dir, "win", "settings.json");
-    writeFileSync(oldFile, JSON.stringify({ expressions: true, extra: 1 }) + "\n");
-
-    assert.equal(migrateSettingsFile(newFile, oldFile), true);
-    assert.equal(existsSync(newFile), true);
-    assert.deepEqual(JSON.parse(readFileSync(newFile, "utf8")), { expressions: true, extra: 1 });
-    assert.equal(expressionsOn({}, newFile), true);
-    assert.equal(expressionsOn({ AE_MOTION_EXPRESSIONS: "0" }, newFile), false);
+    const file = join(dir, "settings.json");
+    writeFileSync(file, JSON.stringify({ expressions: true, extra: 1 }) + "\n");
+    assert.equal(expressionsOn({}, file), true);
+    assert.equal(expressionsOn({ AE_MOTION_EXPRESSIONS: "0" }, file), false);
     assert.equal(expressionsOn({ AE_MOTION_EXPRESSIONS: "1" }, join(dir, "missing.json")), true);
-
-    // Second call is a no-op once the target file exists.
-    writeFileSync(oldFile, JSON.stringify({ expressions: false }) + "\n");
-    assert.equal(migrateSettingsFile(newFile, oldFile), false);
-    assert.equal(expressionsOn({}, newFile), true);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

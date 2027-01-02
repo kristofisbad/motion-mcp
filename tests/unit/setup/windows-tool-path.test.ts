@@ -12,71 +12,26 @@ const RELATIVE = "System32\\WindowsPowerShell\\v1.0\\powershell.exe";
 
 test("on Windows the tool path comes from SystemRoot, windir or the default", () => {
   assert.equal(
-    windowsToolPath(RELATIVE, { platform: "win32", env: { SystemRoot: "D:\\Win" } }),
+    windowsToolPath(RELATIVE, { env: { SystemRoot: "D:\\Win" } }),
     "D:\\Win\\System32\\WindowsPowerShell\\v1.0\\powershell.exe"
   );
   assert.equal(
-    windowsToolPath(RELATIVE, { platform: "win32", env: { windir: "E:\\Windows" } }),
+    windowsToolPath(RELATIVE, { env: { windir: "E:\\Windows" } }),
     "E:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe"
   );
   assert.equal(
-    windowsToolPath(RELATIVE, { platform: "win32", env: {} }),
+    windowsToolPath(RELATIVE, { env: {} }),
     "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe"
   );
 });
 
-test("in WSL the tool is found under /mnt/<drive> without asking wslpath", () => {
-  let asked = false;
-  const found = powershellPath({
-    platform: "linux",
-    env: {},
-    exists: (path) => path === "/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe",
-    wslpath: () => {
-      asked = true;
-      return "/mnt/c";
-    }
-  });
-  assert.equal(found, "/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe");
-  assert.equal(asked, false);
-});
-
-test("in WSL a nonstandard mount comes from wslpath when /mnt/<drive> is absent", () => {
-  const found = powershellPath({
-    platform: "linux",
-    env: { SystemRoot: "C:\\Windows" },
-    exists: (path) => path === "/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe",
-    wslpath: (windowsPath) => {
-      assert.equal(windowsPath, "c:\\");
-      return "/c";
-    }
-  });
-  assert.equal(found, "/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe");
-});
-
-test("the system drive letter is honoured and the bare name is the last resort", () => {
+test("the PowerShell and cmd paths follow the same system folder", () => {
+  const env = { SystemRoot: "D:\\Win" };
   assert.equal(
-    cmdPath({
-      platform: "linux",
-      env: { SystemRoot: "D:\\Win" },
-      exists: (path) => path === "/mnt/d/Win/System32/cmd.exe"
-    }),
-    "/mnt/d/Win/System32/cmd.exe"
+    powershellPath({ env }),
+    "D:\\Win\\System32\\WindowsPowerShell\\v1.0\\powershell.exe"
   );
-  assert.equal(
-    powershellPath({ platform: "linux", env: {}, exists: () => false }),
-    "powershell.exe"
-  );
-  assert.equal(
-    powershellPath({
-      platform: "linux",
-      env: {},
-      exists: () => false,
-      wslpath: () => {
-        throw new Error("not WSL");
-      }
-    }),
-    "powershell.exe"
-  );
+  assert.equal(cmdPath({ env }), "D:\\Win\\System32\\cmd.exe");
 });
 
 test("no script spawns PowerShell or cmd by bare name any more", () => {

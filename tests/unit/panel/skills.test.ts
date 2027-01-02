@@ -181,7 +181,7 @@ test("a changed skill set restarts the idle assistant with the same session", as
   const calls: string[][] = [];
   const events: AgentEvent[] = [];
   const agent = createAgent(
-    { schemaVersion: 1, claude: "/c", mcpConfig: "/m", workdir: "/w", model: null },
+    { schemaVersion: 1, nativeClaude: "C:\\claude.exe", model: null },
     (event) => events.push(event),
     ((_: string, args: string[]) => {
       calls.push(args);
@@ -189,7 +189,13 @@ test("a changed skill set restarts the idle assistant with the same session", as
       return children[children.length - 1];
     }) as never,
     undefined,
-    { skills: paths }
+    {
+      skills: paths,
+      isMcpHttpReady: () => true,
+      readToken: () => "f".repeat(64),
+      userDataDir: "C:\\data",
+      fs: { mkdirSync() {}, writeFileSync() {}, chmodSync() {}, renameSync() {} }
+    }
   );
   const reply = async (lines: unknown[]) => {
     for (const line of lines)

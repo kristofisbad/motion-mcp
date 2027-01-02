@@ -1,5 +1,6 @@
 export interface AeTemp {
-  wsl: string;
+  /** The temp folder; `windows` is the same path with forward slashes. */
+  folder: string;
   windows: string;
   leaseRoot?: string;
   legacyRoot?: string;

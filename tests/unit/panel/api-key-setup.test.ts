@@ -1,16 +1,11 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import {
-  cleanupOldWslKeyFiles,
-  currentKeyFile,
-  resolveKeyFile,
-  writeKeyFileAtomically
-} from "../../../scripts/lib/api-key-path.mjs";
+import { resolveKeyFile, writeKeyFileAtomically } from "../../../scripts/lib/api-key-path.mjs";
 import { setupApiKey } from "../../../scripts/lib/api-key-setup.mjs";
-import { parseKeyFile, PROVIDERS, serializeKeyFile } from "../../../scripts/lib/api-providers.mjs";
+import { PROVIDERS } from "../../../scripts/lib/api-providers.mjs";
 
 const FAKE_ANTHROPIC_KEY = "sk-ant-FAKEKEY0123456789abcdef012345";
 const FAKE_OTHER_KEY = "sk-FAKEOTHERKEY0123456789abcdef";
@@ -202,22 +197,6 @@ test("setupApiKey fails without writing after three bad provider answers", async
   assert.equal(run.getWritten(), null);
 });
 
-test("currentKeyFile prefers api-key.json over legacy anthropic-api-key", () => {
-  const home = mkdtempSync(join(tmpdir(), "ae-key-home-"));
-  const dir = join(home, ".config/ae-motion-agent");
-  const nextPath = join(dir, "api-key.json");
-  const legacyPath = join(dir, "anthropic-api-key");
-
-  assert.equal(currentKeyFile(home), nextPath);
-
-  mkdirSync(dir, { recursive: true });
-  writeFileSync(legacyPath, FAKE_ANTHROPIC_KEY);
-  assert.equal(currentKeyFile(home), legacyPath);
-
-  writeFileSync(nextPath, "{}");
-  assert.equal(currentKeyFile(home), nextPath);
-});
-
 test("setupApiKey re-asks out-of-range numeric model choices and fails after three tries", async () => {
   const fetchImpl = (async () =>
     new Response(
@@ -262,26 +241,21 @@ test("setupApiKey re-asks out-of-range numeric model choices and fails after thr
   assert.equal(JSON.parse(customAnt.getWritten()!).model, "claude-sonnet-5-5");
 });
 
-test("writeKeyFileAtomically writes 0600, leaves no tmp file, and removes legacy file", () => {
+test("writeKeyFileAtomically writes 0600, and leaves no tmp file", () => {
   const home = mkdtempSync(join(tmpdir(), "ae-key-atomic-"));
   const dir = join(home, ".config/ae-motion-agent");
   const keyFile = join(dir, "api-key.json");
-  const legacyFile = join(dir, "anthropic-api-key");
 
-  mkdirSync(dir, { recursive: true });
-  writeFileSync(legacyFile, FAKE_ANTHROPIC_KEY);
-
-  const out = writeKeyFileAtomically('{"provider":"openai"}', keyFile, legacyFile);
+  const out = writeKeyFileAtomically('{"provider":"openai"}', keyFile);
   assert.equal(out, keyFile);
   assert.equal(existsSync(keyFile), true);
   assert.equal(existsSync(keyFile + ".tmp"), false);
-  assert.equal(existsSync(legacyFile), false);
   if (process.platform !== "win32") {
     assert.equal(statSync(keyFile).mode & 0o777, 0o600);
   }
 });
 
-test("resolveKeyFile targets the per-user folder using injected APPDATA on Windows/WSL and Application Support on macOS", () => {
+test("resolveKeyFile targets the per-user folder using APPDATA on Windows and Application Support on macOS", () => {
   assert.equal(
     resolveKeyFile({
       platform: "win32",
@@ -291,102 +265,9 @@ test("resolveKeyFile targets the per-user folder using injected APPDATA on Windo
   );
   assert.equal(
     resolveKeyFile({
-      platform: "linux",
-      env: {},
-      appData: "C:\\Users\\alice\\AppData\\Roaming",
-      toLocalPath: (p) => "/mnt/c" + p.slice(2).replace(/\\/g, "/")
-    }),
-    "/mnt/c/Users/alice/AppData/Roaming/ae-motion-agent/api-key.json"
-  );
-  assert.equal(
-    resolveKeyFile({
-      platform: "linux",
-      env: { APPDATA: "/mnt/c/Users/alice/AppData/Roaming" }
-    }),
-    "/mnt/c/Users/alice/AppData/Roaming/ae-motion-agent/api-key.json"
-  );
-  assert.equal(
-    resolveKeyFile({
       platform: "darwin",
       home: "/Users/alice"
     }),
     "/Users/alice/Library/Application Support/ae-motion-agent/api-key.json"
-  );
-});
-
-test("setupApiKey offers to keep an existing WSL fallback key and never prints it", async () => {
-  const fallbackKeyConfig = parseKeyFile(
-    serializeKeyFile({
-      provider: "mistral",
-      key: FAKE_OTHER_KEY,
-      model: "mistral-large-latest"
-    })
-  );
-  const printed: string[] = [];
-  let written: string | null = null;
-  const keepResult = await setupApiKey({
-    ask: async () => "",
-    askHidden: async () => {
-      throw new Error("should not ask for key");
-    },
-    print: (text) => printed.push(text),
-    fetch: (async () => {
-      throw new Error("should not fetch");
-    }) as typeof globalThis.fetch,
-    writeKeyFile: (text) => {
-      written = text;
-      return "/mnt/c/Users/alice/AppData/Roaming/ae-motion-agent/api-key.json";
-    },
-    fallbackKeyConfig
-  });
-  assert.equal(keepResult.provider, "mistral");
-  assert.equal(keepResult.model, "mistral-large-latest");
-  assert.equal(JSON.parse(written!).key, FAKE_OTHER_KEY);
-  assert.equal(printed.join("").includes(FAKE_OTHER_KEY), false);
-
-  // Declining the fallback proceeds through the normal setup flow.
-  let writtenNew: string | null = null;
-  const answers = ["n", providerNumber("anthropic"), ""];
-  await setupApiKey({
-    ask: async () => answers.shift()!,
-    askHidden: async () => FAKE_ANTHROPIC_KEY,
-    print: () => undefined,
-    fetch: (async () => {
-      throw new Error("unexpected fetch");
-    }) as typeof globalThis.fetch,
-    writeKeyFile: (text) => {
-      writtenNew = text;
-      return "/tmp/new-key.json";
-    },
-    fallbackKeyConfig
-  });
-  assert.equal(JSON.parse(writtenNew!).provider, "anthropic");
-});
-
-test("cleanupOldWslKeyFiles deletes old WSL and legacy key files after migration", () => {
-  const dir = mkdtempSync(join(tmpdir(), "ae-key-cleanup-"));
-  const target = join(dir, "win", "api-key.json");
-  const oldWsl = join(dir, "wsl-api-key.json");
-  const legacy = join(dir, "anthropic-api-key");
-  writeKeyFileAtomically('{"ok":true}\n', target, null);
-  writeFileSync(oldWsl, "old-secret");
-  writeFileSync(legacy, "legacy-secret");
-
-  assert.equal(cleanupOldWslKeyFiles(target, [oldWsl, legacy]), true);
-  assert.equal(existsSync(target), true);
-  assert.equal(existsSync(oldWsl), false);
-  assert.equal(existsSync(legacy), false);
-  assert.equal(cleanupOldWslKeyFiles(target, [oldWsl, legacy]), false);
-});
-
-test("resolveKeyFile throws a readable error when Windows %APPDATA% is unavailable", () => {
-  assert.throws(
-    () =>
-      resolveKeyFile({
-        platform: "linux",
-        env: {},
-        readAppData: () => ""
-      }),
-    /Windows %APPDATA% is unavailable/
   );
 });

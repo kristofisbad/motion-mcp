@@ -195,13 +195,13 @@ export function prepareNativeCodexFiles(options: {
   try {
     fs.chmodSync(tmpFile, 0o600);
   } catch {
-    // Windows / drvfs ACLs.
+    // Windows ACLs.
   }
   fs.renameSync(tmpFile, configFile);
   try {
     fs.chmodSync(configFile, 0o600);
   } catch {
-    // Windows / drvfs ACLs.
+    // Windows ACLs.
   }
 
   return { codexHome, workdir };

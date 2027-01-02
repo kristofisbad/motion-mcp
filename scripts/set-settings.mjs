@@ -4,7 +4,6 @@
 import {
   damagedSettingsMessage,
   expressionsOn,
-  migrateSettingsFile,
   readSettingsFile,
   resolveSettingsFile,
   writeSettingsFile
@@ -23,8 +22,6 @@ try {
   process.stderr.write((error instanceof Error ? error.message : String(error)) + "\n");
   process.exit(1);
 }
-
-migrateSettingsFile(settingsFile);
 
 // A damaged file is never overwritten: say so and stop, whatever was asked.
 const read = readSettingsFile(settingsFile);

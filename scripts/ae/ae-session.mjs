@@ -11,12 +11,8 @@ import { cmdPath, powershellPath } from "../lib/windows-tool-path.mjs";
 // 2027 (installed next to it, unused). The shared runner also defaults to 2026,
 // and requireRunningAe() pins it to the one AE that is actually running.
 export const SUPPORTED_AE = ["2026", "2027"];
-// AfterFX.com of one install, as this Node sees it: Windows Node or WSL.
 function afterFxPath(year) {
-  const programs =
-    process.platform === "win32"
-      ? (process.env.ProgramFiles ?? "C:\\Program Files")
-      : "/mnt/c/Program Files";
+  const programs = process.env.ProgramFiles ?? "C:\\Program Files";
   return programs + "/Adobe/Adobe After Effects " + year + "/Support Files/AfterFX.com";
 }
 process.env.AE_AFTERFX ??= afterFxPath("2026");
@@ -59,31 +55,17 @@ export function windowsTemp(useOverride = true) {
   const canonical = command(cmdPath(), ["/c", "echo %TEMP%"]);
   if (!/^[A-Za-z]:[\\/]/.test(canonical) || /[\x00-\x1f]/.test(canonical))
     throw new Error("Cannot determine the Windows temp folder for After Effects");
-  const leaseRoot =
-    process.platform === "win32" ? canonical : command("wslpath", ["-u", canonical]);
   const legacyRoot = process.env.AE_WIN_TEMP;
   if (legacyRoot !== undefined && (!isAbsolute(legacyRoot) || /[\x00-\x1f]/.test(legacyRoot)))
     throw new Error("AE_WIN_TEMP must be an absolute Windows-writable path");
-  const override = useOverride ? legacyRoot : undefined;
-  const raw = !override
-    ? canonical
-    : process.platform === "win32"
-      ? override
-      : command("wslpath", ["-w", override]);
-  const wsl = override ?? leaseRoot;
-  if (
-    !/^[A-Za-z]:[\\/]/.test(raw) ||
-    !isAbsolute(wsl) ||
-    !isAbsolute(leaseRoot) ||
-    /[\x00-\x1f]/.test(raw + wsl + leaseRoot)
-  )
-    throw new Error("Invalid Windows temp mapping");
+  const folder = (useOverride ? legacyRoot : undefined) || canonical;
+  if (!/^[A-Za-z]:[\\/]/.test(folder)) throw new Error("Invalid Windows temp folder");
   // Staging overrides must never create a second coordination root for the same AE.
   return {
-    wsl: resolve(wsl),
-    windows: raw.replace(/\\/g, "/"),
-    leaseRoot: resolve(leaseRoot),
-    legacyRoot: resolve(legacyRoot ?? leaseRoot)
+    folder: resolve(folder),
+    windows: folder.replace(/\\/g, "/"),
+    leaseRoot: resolve(canonical),
+    legacyRoot: resolve(legacyRoot ?? canonical)
   };
 }
 
@@ -138,12 +120,12 @@ export async function acquireAeLease(temp, owner, legacyRoot = temp) {
 // Legacy probes are wrapped before their preparation/launch. Only a caller that
 // has verified completion, cleanup and any asynchronous outputs may mark safe.
 export async function withAeSession(label, run, temp = windowsTemp(false)) {
-  await mkdir(temp.wsl, { recursive: true });
-  const owner = Object.freeze({ requestId: randomUUID(), workspace: resolve(temp.wsl), label });
+  await mkdir(temp.folder, { recursive: true });
+  const owner = Object.freeze({ requestId: randomUUID(), workspace: resolve(temp.folder), label });
   const release = await acquireAeLease(
-    temp.leaseRoot ?? temp.wsl,
+    temp.leaseRoot ?? temp.folder,
     owner,
-    temp.legacyRoot ?? temp.wsl
+    temp.legacyRoot ?? temp.folder
   );
   if (release === undefined)
     throw new Error(

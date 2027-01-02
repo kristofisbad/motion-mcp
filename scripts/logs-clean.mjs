@@ -29,7 +29,7 @@ const audit = await clean(join(root, "logs/audit"), (name) => name.endsWith(".js
 const lines = ["Removed " + audit + " audit log file(s)."];
 let temp;
 try {
-  temp = windowsTemp(false).wsl;
+  temp = windowsTemp(false).folder;
 } catch {
   lines.push("Windows %TEMP% is unavailable; render and cancel files were not checked.");
 }

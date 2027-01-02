@@ -136,7 +136,7 @@ test("InPanelChild routes user lines through MCP tools and emits stream-json wit
       (ev) => events.push(ev),
       ((cmd: string) => {
         spawnCalls.push(cmd);
-        throw new Error("should not spawn wsl.exe");
+        throw new Error("should not spawn Claude Code");
       }) as never,
       (opts) => {
         activeChild = new InPanelChild({
@@ -166,7 +166,7 @@ test("InPanelChild routes user lines through MCP tools and emits stream-json wit
     agent.send("check status");
     await turnDone;
 
-    assert.equal(spawnCalls.length, 0, "API backend never spawns wsl.exe");
+    assert.equal(spawnCalls.length, 0, "API backend never spawns Claude Code");
     assert.equal(agent.busy, false);
     assert.ok(agent.sessionId);
     assert.ok(events.some((e) => e.type === "started" && e.provider === "mistral"));

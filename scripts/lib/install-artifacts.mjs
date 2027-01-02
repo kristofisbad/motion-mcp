@@ -16,27 +16,8 @@ const files = [
   "CSXS/manifest.xml"
 ];
 export const PANEL_FILES = files;
-// agent (optional): the panel chat runner's WSL paths, written as agent.json.
-export async function installPanel({
-  source,
-  userCepRoot,
-  otherCepRoots = [],
-  token,
-  agent = null
-}) {
+export async function installPanel({ source, userCepRoot, otherCepRoots = [], token }) {
   if (!/^[a-f0-9]{64}$/.test(token)) throw new Error("Invalid pairing token.");
-  const wslPath = (value) => typeof value === "string" && /^\/[^\0\r\n]*$/.test(value);
-  if (
-    agent !== null &&
-    !(
-      wslPath(agent.workdir) &&
-      // Claude Code, Codex or both.
-      (agent.claude !== undefined || agent.codex !== undefined) &&
-      (agent.claude === undefined || (wslPath(agent.claude) && wslPath(agent.mcpConfig))) &&
-      (agent.codex === undefined || (wslPath(agent.codex) && wslPath(agent.codexHome)))
-    )
-  )
-    throw new Error("Invalid panel agent configuration.");
   for (const file of files)
     if (!(await lstat(join(source, file))).isFile())
       throw new Error("Build the complete panel before installing.");
@@ -98,19 +79,6 @@ export async function installPanel({
       JSON.stringify({ schemaVersion: 1, port: 38422, token }) + "\n",
       { mode: 0o600 }
     );
-    if (agent !== null)
-      await writeFile(
-        join(staging, "agent.json"),
-        JSON.stringify({
-          schemaVersion: 1,
-          ...(agent.claude === undefined
-            ? {}
-            : { claude: agent.claude, mcpConfig: agent.mcpConfig }),
-          ...(agent.codex === undefined ? {} : { codex: agent.codex, codexHome: agent.codexHome }),
-          workdir: agent.workdir,
-          model: null
-        }) + "\n"
-      );
     if (exists) {
       await rename(destination, backup);
       moved = true;

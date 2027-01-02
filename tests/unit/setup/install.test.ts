@@ -105,32 +105,6 @@ test("pairing is private, stable, and never silently rotated on corruption", asy
   assert.equal(await readFile(path, "utf8"), "broken");
 });
 
-test("installer writes the panel agent configuration atomically and validates it", async (t) => {
-  const f = await fixture(t);
-  const agent = {
-    claude: "/home/u/.local/bin/claude",
-    mcpConfig: "/home/u/.cache/ae-motion-agent/agent/mcp.json",
-    workdir: "/home/u/.cache/ae-motion-agent/agent"
-  };
-  const path = await installPanel({ source: f.source, userCepRoot: f.user, token: f.token, agent });
-  assert.deepEqual(JSON.parse(await readFile(join(path, "agent.json"), "utf8")), {
-    schemaVersion: 1,
-    ...agent,
-    model: null
-  });
-  await assert.rejects(
-    installPanel({
-      source: f.source,
-      userCepRoot: f.user,
-      token: f.token,
-      agent: { ...agent, claude: "claude; rm -rf /" }
-    }),
-    /Invalid panel agent configuration/
-  );
-  // Without Claude Code no agent.json is written (panel uses the API-key backend).
-  const plain = await installPanel({ source: f.source, userCepRoot: f.user, token: f.token });
-  await assert.rejects(readFile(join(plain, "agent.json"), "utf8"));
-});
 test("uninstaller removes only our installed extension", async (t) => {
   const f = await fixture(t);
   assert.equal(await uninstallPanel({ userCepRoot: f.user }), null);

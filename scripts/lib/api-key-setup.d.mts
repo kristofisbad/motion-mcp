@@ -7,7 +7,6 @@ export interface SetupApiKeyOptions {
   fetch: typeof globalThis.fetch;
   writeKeyFile(text: string): Promise<string | void> | string | void;
   keyFilePath?: string;
-  fallbackKeyConfig?: KeyConfig | null;
 }
 
 export interface SetupApiKeyResult {

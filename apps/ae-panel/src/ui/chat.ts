@@ -456,14 +456,13 @@ export function startChat(
     return button;
   }
   // An on/off choice, switched in place while the menu stays open.
-  function switchRow(label: string, on: boolean, run: () => void, blocked = ""): Item {
+  function switchRow(label: string, on: boolean, run: () => void): Item {
     const button = make("button", "item switch-row") as HTMLButtonElement;
     button.type = "button";
     button.setAttribute("role", "menuitemcheckbox");
     button.setAttribute("aria-checked", String(on));
-    button.appendChild(blocked ? words(label, blocked) : make("span", "label", label));
+    button.appendChild(make("span", "label", label));
     button.appendChild(make("span", "switch"));
-    button.disabled = blocked !== "";
     button.addEventListener("click", (event) => {
       event.stopPropagation();
       if (!button.disabled) run();
@@ -701,27 +700,9 @@ export function startChat(
     refill(panel, fill);
     if (failure !== null) panel.appendChild(make("p", "menu-note warn", failure));
   }
-  // How the panel runs Codex for this configuration, when it can at all.
-  function codexModeOf(): "native" | "wsl" | null {
-    const mode = runner?.codexMode;
-    if (!mode || agentConfig === null) return null;
-    return mode(agentConfig);
-  }
-  // The current backend runs in WSL: its MCP server sits outside the panel and
-  // cannot ask before applying.
-  function wslSubscription(): boolean {
-    const backend = agent?.backend ?? "subscription";
-    if (backend === "api" || agentConfig === null) return false;
-    if (backend === "chatgpt") return codexModeOf() === "wsl";
-    if (typeof agentConfig.nativeClaude === "string" && agentConfig.nativeClaude) return false;
-    return runner?.hasSubscriptionBackend?.(agentConfig) === true;
-  }
-  // What the disabled Ask row says it needs.
-  function wslNote(): string {
-    if (!wslSubscription()) return "";
-    return (agent?.backend ?? "subscription") === "chatgpt"
-      ? "Needs Codex on Windows"
-      : "Needs Claude Code on Windows";
+  // Codex was found on this computer.
+  function codexReady(): boolean {
+    return agentConfig !== null && runner?.hasCodex?.(agentConfig) === true;
   }
   function readSkillsSafe(): ReturnType<(typeof RunnerModule)["readSkills"]> {
     return runner?.readSkills ? runner.readSkills() : [];
@@ -1159,7 +1140,7 @@ export function startChat(
   }
   // A quiet dot on "⋯" while the panel asks before it applies.
   function showAsk(): void {
-    const on = !wslSubscription() && readAskSafe();
+    const on = readAskSafe();
     if (on) el["more-button"].classList.add("asks");
     else el["more-button"].classList.remove("asks");
     const label = on ? "Settings (asks before applying)" : "Settings";
@@ -1173,11 +1154,8 @@ export function startChat(
   function openMoreMenu(panel: Item): void {
     openPage = "more";
     panel.appendChild(
-      switchRow(
-        "Ask before applying",
-        !wslSubscription() && readAskSafe(),
-        () => saveSwitch(panel, openMoreMenu, () => saveAskSafe(!readAskSafe())),
-        wslNote()
+      switchRow("Ask before applying", readAskSafe(), () =>
+        saveSwitch(panel, openMoreMenu, () => saveAskSafe(!readAskSafe()))
       )
     );
     const expressions = readExpressionsSafe();
@@ -1248,8 +1226,7 @@ export function startChat(
   }
   function refreshCodexAccount(): Promise<RunnerModule.CodexAccount | null> {
     const read = runner?.codexAccount;
-    if (!read || agentConfig === null || codexModeOf() === null)
-      return Promise.resolve(codexAccountCache);
+    if (!read || agentConfig === null || !codexReady()) return Promise.resolve(codexAccountCache);
     if (codexAccountRead !== null && codexAccountRead.generation === codexAccountGeneration)
       return codexAccountRead.promise;
     const generation = codexAccountGeneration;
@@ -1276,13 +1253,11 @@ export function startChat(
   }
   function codexSignedIn(): boolean {
     const account = codexAccountCache;
-    return (
-      codexModeOf() !== null && account !== null && account.signedIn && account.error === undefined
-    );
+    return codexReady() && account !== null && account.signedIn && account.error === undefined;
   }
   // The ChatGPT row's second line and whether it shows as a warning.
   function codexAbout(): { text: string; warn: boolean } {
-    if (codexModeOf() === null) return { text: "Not installed", warn: false };
+    if (!codexReady()) return { text: "Not installed", warn: false };
     const account = codexAccountCache;
     if (account === null) return { text: "Checking…", warn: false };
     if (account.error) return { text: account.error, warn: true };
@@ -1302,7 +1277,7 @@ export function startChat(
     const backend = agent?.backend ?? "subscription";
     const claudeAvailable =
       agentConfig !== null && runner !== null && runner.hasSubscriptionBackend(agentConfig);
-    const codexInstalled = codexModeOf() !== null;
+    const codexInstalled = codexReady();
     const signedIn = codexSignedIn();
     const about = codexAbout();
     panel.appendChild(backRow("Account", () => openSubmenu(panel, openMoreMenu)));
@@ -3032,21 +3007,14 @@ export function startChat(
       }
     }
   }
-  let agentConfig: ReturnType<typeof RunnerModule.readAgentConfig> | null = null;
+  let agentConfig: RunnerModule.AgentConfig | null = null;
   function createAgent(): void {
     const mine = ++generation;
-    let config: RunnerModule.AgentConfig;
-    try {
-      config = runner!.readAgentConfig(extensionPath);
-    } catch {
-      // Missing, unreadable or invalid agent.json: fall back to API-key-only
-      // mode (subscription backend disabled).
-      config = { schemaVersion: 1, model: null };
-    }
     const nativeClaude = runner!.detectNativeClaude?.() ?? null;
     const nativeCodex = runner!.detectNativeCodex?.() ?? null;
     agentConfig = {
-      ...config,
+      schemaVersion: 1,
+      model: null,
       extensionPath,
       ...(nativeClaude ? { nativeClaude } : {}),
       ...(nativeCodex ? { nativeCodex } : {})
@@ -3059,7 +3027,7 @@ export function startChat(
     // A remembered plan whose client is missing falls back like today; the
     // ChatGPT plan needs Codex.
     const backend: RunnerModule.Backend | null =
-      remembered === "chatgpt" && codexModeOf() === null
+      remembered === "chatgpt" && !codexReady()
         ? null
         : remembered === "subscription" && !subscriptionAvailable
           ? null
@@ -3280,9 +3248,8 @@ export function startChat(
     },
     {
       cmd: "/ask",
-      hint: () => wslNote() || (readAskSafe() ? "On" : "Off"),
+      hint: () => (readAskSafe() ? "On" : "Off"),
       run: () => {
-        if (wslSubscription()) return;
         try {
           saveAskSafe(!readAskSafe());
         } catch (error) {

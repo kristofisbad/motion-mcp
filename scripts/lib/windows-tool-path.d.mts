@@ -1,21 +1,6 @@
-export function windowsToolPath(
-  relative: string,
-  options?: {
-    platform?: string;
-    env?: Record<string, string | undefined>;
-    exists?: (path: string) => boolean;
-    wslpath?: (windowsPath: string) => string;
-  }
-): string;
-export function powershellPath(options?: {
-  platform?: string;
+export interface ToolPathOptions {
   env?: Record<string, string | undefined>;
-  exists?: (path: string) => boolean;
-  wslpath?: (windowsPath: string) => string;
-}): string;
-export function cmdPath(options?: {
-  platform?: string;
-  env?: Record<string, string | undefined>;
-  exists?: (path: string) => boolean;
-  wslpath?: (windowsPath: string) => string;
-}): string;
+}
+export function windowsToolPath(relative: string, options?: ToolPathOptions): string;
+export function powershellPath(options?: ToolPathOptions): string;
+export function cmdPath(options?: ToolPathOptions): string;

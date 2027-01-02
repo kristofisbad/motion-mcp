@@ -1,9 +1,8 @@
-// The ChatGPT backend (Stage 2): starts the user's own Codex CLI, natively or
-// in WSL, for the chat and for the Account page. Codex always runs with the
-// panel's own CODEX_HOME, so the user's ~/.codex rules, skills, MCP servers and
-// sign-in stay out of the panel and the panel's sign-in stays out of theirs.
+// The ChatGPT backend (Stage 2): starts the user's own Codex CLI for the
+// chat and for the Account page. Codex always runs with the panel's own
+// CODEX_HOME, so the user's ~/.codex rules, skills, MCP servers and sign-in
+// stay out of the panel and the panel's sign-in stays out of theirs.
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
-import { wslExe } from "@motion-mcp/core";
 import {
   listCodexModels,
   logoutCodex,
@@ -20,16 +19,9 @@ import type { AgentConfig, Spawn } from "./runner";
 export type { CodexAccount, CodexLogin, CodexModelList };
 export const CODEX_CLIENT_VERSION = "1";
 
-export type CodexMode = "native" | "wsl" | null;
-export function codexMode(config: AgentConfig): CodexMode {
-  if (typeof config.nativeCodex === "string" && config.nativeCodex.length > 0) return "native";
-  if (
-    typeof config.codex === "string" &&
-    typeof config.codexHome === "string" &&
-    typeof config.workdir === "string"
-  )
-    return "wsl";
-  return null;
+/** Codex was found on this computer. */
+export function hasCodex(config: AgentConfig): boolean {
+  return typeof config.nativeCodex === "string" && config.nativeCodex.length > 0;
 }
 
 export interface CodexServerOptions {
@@ -40,7 +32,7 @@ export interface CodexServerOptions {
 }
 export interface CodexServer {
   spawnServer: () => ChildProcessWithoutNullStreams;
-  /** The folder a chat runs in; WSL already starts there. */
+  /** The folder a chat runs in. */
   workdir: string;
 }
 /** How to start `codex app-server` for this configuration. */
@@ -49,28 +41,7 @@ export function codexServer(
   spawn: Spawn,
   options: CodexServerOptions = {}
 ): CodexServer {
-  const mode = codexMode(config);
-  if (mode === null) throw new Error("Codex was not found.");
-  if (mode === "wsl") {
-    const workdir = config.workdir!;
-    return {
-      workdir,
-      spawnServer: () =>
-        spawn(
-          wslExe(),
-          [
-            "--cd",
-            workdir,
-            "-e",
-            "env",
-            "CODEX_HOME=" + config.codexHome!,
-            config.codex!,
-            "app-server"
-          ],
-          { windowsHide: true }
-        )
-    };
-  }
+  if (!hasCodex(config)) throw new Error("Codex was not found.");
   const { codexHome, workdir } = prepareNativeCodexFiles({
     ...(options.userDataDir ? { userDataDir: options.userDataDir } : {}),
     ...(options.fs ? { fs: options.fs } : {})

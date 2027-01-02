@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { test } from "node:test";
 import { MCP_HTTP_PORT } from "@motion-mcp/contracts";
-import { wslExe, readClaudePathSetting } from "@motion-mcp/core";
+import { readClaudePathSetting } from "@motion-mcp/core";
 import {
   CLAUDE_MD_EXCLUDES,
   buildNativeMcpConfig,
@@ -19,12 +19,9 @@ import {
 import {
   PANEL_PROMPT,
   TOOL_PREFIX,
-  claudeArgs,
   createAgent,
   hasSubscriptionBackend,
   nativeClaudeArgs,
-  readAgentConfig,
-  subscriptionMode,
   type AgentConfig,
   type ApiSpawn,
   type Spawn
@@ -376,34 +373,15 @@ test("prepareNativeClaudeFiles writes claudeMdExcludes and atomic 0600 mcp.json"
   }
 });
 
-test("subscription fallback order: native > WSL > API-only, and agent.json rejects nativeClaude", () => {
-  const wslFields = {
-    claude: "/home/u/.local/bin/claude",
-    mcpConfig: "/home/u/.cache/ae-motion-agent/agent/mcp.json",
-    workdir: "/home/u/.cache/ae-motion-agent/agent"
-  };
+test("a found Claude Code is the subscription backend, without one only the API key is left", () => {
   const nativePath = "C:\\Users\\alice\\.local\\bin\\claude.exe";
-
-  const both: AgentConfig = {
-    schemaVersion: 1,
-    nativeClaude: nativePath,
-    ...wslFields,
-    model: null
-  };
-  const nativeOnly: AgentConfig = { schemaVersion: 1, nativeClaude: nativePath, model: null };
-  const wslOnly: AgentConfig = { schemaVersion: 1, ...wslFields, model: null };
+  const native: AgentConfig = { schemaVersion: 1, nativeClaude: nativePath, model: null };
   const apiOnly: AgentConfig = { schemaVersion: 1, model: null };
-
-  assert.equal(subscriptionMode(both), "native");
-  assert.equal(hasSubscriptionBackend(both), true);
-  assert.equal(subscriptionMode(nativeOnly), "native");
-  assert.equal(hasSubscriptionBackend(nativeOnly), true);
-  assert.equal(subscriptionMode(wslOnly), "wsl");
-  assert.equal(hasSubscriptionBackend(wslOnly), true);
-  assert.equal(subscriptionMode(apiOnly), null);
+  assert.equal(hasSubscriptionBackend(native), true);
   assert.equal(hasSubscriptionBackend(apiOnly), false);
+  assert.equal(createAgent(apiOnly, () => undefined).backend, "api");
+  assert.throws(() => nativeClaudeArgs(apiOnly, "C:\\mcp.json", null), /not configured/);
 
-  // Native wins over WSL when both are present.
   const calls: {
     command: string;
     args: string[];
@@ -415,7 +393,7 @@ test("subscription fallback order: native > WSL > API-only, and agent.json rejec
   };
   const dir = mkdtempSync(join(tmpdir(), "claude-native-run-"));
   try {
-    const agent = createAgent(both, () => undefined, spawn, undefined, {
+    const agent = createAgent(native, () => undefined, spawn, undefined, {
       isMcpHttpReady: () => true,
       readToken: () => FAKE_TOKEN,
       userDataDir: dir
@@ -431,26 +409,6 @@ test("subscription fallback order: native > WSL > API-only, and agent.json rejec
     assert.equal(calls[0]!.args[calls[0]!.args.indexOf("--mcp-config") + 1], join(dir, "mcp.json"));
   } finally {
     rmSync(dir, { recursive: true, force: true });
-  }
-
-  // WSL fallback keeps wsl.exe and byte-identical args.
-  const wslCalls: { command: string; args: string[] }[] = [];
-  const wslSpawn: Spawn = (command, args) => {
-    wslCalls.push({ command, args });
-    return new FakeChild() as never;
-  };
-  const wslAgent = createAgent(wslOnly, () => undefined, wslSpawn);
-  wslAgent.send("fade in");
-  assert.equal(wslCalls[0]!.command, wslExe());
-  assert.deepEqual(wslCalls[0]!.args, claudeArgs(wslOnly, null));
-
-  // agent.json must reject stored nativeClaude.
-  const cfgDir = mkdtempSync(join(tmpdir(), "agent-cfg-native-"));
-  try {
-    writeFileSync(join(cfgDir, "agent.json"), JSON.stringify(both));
-    assert.throws(() => readAgentConfig(cfgDir), /not configured/);
-  } finally {
-    rmSync(cfgDir, { recursive: true, force: true });
   }
 });
 

@@ -935,13 +935,16 @@ test("the runner parses the adapter's output through createAgent", async () => {
   const events: AgentEvent[] = [];
   const config: AgentConfig = {
     schemaVersion: 1,
-    claude: "/home/u/.local/bin/claude",
-    mcpConfig: "/home/u/mcp.json",
-    workdir: "/home/u/work",
+    nativeClaude: "C:\\claude.exe",
     model: null
   };
   const spawn = (() => child) as unknown as Spawn;
-  const agent = createAgent(config, (event) => events.push(event), spawn);
+  const agent = createAgent(config, (event) => events.push(event), spawn, undefined, {
+    isMcpHttpReady: () => true,
+    readToken: () => "f".repeat(64),
+    userDataDir: "C:\\data",
+    fs: { mkdirSync() {}, writeFileSync() {}, chmodSync() {}, renameSync() {} }
+  });
   const waitFor = async (predicate: () => boolean, what: string) => {
     for (let i = 0; i < 200; i++) {
       if (predicate()) return;

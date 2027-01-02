@@ -5,17 +5,15 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { test } from "node:test";
-import { wslExe } from "@motion-mcp/core";
 import {
   approveTemplateFile,
-  claudeArgs,
   createAgent,
   deleteTemplateFile,
   exportTemplateFile,
   hasSubscriptionBackend,
   importTemplateFile,
   listModels,
-  readAgentConfig,
+  nativeClaudeArgs,
   readKeyFileBytes,
   readTemplate,
   readTemplates,
@@ -43,21 +41,20 @@ import {
 import { thinkingLevelsForModel } from "../../../apps/ae-panel/src/agent/thinking";
 import { serializeKeyFile } from "../../../scripts/lib/api-providers.mjs";
 
-const apiConfig: AgentConfig = {
-  schemaVersion: 1,
-  claude: "/home/u/.local/bin/claude",
-  mcpConfig: "/home/u/.cache/ae-motion-agent/agent/mcp.json",
-  workdir: "/home/u/.cache/ae-motion-agent/agent",
-  node: "/home/u/.nvm/bin/node",
-  apiAgent: "/home/u/repo/scripts/api-agent.mjs",
-  model: null
-};
-const config: AgentConfig = {
-  schemaVersion: 1,
-  claude: "/home/u/.local/bin/claude",
-  mcpConfig: "/home/u/.cache/ae-motion-agent/agent/mcp.json",
-  workdir: "/home/u/.cache/ae-motion-agent/agent",
-  model: null
+const CLAUDE = "C:\\Users\\alice\\.local\\bin\\claude.exe";
+const MCP_CONFIG = "C:\\Users\\alice\\AppData\\Roaming\\ae-motion-agent\\mcp.json";
+const config: AgentConfig = { schemaVersion: 1, nativeClaude: CLAUDE, model: null };
+// What the panel passes in: its own endpoint runs, and no real file is written.
+const nativeOptions = {
+  isMcpHttpReady: () => true,
+  readToken: () => "f".repeat(64),
+  userDataDir: "C:\\Users\\alice\\AppData\\Roaming\\ae-motion-agent",
+  fs: {
+    mkdirSync() {},
+    writeFileSync() {},
+    chmodSync() {},
+    renameSync() {}
+  } satisfies NativePrepFs
 };
 class FakeChild extends EventEmitter {
   stdin = new PassThrough();
@@ -88,7 +85,7 @@ function harness() {
     children.push(child);
     return child;
   }) as unknown as Spawn;
-  const agent = createAgent(config, (event) => events.push(event), spawn);
+  const agent = createAgent(config, (event) => events.push(event), spawn, undefined, nativeOptions);
   return { agent, children, calls, events };
 }
 const tick = () => new Promise((resolve) => setImmediate(resolve));
@@ -148,8 +145,9 @@ const turn = (session: string) => [
 ];
 
 test("claude arguments allow only the motion-mcp tools and no shell", () => {
-  const args = claudeArgs(config, null);
-  assert.deepEqual(args.slice(0, 5), ["--cd", config.workdir, "-e", config.claude, "-p"]);
+  const args = nativeClaudeArgs(config, MCP_CONFIG, null);
+  assert.equal(args[0], "-p");
+  assert.equal(args[args.indexOf("--mcp-config") + 1], MCP_CONFIG);
   assert.equal(args[args.indexOf("--tools") + 1], "");
   assert.equal(args[args.indexOf("--allowedTools") + 1], "mcp__motion-mcp__*");
   assert.equal(args[args.indexOf("--permission-mode") + 1], "dontAsk");
@@ -160,17 +158,17 @@ test("claude arguments allow only the motion-mcp tools and no shell", () => {
   assert.equal(args[args.indexOf("--setting-sources") + 1], "project");
   assert.ok(args.includes("--disable-slash-commands"));
   assert.ok(!args.includes("--resume"));
-  assert.deepEqual(claudeArgs(config, "abc").slice(-2), ["--resume", "abc"]);
-  assert.deepEqual(claudeArgs({ ...config, model: "claude-opus-5-5" }, null).slice(-2), [
-    "--model",
-    "claude-opus-5-5"
-  ]);
+  assert.deepEqual(nativeClaudeArgs(config, MCP_CONFIG, "abc").slice(-2), ["--resume", "abc"]);
+  assert.deepEqual(
+    nativeClaudeArgs({ ...config, model: "claude-opus-5-5" }, MCP_CONFIG, null).slice(-2),
+    ["--model", "claude-opus-5-5"]
+  );
 });
 
 test("a turn streams text, plan and render results, then ends", async () => {
   const { agent, children, calls, events } = harness();
   agent.send("  center the title  ");
-  assert.equal(calls[0]!.command, wslExe());
+  assert.equal(calls[0]!.command, CLAUDE);
   assert.equal(agent.busy, true);
   assert.throws(() => agent.send("again"), /still working/);
   const message = JSON.parse(children[0]!.written[0]!);
@@ -316,28 +314,12 @@ test("a failed turn and a spawn error both end the turn with a message", async (
   await tick();
   assert.deepEqual(events.at(-1), { type: "turn-end", ok: false, error: "The turn failed." });
   agent.send("again");
-  children[0]!.emit("error", new Error("wsl.exe not found"));
+  children[0]!.emit("error", new Error("claude.exe not found"));
   assert.match(
     (events.at(-1) as { error: string }).error,
-    /Could not start the assistant: wsl.exe not found/
+    /Could not start the assistant: claude.exe not found/
   );
   assert.equal(agent.busy, false);
-});
-
-test("agent config accepts only absolute WSL paths and a safe model name", () => {
-  const dir = mkdtempSync(join(tmpdir(), "agent-config-"));
-  const write = (value: unknown) => writeFileSync(join(dir, "agent.json"), JSON.stringify(value));
-  write(config);
-  assert.deepEqual(readAgentConfig(dir), config);
-  for (const bad of [
-    { ...config, claude: "claude" },
-    { ...config, workdir: "/tmp/x\nrm -rf /" },
-    { ...config, model: "opus; rm" },
-    { ...config, schemaVersion: 2 }
-  ]) {
-    write(bad);
-    assert.throws(() => readAgentConfig(dir), /not configured/);
-  }
 });
 
 test("stream starts report thinking, writing and the tool being written", async () => {
@@ -431,8 +413,8 @@ test("only a plan that changed AE counts as an undo step", async () => {
   assert.deepEqual(steps, [0, 1]);
 });
 
-test("api backend uses the in-process child without spawning wsl.exe", async () => {
-  const wslCalls: { command: string; args: string[] }[] = [];
+test("api backend uses the in-process child without spawning Claude Code", async () => {
+  const claudeCalls: { command: string; args: string[] }[] = [];
   const apiCalls: {
     isBridgeReady?: () => boolean;
     extensionPath: string;
@@ -442,7 +424,7 @@ test("api backend uses the in-process child without spawning wsl.exe", async () 
   }[] = [];
   const apiChildren: FakeChild[] = [];
   const spawn = ((command: string, args: string[]) => {
-    wslCalls.push({ command, args });
+    claudeCalls.push({ command, args });
     return new FakeChild();
   }) as unknown as Spawn;
   const apiSpawn: ApiSpawn = (opts) => {
@@ -463,7 +445,7 @@ test("api backend uses the in-process child without spawning wsl.exe", async () 
   agent.setModel("mistral-large-latest");
   agent.setEffort("high");
   agent.send("go");
-  assert.equal(wslCalls.length, 0, "no wsl.exe spawn on the API backend");
+  assert.equal(claudeCalls.length, 0, "no process spawned on the API backend");
   // Without the panel's word that its own bridge runs, no token may be sent.
   assert.equal(apiCalls[0]!.isBridgeReady!(), false);
   for (const call of apiCalls) delete call.isBridgeReady;
@@ -506,7 +488,13 @@ test("each backend keeps its own model and setModel follows the backend's rules"
     apiChildren.push(child);
     return child as never;
   };
-  const agent = createAgent({ ...config, backend: "api" }, () => undefined, spawn, apiSpawn);
+  const agent = createAgent(
+    { ...config, backend: "api" },
+    () => undefined,
+    spawn,
+    apiSpawn,
+    nativeOptions
+  );
   assert.equal(agent.backend, "api");
   assert.equal(agent.model, null);
   // Any id the provider accepts, not only the four Claude models.
@@ -529,12 +517,12 @@ test("each backend keeps its own model and setModel follows the backend's rules"
   assert.equal(agent.model, "mistral-large-latest");
   agent.send("again");
   assert.deepEqual(apiCalls[1], { model: "mistral-large-latest" });
-  // Back on the subscription the Claude model is passed to Claude Code via wsl.exe.
+  // Back on the subscription the Claude model is passed to Claude Code.
   apiChildren[1]!.emitLines([{ type: "result", subtype: "success", is_error: false }]);
   await tick();
   agent.setBackend("subscription");
   agent.send("third");
-  assert.equal(calls[0]!.command, wslExe());
+  assert.equal(calls[0]!.command, CLAUDE);
   assert.deepEqual(calls[0]!.args.slice(-2), ["--model", "claude-sonnet-5-5"]);
 });
 
@@ -555,7 +543,7 @@ test("switching to the api backend restarts the process and starts a new session
     apiChildren.push(child);
     return child as never;
   };
-  const agent = createAgent(config, () => undefined, spawn, apiSpawn);
+  const agent = createAgent(config, () => undefined, spawn, apiSpawn, nativeOptions);
   assert.equal(agent.backend, "subscription");
   agent.send("first");
   children[0]!.emitLines([
@@ -572,7 +560,7 @@ test("switching to the api backend restarts the process and starts a new session
   assert.equal(agent.sessionId, null);
   await tick();
   agent.send("second");
-  assert.equal(calls.length, 1, "api backend does not spawn wsl.exe");
+  assert.equal(calls.length, 1, "api backend does not spawn Claude Code");
   assert.deepEqual(apiCalls, [{ resume: null }]);
   // Back to the subscription: Claude Code arguments, again without --resume.
   apiChildren[0]!.emitLines([
@@ -581,36 +569,17 @@ test("switching to the api backend restarts the process and starts a new session
   await tick();
   agent.setBackend("subscription");
   agent.send("third");
-  assert.deepEqual(calls[1]!.args, claudeArgs(config, null));
+  assert.deepEqual(calls[1]!.args, nativeClaudeArgs(config, MCP_CONFIG, null));
 });
 
 test("a backend change is refused while busy and when subscription is not configured", async () => {
   const standalone = createAgent({ schemaVersion: 1, model: null }, () => undefined);
   assert.throws(() => standalone.setBackend("subscription"), /not configured/);
   const spawn = (() => new FakeChild()) as unknown as Spawn;
-  const busy = createAgent(config, () => undefined, spawn);
+  const busy = createAgent(config, () => undefined, spawn, undefined, nativeOptions);
   busy.send("go");
   assert.throws(() => busy.setBackend("api"), /after the current reply/);
   assert.equal(busy.backend, "subscription");
-});
-
-test("agent config accepts node and apiAgent paths and rejects a stored backend", () => {
-  const dir = mkdtempSync(join(tmpdir(), "agent-config-"));
-  const write = (value: unknown) => writeFileSync(join(dir, "agent.json"), JSON.stringify(value));
-  write(apiConfig);
-  assert.deepEqual(readAgentConfig(dir), apiConfig);
-  for (const bad of [
-    { ...apiConfig, backend: "api" },
-    { ...apiConfig, backend: "subscription" },
-    { ...apiConfig, apiModel: "mistral-large-latest" },
-    { ...apiConfig, apiModel: null },
-    { ...apiConfig, node: "node" },
-    { ...apiConfig, apiAgent: "scripts/api-agent.mjs" },
-    { ...apiConfig, node: "/usr/bin/node\nx".replace("\\n", "\n") }
-  ]) {
-    write(bad);
-    assert.throws(() => readAgentConfig(dir), /not configured/);
-  }
 });
 
 test("the panel prompt lists every covered owner action, so no capabilities lookup is needed", () => {
@@ -795,21 +764,17 @@ test("listModels handles unreadable key file, provider error and timeout", async
   assert.equal(typed.provider, null);
 });
 
-test("claudeArgs passes user instructions as one --append-system-prompt element and omits non-Anthropic effort", () => {
-  const config: AgentConfig = {
-    schemaVersion: 1,
-    claude: "/usr/local/bin/claude",
-    mcpConfig: "/tmp/mcp.json",
-    workdir: "/tmp/work",
-    model: null,
-    effort: "on"
-  };
-  const args = claudeArgs(config, null, "Use 30 fps.");
+test("nativeClaudeArgs passes user instructions as one --append-system-prompt element and omits non-Anthropic effort", () => {
+  const withEffort: AgentConfig = { ...config, effort: "on" };
+  const args = nativeClaudeArgs(withEffort, MCP_CONFIG, null, "Use 30 fps.");
   const flagIdx = args.indexOf("--append-system-prompt");
   assert.ok(flagIdx >= 0);
   assert.equal(args[flagIdx + 1], USER_INSTRUCTIONS_HEADER + "\nUse 30 fps.");
   assert.equal(args.includes("--effort"), false);
-  assert.equal(claudeArgs(config, null, "   \n  ").includes("--append-system-prompt"), false);
+  assert.equal(
+    nativeClaudeArgs(withEffort, MCP_CONFIG, null, "   \n  ").includes("--append-system-prompt"),
+    false
+  );
 });
 
 test("writeUserInstructions caps at 4000 chars and empty/whitespace removes the file", () => {
@@ -1025,10 +990,10 @@ test("saveKeyFile and saveInstructions restart the idle child and defer when bus
   const apiResumes: (string | null)[] = [];
   const apiEvents: AgentEvent[] = [];
   const apiAgent = createAgent(
-    { ...apiConfig, backend: "api" },
+    { ...config, backend: "api" },
     (e) => apiEvents.push(e),
     () => {
-      throw new Error("should not spawn wsl");
+      throw new Error("should not spawn Claude Code");
     },
     (opts) => {
       apiResumes.push(opts.resume);
@@ -1263,7 +1228,7 @@ test("native Claude Code spawns with MCP_TOOL_TIMEOUT so waiting for Apply canno
 // an earlier test left queued and clears the current turn.
 const resetTurns = () => openApprovalTurn()();
 
-test("the approval turn is open while a message runs and closed when it ends (WSL backend)", async () => {
+test("the approval turn is open while a message runs and closed when it ends (Claude Code)", async () => {
   resetTurns();
   assert.equal(currentApprovalTurn(), null);
   const { agent, children } = harness();
@@ -1504,9 +1469,4 @@ test("the template wrappers list, read, approve, import, export and delete the u
   deleteTemplateFile("zeta.json", paths);
   assert.equal(readTemplate("zeta", paths), null);
   assert.throws(() => deleteTemplateFile("zeta.json", paths), /no longer there/);
-});
-
-test("wsl.exe is started by its full path, whatever PATH After Effects got", () => {
-  assert.equal(wslExe({ SystemRoot: "D:\\Win" }), "D:\\Win\\System32\\wsl.exe");
-  assert.equal(wslExe({}), "C:\\Windows\\System32\\wsl.exe");
 });

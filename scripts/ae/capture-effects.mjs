@@ -69,7 +69,7 @@ await mkdir(local, { recursive: true });
 await withAeSession("motion-mcp-effect-capture", async (session) => {
   const name = "aema-effect-capture-" + session.owner.requestId + ".jsonl";
   const capture = {
-    wsl: resolve(session.temp.wsl, name),
+    file: resolve(session.temp.folder, name),
     windows: session.temp.windows + "/" + name
   };
   const harness = readFileSync(resolve(root, "tests/host/EffectCatalog-Capture.jsx"), "utf8");
@@ -91,7 +91,7 @@ await withAeSession("motion-mcp-effect-capture", async (session) => {
   session.markLaunched();
   let printed = 0;
   const progress = setInterval(() => {
-    const lines = readLines(capture.wsl);
+    const lines = readLines(capture.file);
     if (!lines) return;
     const done = lines.filter((line) => line.event === "effect").length;
     if (done - printed >= 50) {
@@ -113,7 +113,7 @@ await withAeSession("motion-mcp-effect-capture", async (session) => {
   // A trusted harness report proves completion; timeout/no report keeps the lease.
   if (/^(PASS|FAIL) EffectCatalog-Capture\.jsx: \d+ captured, \d+ blocked/m.test(output))
     session.confirmComplete();
-  const lines = readLines(capture.wsl) ?? [];
+  const lines = readLines(capture.file) ?? [];
   await writeFile(
     resolve(local, "effects-capture.jsonl"),
     lines.map((line) => JSON.stringify(line)).join("\n") + "\n"
@@ -133,7 +133,7 @@ await withAeSession("motion-mcp-effect-capture", async (session) => {
         ". Lease retained; inspect AE, then rerun with --skip for a hung effect."
     );
   }
-  rmSync(capture.wsl, { force: true });
+  rmSync(capture.file, { force: true });
   if (status !== 0) throw new Error("Capture harness reported failures; see the output above.");
   await writeCatalog(lines);
 });

@@ -11,11 +11,7 @@ const appData = execFileSync(
   { encoding: "utf8", timeout: 15_000 }
 ).trim();
 if (!/^[A-Za-z]:\\/.test(appData)) throw new Error("Windows APPDATA is unavailable.");
-const local =
-  process.platform === "win32"
-    ? appData
-    : execFileSync("wslpath", ["-u", appData], { encoding: "utf8" }).trim();
-const removed = await uninstallPanel({ userCepRoot: join(local, "Adobe/CEP/extensions") });
+const removed = await uninstallPanel({ userCepRoot: join(appData, "Adobe/CEP/extensions") });
 process.stdout.write(
   (removed === null
     ? "Motion MCP panel is not installed.\n"
